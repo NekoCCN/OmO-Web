@@ -181,8 +181,8 @@ try {
   assert(!await exists(`${panel}[open]`));
   await omowright.emulate(page, "desktop-1440");
   await page.locator("#workspace-select").selectOption(approved);
-  await wait("#session-list button", "原工作区草稿");
-  await click("#session-list button", "原工作区草稿");
+  await wait("#session-list .session-link", "原工作区草稿");
+  await click("#session-list .session-link", "原工作区草稿");
   await wait("#prompt:enabled");
   assert.equal(await value("#prompt"), "这条草稿留在原工作区。");
   console.log("WORKSPACE_FILE_BROWSER_OK approved files/child, exact grant, deny/allow, no auto-create, draft retained, 320px");

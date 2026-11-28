@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { seedOpenedSessions } from "./opened-session-fixture.ts";
 import { fileURLToPath } from "node:url";
 
 const chromium = process.env.OMO_HANDOFF_CHROMIUM;
@@ -122,11 +123,12 @@ async function scrollClick(view: Bun.WebView, selector: string) {
 }
 
 async function open(view: Bun.WebView, f: Awaited<ReturnType<typeof fixture>>, mobile = false) {
+  await seedOpenedSessions(view, f.url, [id]);
   await view.navigate(f.url);
   await f.ready;
   if (mobile) await view.click("#open-navigation");
-  await visible(view, "#session-list button", session.name);
-  await view.click(`#session-list button[data-session="${id}"]`);
+  await visible(view, "#session-list .session-link", session.name);
+  await view.click(`#session-list .session-link[data-session="${id}"]`);
   await visible(view, "#messages article", "Latest record");
   await view.evaluate(`(() => {
     const prompt = document.querySelector("#prompt");

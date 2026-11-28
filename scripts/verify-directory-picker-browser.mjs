@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CLI_HISTORY_LIMITS, sessionDirName } from "../src/cli-history.ts";
 import { startApp } from "../src/server.ts";
+import { openedSessionsOnFirstLoad } from "../test/opened-session-fixture.ts";
 import { TRANSCRIPT_PAGE_BYTES } from "../src/transcript-pages.ts";
 
 const loader = process.env.OMO_HANDOFF_OMOWRIGHT;
@@ -74,13 +75,15 @@ try {
   const get = async path => (await fetch(new URL(path, app.url))).json();
   const { token } = await get("/api/bootstrap");
   const catalog = cwd => `${history}?${new URLSearchParams({ cwd })}`;
+  const opened = [];
   for (const [cwd, title] of [[alpha, "Web alpha"], [beta, "Web beta"]]) {
     const { sessions } = await get(catalog(cwd));
     const entry = sessions.find(row => row.name === title);
     assert(entry);
     const response = await fetch(new URL(`${history}/${entry.id}/resume`, app.url), { method: "POST",
       headers: { Origin: app.url.origin, "X-OmO-Token": token, "Content-Type": "application/json" }, body: "{}" });
-    assert.equal(response.status, 200, await response.text());
+    assert.equal(response.status, 200, await response.clone().text());
+    opened.push((await response.json()).session.id);
   }
   const storage = join(root, "browser");
   await mkdir(storage);
@@ -88,7 +91,9 @@ try {
     browserArgs: ["--headless", "--no-first-run", `--user-data-dir=${storage}`] });
   const page = await browser.newTab("about:blank");
   const sid = await page.resolveSessionId();
-  await page.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${watchRequests})()` }, sid);
+  await page.cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `${openedSessionsOnFirstLoad(app.url, opened)} (${watchRequests})()`,
+  }, sid);
   const wait = (selector, text = "") => page.evaluate(({ selector, text }) => new Promise((done, fail) => {
     const stop = () => { observer.disconnect(); document.removeEventListener("focusin", check); clearTimeout(timer); };
     const timer = setTimeout(() => { stop(); fail(new Error(`Not rendered at ${innerWidth}×${innerHeight}: ${selector} ${text}`)); }, 10000);
@@ -170,9 +175,10 @@ try {
   const choose = cwd => page.locator("#cli-history-directory").selectOption(cwd);
   const launcher = "#cli-history-button";
   const closePicker = () => click("#cli-history-dialog [data-close]");
+  const railSession = "#session-list .session-link";
   const assertGroups = async (names = [["Web beta"], ["Web alpha"]]) => {
     const groups = await page.evaluate(() => [...document.querySelectorAll("#session-list [data-cwd]")].map(group => [
-      group.dataset.cwd, [...group.querySelectorAll("button > span:first-child")].map(name => name.textContent),
+      group.dataset.cwd, [...group.querySelectorAll(".session-link > span:first-child")].map(name => name.textContent),
     ]));
     assert.deepEqual(groups.sort(), [[alpha, names[1]], [beta, names[0]]].sort());
   };
@@ -192,8 +198,8 @@ try {
     await omowright.emulate(page, device);
     await wait('body:has(#connection[data-state="online"])');
     if (width === 390) await click("#open-navigation");
-    await wait("#session-list button", "Web alpha");
-    await wait("#session-list button", "Web beta");
+    await wait(railSession, "Web alpha");
+    await wait(railSession, "Web beta");
     if (baseline) await wait("#cli-session-list button", "Large journal");
     await capture("sidebar", width);
     if (!baseline) {
@@ -277,9 +283,14 @@ try {
         await wait("#cli-history-resume:disabled");
         await closePicker();
         await release();
-        await wait("#session-list button", title);
+        await click(launcher);
+        await choose(cwd);
+        const bookmark = "#cli-history-web-list .session-link";
+        await wait(bookmark, title);
         assert.equal(await page.evaluate(() => document.querySelector("#session-path").hidden), true, "Late resume records a bookmark without navigation");
-        await click("#session-list button", title);
+        assert(!await page.evaluate(title => [...document.querySelectorAll("#session-list .session-link")].some(row =>
+          row.querySelector("span").textContent === title), title), "Late resume must not add an unopened session to the rail");
+        await click(bookmark, title);
       } else await click("#cli-history-resume:enabled");
       await wait("#session-title", title);
       await wait("#prompt:enabled");
@@ -351,19 +362,19 @@ try {
   await wait('body:has(#connection[data-state="online"])');
   await click("#open-navigation");
   const short = await page.evaluate(() => {
-    const target = [...document.querySelectorAll("#session-list button")].find(row => row.textContent.includes("Web beta"));
+    const target = [...document.querySelectorAll("#session-list .session-link")].find(row => row.textContent.includes("Web beta"));
     target.scrollIntoView({ block: "center", behavior: "instant" });
     const { x, y, width, height } = target.getBoundingClientRect();
     const actual = document.elementFromPoint(x + width / 2, y + height / 2);
     const rail = document.querySelector(".session-rail").getBoundingClientRect();
     const footer = document.querySelector(".sidebar-footer").getBoundingClientRect();
-    const lastRowBottom = Math.max(...[...document.querySelectorAll("#session-list button")].map(row => row.getBoundingClientRect().bottom));
+    const lastRowBottom = Math.max(...[...document.querySelectorAll("#session-list .session-link")].map(row => row.getBoundingClientRect().bottom));
     return { reachable: target.contains(actual), actual: actual?.id, railHeight: rail.height, footerDisjoint: footer.top >= lastRowBottom };
   });
   assert(short.reachable, `Short phone bookmark must have a real hit point: ${JSON.stringify(short)}`);
   assert(short.footerDisjoint, `Drawer footer must not overlap the grouped list: ${JSON.stringify(short)}`);
   await capture("short-sidebar", 320);
-  await click("#session-list button", "Web beta");
+  await click(railSession, "Web beta");
   await wait("#session-title", "Web beta");
   console.log("DIRECTORY_PICKER_BROWSER_OK scoped lazy reads, two groups, both preview limits, exact original resumes, grant and focus");
 } finally {

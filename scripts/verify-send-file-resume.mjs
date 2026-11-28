@@ -3,6 +3,7 @@
 // OMO_HANDOFF_CHROMIUM=/path/to/chrome OMO_HANDOFF_OMOWRIGHT=/path/to/omowright.mjs \
 //   bun --no-env-file scripts/verify-send-file-resume.mjs [--entry dist/server.js | --launcher /path/to/omo-web]
 import assert from "node:assert/strict";
+import { openedSessionsOnFirstLoad } from "../test/opened-session-fixture.ts";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream } from "node:fs";
@@ -219,9 +220,12 @@ try {
     browserArgs: ["--headless", "--no-first-run", "--disable-background-networking", "--disable-component-update",
       `--user-data-dir=${browserRoot}`] });
   const page = await browser.newTab("about:blank");
+  await page.cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: openedSessionsOnFirstLoad(origin, [id]),
+  }, await page.resolveSessionId());
   await page.cdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: downloads, eventsEnabled: true });
   await page.goto(origin.href);
-  await page.locator(`#session-list button[data-session="${id}"]`).click();
+  await page.locator(`#session-list .session-link[data-session="${id}"]`).click();
   const link = page.locator('#messages a[href*="/attachments/"]');
   const settlement = settled(await get("/api/events"), id, post);
   void settlement.catch(() => {});

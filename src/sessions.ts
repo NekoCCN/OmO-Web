@@ -6,7 +6,7 @@ import { composeMessage, projectCommands, refuseRuntimeCommandRelay, resolveComm
 import { modelProfile, registeredModel } from "./model-options.ts";
 import type { ModelTarget } from "./model-options.ts";
 import { bindNativeRuntime, navigateSessionTree, readBranchRuntime, readCurrentTodo, readNativeDag, readNativeDagHistory,
-  readNativeRuntime, readSessionTree, readTodoHistory, readWorkbenchStatus, unavailableNativeRuntime } from "./native-runtime.ts";
+  readNativeRuntime, readNativeTaskOutput, readSessionTree, readTodoHistory, readWorkbenchStatus, unavailableNativeRuntime } from "./native-runtime.ts";
 import type { NativeRuntimeBinding, RuntimeInactiveReason, RuntimeReadScope } from "./native-runtime.ts";
 import type { DagScope } from "./native-runtime-projection.ts";
 import { readNativeSurfaces } from "./native-surfaces.ts";
@@ -84,14 +84,24 @@ type PendingSnapshot = {
 };
 const sessionChanged = () => new WebError(409, "session_changed", "会话连接已切换，请重新读取。");
 const snapshotAborted = () => new WebError(408, "snapshot_aborted", "本次会话读取已取消。");
+const releaseInProgress = () => new WebError(409, "handoff_in_progress", "会话关闭或交接正在进行，请稍后再试。");
+const closeState = z.object({
+  isStreaming: z.boolean(), isCompacting: z.boolean().optional(), isBashRunning: z.boolean().optional(),
+  runPaused: z.boolean().optional(), pendingMessageCount: z.number().int().nonnegative(),
+});
+const hasActiveTurn = (current: z.infer<typeof closeState>) =>
+  current.isStreaming || current.isCompacting || current.isBashRunning || current.runPaused;
+type LiveSession = { readonly route: string; readonly host: Engine["status"]; readonly runtime?: NativeRuntimeBinding;
+  readonly speed?: StreamSpeed; running: boolean; transcriptRevision?: number };
 
 export class Sessions {
   readonly #rows = new Map<SessionKey, SavedSession>();
-  readonly #live = new Map<SessionKey, { readonly route: string; readonly runtime?: NativeRuntimeBinding;
-    readonly speed?: StreamSpeed; running: boolean; transcriptRevision?: number }>();
-  readonly #opening = new Map<SessionKey, Promise<void>>();
+  readonly #live = new Map<SessionKey, LiveSession>();
+  readonly #opening = new Map<SessionKey, Promise<boolean>>();
   readonly #writes = new Map<SessionKey, Promise<unknown>>();
   readonly #releasing = new Set<SessionKey>();
+  readonly #closing = new Map<SessionKey, { live: LiveSession; ended: boolean }>();
+  readonly #actionWrites = new Map<LiveSession, Map<Promise<WireObject>, string>>();
   readonly #modelWrites = new Set<SessionKey>();
   readonly #treeCursors = new TreeCursors();
   readonly #treeWrites = new WeakMap<NativeRuntimeBinding, { pending: boolean }>();
@@ -307,6 +317,7 @@ export class Sessions {
       if (opts.branchNativeId !== undefined) nativeBranchError(error);
       throw error;
     });
+    const host = this.engine.status;
     const route = result.sessionId;
     if (typeof route !== "string") throw new WebError(502, "invalid_engine_reply", "OmO 没有返回会话句柄。");
     const initial = record(result.state);
@@ -367,12 +378,13 @@ export class Sessions {
         throw error;
       }
     }
+    if (this.engine.status !== host || !host.online) throw sessionChanged();
     const runtime = result.attached === true ? undefined : bindNativeRuntime(initial, {
       route, cwd: row.cwd, sessionFile: opts.nativePlaced === undefined ? sessionPath : initial.sessionFile,
       durableId: bound ?? row.nativeId,
     });
     this.#transcripts.invalidate(row.id);
-    this.#live.set(row.id, { route, runtime, speed: new StreamSpeed(initial.isCompacting === true),
+    this.#live.set(row.id, { route, host, runtime, speed: new StreamSpeed(initial.isCompacting === true),
       running: initial.isStreaming === true });
     if (opts.publishName && initial.sessionName !== row.name) {
       try { await this.engine.requestExisting("set_session_name", { sessionId: route, name: row.name }); }
@@ -387,18 +399,21 @@ export class Sessions {
   }
 
   async #resume(row: SavedSession) {
-    if (this.workspaces instanceof WorkspaceAccess) await this.#requireRowWorkspace(row);
-    if (this.#live.has(row.id)) return;
-    if (this.#releasing.has(row.id)) throw new WebError(409, "handoff_in_progress", "交接正在进行，请稍后再试。");
+    if (this.#releasing.has(row.id)) throw releaseInProgress();
     const opening = this.#opening.get(row.id);
-    if (opening) return opening;
+    if (opening) { await opening; return; }
+    // Reserve even across workspace authorization: an adopted/resumed row can
+    // otherwise reopen after a close that completed during this check.
     const pending = this.#resumeOpen(row);
     this.#opening.set(row.id, pending);
-    try { await pending; } finally { if (this.#opening.get(row.id) === pending) this.#opening.delete(row.id); }
-    this.fanout({ type: "sessions" });
+    let opened: boolean;
+    try { opened = await pending; } finally { if (this.#opening.get(row.id) === pending) this.#opening.delete(row.id); }
+    if (opened) this.fanout({ type: "sessions" });
   }
 
-  async #resumeOpen(row: SavedSession) {
+  async #resumeOpen(row: SavedSession): Promise<boolean> {
+    if (this.workspaces instanceof WorkspaceAccess) await this.#requireRowWorkspace(row);
+    if (this.#live.has(row.id)) return false;
     if (row.cliBookmark) {
       if (!row.nativeId || !this.resolveCli) {
         throw new WebError(409, "resume_unavailable", "该 CLI 书签缺少可用的来源解析，请刷新 CLI 历史后重试。");
@@ -406,7 +421,7 @@ export class Sessions {
       const resolved = await this.resolveCli(row.nativeId, row.cwd);
       await this.#requirePrivateHost("resume_unsupported");
       await this.#adoptOpen(row, { sourcePath: resolved.sourcePath, durableId: row.nativeId });
-      return;
+      return true;
     }
     // Shared rows live in the native profile bucket: re-resolve the journal by
     // durable id on every open, never trust a stored path.
@@ -425,15 +440,16 @@ export class Sessions {
       await this.#requirePrivateHost("resume_unsupported");
       await this.#verifySharedJournal(row, sourcePath);
       await this.#adoptOpen(row, { sourcePath, durableId: row.nativeId });
-      return;
+      return true;
     }
     if (row.nativeId !== undefined) {
       await this.#requirePrivateHost("resume_unsupported");
       await this.#verifyWebJournal(row);
       await this.#adoptOpen(row, { durableId: row.nativeId });
-      return;
+      return true;
     }
     await this.#open(row, { publishName: true });
+    return true;
   }
 
   /** Same private host, holder guard, and engine/profile configuration for every
@@ -562,6 +578,15 @@ export class Sessions {
     this.#transcripts.stop();
   }
 
+  #removeLive(id: SessionKey, live: LiveSession) {
+    if (this.#live.get(id) !== live) return;
+    this.#live.delete(id);
+    this.#transcripts.invalidate(id);
+    if (live.runtime) this.#treeCursors.invalidate(live.runtime);
+    this.#snapshots.get(id)?.abort.abort(sessionChanged());
+    this.fanout({ type: "sessions" });
+  }
+
   event(frame: WireObject) {
     const target = [...this.#live.entries()].find(([, live]) => frame.sessionId === live.route);
     if (!target) return;
@@ -573,13 +598,13 @@ export class Sessions {
     // session_parked / session_released end the route the same way a close does:
     // the session row stays, but the next enter must reopen against the holder.
     if (frame.type === "session_closed" || frame.type === "session_parked" || frame.type === "session_released") {
-      this.#live.delete(sessionId);
-      this.#transcripts.invalidate(sessionId);
-      this.fanout({ type: "sessions" });
+      const closing = this.#closing.get(sessionId);
+      if (frame.type === "session_closed" && closing?.live === live) closing.ended = true;
+      this.#removeLive(sessionId, live);
     }
     if (frame.type === "session_replaced") {
       // A stable route is not proof of a stable native journal.
-      this.#live.set(sessionId, { route: live.route, running: live.running });
+      this.#live.set(sessionId, { route: live.route, host: live.host, running: live.running });
       this.#transcripts.invalidate(sessionId);
     }
     if (frame.type === "compaction_end" && frame.aborted !== true && frame.success !== false &&
@@ -683,7 +708,7 @@ export class Sessions {
 
   async #readSnapshot(id: SessionKey, scope: SnapshotScope, signal: AbortSignal): Promise<Snapshot> {
     const check = () => {
-      if (signal.aborted) throw snapshotAborted();
+      if (signal.aborted) throw signal.reason instanceof WebError ? signal.reason : snapshotAborted();
       scope.check();
     };
     await scope.verifyWorkspace();
@@ -872,6 +897,10 @@ export class Sessions {
     return readNativeDag(this.#runtimeRead(id), key, scope);
   }
 
+  nativeTaskOutput(id: SessionKey, key: string, cursor?: string) {
+    return readNativeTaskOutput(this.#runtimeRead(id), key, cursor);
+  }
+
   nativeDagHistory(id: SessionKey) {
     return readNativeDagHistory(this.#runtimeRead(id));
   }
@@ -902,12 +931,12 @@ export class Sessions {
    * transport outcomes drop the route without replay and reconcile on next resume. */
   async handoff(id: SessionKey): Promise<{ session: SessionView; command: string }> {
     const row = this.#row(id);
-    if (this.workspaces instanceof WorkspaceAccess) await this.#requireRowWorkspace(row);
+    if (this.#releasing.has(id)) throw releaseInProgress();
     const live = this.#live.get(id);
+    if (this.workspaces instanceof WorkspaceAccess) await this.#requireRowWorkspace(row);
+    if (this.#opening.has(id) || this.#releasing.has(id)) throw releaseInProgress();
+    if (this.#live.get(id) !== live) throw sessionChanged();
     if (!live) throw new WebError(409, "session_not_open", "会话未接入引擎，请先恢复会话。");
-    if (this.#opening.has(id) || this.#releasing.has(id)) {
-      throw new WebError(409, "handoff_in_progress", "交接正在进行，请稍后再试。");
-    }
     this.#releasing.add(id);
     this.#transcripts.invalidate(id);
     try {
@@ -955,6 +984,70 @@ export class Sessions {
       this.fanout({ type: "sessions" });
       return { session: this.#view(this.#row(id)), command: this.#handoffCommand(row.cwd, sessionFile) };
     } finally {
+      this.#releasing.delete(id);
+    }
+  }
+
+  async #close(row: SavedSession): Promise<SessionView> {
+    const { id } = row;
+    if (this.#opening.has(id) || this.#releasing.has(id)) throw releaseInProgress();
+    this.#releasing.add(id);
+    const live = this.#live.get(id);
+    const busy = () => new WebError(409, "session_busy", "无法确认当前回合和队列已停止，会话未关闭。");
+    try {
+      await this.#requireRowWorkspace(row);
+      if (!live && !this.#live.has(id)) return this.#view(this.#row(id));
+      if (!live?.runtime) throw new WebError(409, "binding_unverified", "无法核验要关闭的会话来源。");
+      const { route, runtime, host } = live;
+      const check = (ended = false) => {
+        const current = this.#rows.get(id);
+        const bound = this.#live.get(id);
+        if (this.#stopping || this.engine.status !== host || !host.online ||
+            (bound !== live && !(ended && bound === undefined)) || current?.cwd !== row.cwd ||
+            current.workspaceKey !== row.workspaceKey || current.nativeId !== row.nativeId ||
+            [...this.#live].some(([other, binding]) => other !== id && binding.route === route)) throw sessionChanged();
+      };
+      const request = (method: string) => {
+        check();
+        return this.engine.requestExisting(method, { sessionId: route }, 8_000);
+      };
+      const readState = async () => {
+        const raw = await request("get_state");
+        if (raw.cwd !== runtime.cwd || raw.sessionId !== runtime.sessionId || raw.sessionFile !== runtime.sessionFile) {
+          throw sessionChanged();
+        }
+        await this.#requireRowWorkspace(row);
+        check();
+        const parsed = closeState.safeParse(raw);
+        if (!parsed.success) throw new WebError(502, "close_state_unverified", "OmO 未返回可核验的回合和队列状态。");
+        return parsed.data;
+      };
+      check();
+      const writes = this.#actionWrites.get(live);
+      if ((writes && (writes.size > 1 || [...writes.values()].some(method => method !== "compact"))) ||
+          this.#modelWrites.has(id) ||
+          this.#treeWrites.get(runtime)?.pending) throw busy();
+      const before = await readState();
+      const active = hasActiveTurn(before);
+      // A sent compaction can run for minutes. Abort a confirmed turn, but
+      // don't mistake the gap before Native starts compaction for idle.
+      if (writes?.size && !before.isCompacting) throw busy();
+      if (before.pendingMessageCount > 0) await request("clear_queue");
+      if (live.running || active || before.pendingMessageCount > 0) {
+        await request("abort");
+        const after = await readState();
+        if (hasActiveTurn(after) || after.pendingMessageCount !== 0) throw busy();
+      }
+      const closing = { live, ended: false };
+      this.#closing.set(id, closing);
+      await request("close_session");
+      // Native may publish session_closed before acknowledging the RPC. Only
+      // that event (not a disconnect, release, or replacement) permits absence.
+      check(closing.ended);
+      this.#removeLive(id, live);
+      return this.#view(this.#row(id));
+    } finally {
+      this.#closing.delete(id);
       this.#releasing.delete(id);
     }
   }
@@ -1054,7 +1147,7 @@ export class Sessions {
   /** Creates a separate active Web session. Apply editorText only to its composer;
    * it is never prompted by Sessions. A cancellation has no session to select. */
   async branchWeb(id: SessionKey, selection: BranchSelection): Promise<BranchResult> {
-    if (this.#releasing.has(id)) throw new WebError(409, "handoff_in_progress", "交接正在进行，请稍后再试。");
+    if (this.#releasing.has(id)) throw releaseInProgress();
     const loaded = await this.#webBranchSource(id);
     if (!loaded) throw staleBranch();
     const branch = await this.#branches.prepare(this.#directory, loaded, selection);
@@ -1352,7 +1445,8 @@ export class Sessions {
   async action(id: SessionKey, action: Action): Promise<{ result: WireObject; session: SessionView }> {
     // Inputs and UI answers must still work while compaction or a prompt is active.
     const row = this.#row(id);
-    if (this.#releasing.has(id)) throw new WebError(409, "handoff_in_progress", "交接正在进行，请稍后再试。");
+    if (this.#releasing.has(id)) throw releaseInProgress();
+    if (action.action === "close") return { result: {}, session: await this.#close(row) };
     if (action.action === "resume") {
       await this.#resume(row);
       return { result: {}, session: this.#view(this.#row(id)) };
@@ -1361,12 +1455,29 @@ export class Sessions {
       const result = await this.#navigate(id, action);
       return { result, session: this.#view(this.#row(id)) };
     }
+    const binding = this.#live.get(id);
+    const host = this.engine.status;
     if (this.workspaces instanceof WorkspaceAccess && action.action !== "abort") {
       await this.#requireRowWorkspace(row);
     }
-    const sessionId = this.#route(id);
-    const request = (name: string, fields: WireObject = {}, timeout?: number) =>
-      this.engine.requestExisting(name, { ...fields, sessionId }, timeout);
+    const check = () => {
+      if (this.#releasing.has(id)) throw releaseInProgress();
+      if (this.engine.status !== host || this.#live.get(id) !== binding) throw sessionChanged();
+    };
+    check();
+    const live = this.#binding(id);
+    const request = async (name: string, fields: WireObject = {}, timeout?: number) => {
+      check();
+      const pending = this.engine.requestExisting(name, { ...fields, sessionId: live.route }, timeout);
+      if (name === "get_commands" || name === "get_state") return pending;
+      const writes = this.#actionWrites.get(live) ?? new Map<Promise<WireObject>, string>();
+      this.#actionWrites.set(live, writes);
+      writes.set(pending, name);
+      try { return await pending; } finally {
+        writes.delete(pending);
+        if (!writes.size) this.#actionWrites.delete(live);
+      }
+    };
     let result: WireObject = {};
     switch (action.action) {
       case "prompt": {

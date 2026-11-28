@@ -15,8 +15,7 @@ const evidence = resolve(process.env.OMO_WORKSPACE_EVIDENCE ?? "artifacts/qa/ton
 const detectorPath = process.env.OMO_WORKSPACE_DETECT;
 const detector = detectorPath ? await import(pathToFileURL(resolve(detectorPath)).href) : undefined;
 const phase = process.argv.includes("--baseline") ? "before" : "after";
-const assertTrace = phase === "after" && !process.argv.includes("--measure-ledger-baseline");
-const assertSignal = process.argv.includes("--verify-prism-motion");
+const assertFeedback = phase === "after" && !process.argv.includes("--measure-ledger-baseline");
 const assertInspectorMotion = process.argv.includes("--verify-inspector-motion");
 const assertColorRoles = process.argv.includes("--verify-color-roles");
 const mobileNarrow = { width: 320, height: 740, deviceScaleFactor: 1, mobile: true, hasTouch: true };
@@ -73,15 +72,18 @@ try {
     assert.equal(layout.document, 0, `Page scrolls horizontally at ${layout.width}px`);
     assert.equal(layout.transcript, 0, `Transcript scrolls horizontally at ${layout.width}px`);
   };
-  const assertTraceTargets = async (count) => {
-    const controls = await page.evaluate(() => [...document.querySelectorAll("#session-trace button:not([hidden])")]
-      .map(control => {
-        const { width, height, left, right } = control.getBoundingClientRect();
-        return { width, height, left, right, viewport: innerWidth };
-      }));
-    assert.equal(controls.length, count);
-    assert(controls.every(({ width, height, left, right, viewport }) => width >= 44 && height >= 44 && left >= 0 && right <= viewport),
-      "Each live mobile trace target is an on-screen touch target at least 44px square");
+  const assertNoTrace = async () => {
+    assert.equal(await page.evaluate(() => document.querySelector("#session-trace, .trace-node, #jump-to-request")), null,
+      "The retired conversation trace contributes no visible controls or tab stops");
+  };
+  const assertWaiting = async () => {
+    await visible("#activity", "等待输入");
+    assert(await page.evaluate(() => {
+      const line = document.querySelector("#activity-row");
+      const label = document.querySelector("#activity");
+      return line.getAttribute("role") === "status" && label.clientWidth >= label.scrollWidth &&
+        getComputedStyle(line.querySelector(".activity-glyph")).animationName === "none";
+    }), "Native approval is readable and does not spin while waiting");
   };
   const checkColorRoles = async (scene, theme) => {
     const colors = await page.evaluate(scene => {
@@ -121,9 +123,7 @@ try {
         runningGlyph: measure(".tool-details[data-state=running] .tool-state svg"),
         toolTarget: measure(".tool-details[data-state=running] .tool-target"),
         approval: measure(".request-title"),
-        traceUser: measure("#trace-jump-user"),
-        traceTool: measure("#trace-jump-tool"),
-        traceApproval: measure("#jump-to-request"),
+        activityWaiting: measure("#activity"),
         ...(scene === "desktop-awaiting-approval" ? {
           selectedSession: measure("#session-list .session-link[aria-current=true]"),
           selectedSessionMeta: measure("#session-list .session-link[aria-current=true] .path"),
@@ -171,7 +171,9 @@ try {
         const select = document.querySelector("#theme");
         select.value = value;
         select.dispatchEvent(new Event("change", { bubbles: true }));
-        await Promise.allSettled(document.getAnimations().map(animation => animation.finished));
+        await Promise.allSettled(document.getAnimations()
+          .filter(animation => Number.isFinite(animation.effect.getComputedTiming().endTime))
+          .map(animation => animation.finished));
       }, theme);
       const file = join(evidence, `${phase}-${name}-${theme}`);
       await Bun.write(`${file}.png`, await page.screenshot());
@@ -188,7 +190,7 @@ try {
     }
   };
   const open = async () => {
-    await click("#details-button:not([hidden])");
+    if (!(await page.evaluate(() => document.querySelector("#details-dialog").open))) await click("#details-button:not([hidden])");
     await visible("#details-dialog[open] #runtime-metrics h3", "运行");
   };
   const close = async () => {
@@ -215,62 +217,14 @@ try {
   ));
   await Bun.write(join(evidence, "pending-desktop-dimensions.json"), JSON.stringify(density, null, 2));
   console.log("WORKSPACE_DENSITY", JSON.stringify(density));
-  if (assertTrace) {
-    const trace = await page.evaluate(() => document.querySelector("#session-trace")?.getClientRects().length);
-    assert(trace, "Active transcript exposes a session trace, not just stacked messages");
+  if (assertFeedback) {
+    await assertNoTrace();
+    await assertWaiting();
     assert(density["#transcript"] >= 593 && density["#composer-shell"] <= 213 && density["#interactions form"] <= 236,
       `Desktop should keep at least 593px for the transcript and compact the composer and approval: ${JSON.stringify(density)}`);
-    await page.locator("#trace-jump-user").press("Enter");
-    assert(await page.evaluate(() => document.activeElement.matches("#messages .message--user")),
-      "The trace focuses the actual recent user message");
-    await page.locator("#trace-jump-tool").press("Enter");
-    assert(await page.evaluate(() => document.activeElement.matches("#messages .tool-details summary") &&
-      document.activeElement.closest("details").dataset.state === "running" && !document.activeElement.closest("details").open),
-    "The trace points to the actual running tool, without expanding it");
+    await visible("#messages .message--user", "请检查工作区的配置");
+    await visible("#messages .tool-details[data-state=running]:not([open]) summary", "blocked.txt");
     assert.equal(await page.evaluate(() => document.querySelector("#prompt").value), "待原生确认后，继续核对配置。");
-    if (assertSignal) {
-      const media = async (value) => page.cdp.send("Emulation.setEmulatedMedia", {
-        features: [{ name: "prefers-reduced-motion", value }],
-      }, await page.resolveSessionId());
-      for (const reduced of [false, true]) {
-        await media(reduced ? "reduce" : "no-preference");
-        for (const retry of [false, true]) {
-          const motion = await page.evaluate(async () => {
-            document.querySelector("#trace-jump-tool").click();
-            const target = document.activeElement;
-            const animations = target.getAnimations({ subtree: true }).filter(animation =>
-              Number.isFinite(animation.effect.getComputedTiming().endTime));
-            for (const animation of animations) {
-              animation.pause();
-              await animation.ready;
-              animation.currentTime = animation.effect.getComputedTiming().endTime * 0.42;
-            }
-            return {
-              target: target.matches("#messages .tool-details summary"),
-              reduced: matchMedia("(prefers-reduced-motion: reduce)").matches,
-              focus: getComputedStyle(target).outlineStyle !== "none",
-              durations: animations.map(animation => animation.effect.getComputedTiming().endTime),
-            };
-          });
-          assert(motion.target && motion.focus && motion.reduced === reduced,
-            "The trace visibly focuses the same running tool in both motion modes");
-          if (reduced) assert.deepEqual(motion.durations, [], "Reduced motion must not move the trace target");
-          else assert(motion.durations.some(duration => duration >= 150 && duration <= 900),
-            "Trace navigation should replay a brief, finite highlight on its destination");
-          if (!retry) {
-            const mode = reduced ? "reduced" : "normal";
-            await Bun.write(join(evidence, `trace-highlight-${mode}.png`), await page.screenshot());
-          }
-          await page.evaluate(() => {
-            for (const animation of document.activeElement.getAnimations({ subtree: true })) {
-              if (animation.playState === "paused") animation.finish();
-            }
-          });
-        }
-      }
-      await media("no-preference");
-      console.log("PRISM_TRACE_MOTION_OK finite-replay reduced-static-focus");
-    }
   }
   if (assertInspectorMotion) {
     const motion = {};
@@ -321,6 +275,7 @@ try {
     await capture("phone-awaiting-approval");
     await open();
     await capture("phone-inspector");
+    await omowright.emulate(page, "desktop-1440");
   }
   assert.equal(desktop.modal, false, "Desktop inspector must not make conversation inert");
   assert(desktop.panelLeft >= desktop.transcriptRight - 1, "Desktop inspector must sit beside the transcript");
@@ -344,6 +299,8 @@ try {
   assert.equal(await page.evaluate(() => document.querySelector("#prompt").value), "审批完成后再发送的草稿");
 
   await omowright.emulate(page, "iphone-14");
+  await visible("#details-button[aria-expanded=false]");
+  await open();
   await visible("#details-dialog:modal");
   assert(await page.evaluate(() => {
     const panel = document.querySelector("#details-dialog");
@@ -354,18 +311,22 @@ try {
   await omowright.emulate(page, "desktop-1440");
   await visible("#details-dialog[open]:not(:modal) #runtime-metrics h3");
   await omowright.emulate(page, "iphone-14");
+  await visible("#details-button[aria-expanded=false]");
+  await open();
   await visible("#details-dialog:modal");
   await page.locator("#details-dialog [data-close]").press("Escape");
   assert.equal(await page.evaluate(() => document.querySelector("#details-dialog").open), false);
   assert.equal(await page.evaluate(() => document.activeElement.id), "details-button");
   assert.equal(await page.evaluate(() => document.querySelector("#prompt").value), "审批完成后再发送的草稿");
-  if (assertTrace) {
-    const height = await page.evaluate(() => document.querySelector("#session-trace").getBoundingClientRect().height);
-    assert(height <= 46, `At 390px the pending trace fits in one 44px control row, got ${height}px`);
+  if (assertFeedback) {
+    await assertNoTrace();
+    await assertWaiting();
   }
   await capture("phone-awaiting-approval");
-  await click("#jump-to-request");
-  assert(await page.evaluate(() => document.activeElement.matches("#interactions form")));
+  await page.locator(".request-form select").press("Tab");
+  assert(await page.evaluate(() => document.activeElement.matches("#interactions button[type=button]")));
+  await page.locator(".request-form button[type=button]").press("Tab");
+  assert(await page.evaluate(() => document.activeElement.matches("#interactions button[type=submit]")));
   await capture("phone-approval-actions");
   await click("#compose-options-button");
   await visible("#model");
@@ -384,38 +345,33 @@ try {
   });
   assert(metrics.stopWidth >= 44 && metrics.stopHeight >= 44 && metrics.composerBottom <= metrics.viewport,
     "Stop remains a reachable touch target and fits at 320px");
-  if (assertTrace) await assertTraceTargets(3);
+  if (assertFeedback) await assertWaiting();
   await page.locator(".request-form select").selectOption("Deny");
   await click(".request-form button[type=submit]");
   await visible("#messages", "Synthetic approval settled.");
   assert.equal(await page.evaluate(() => document.querySelector(".request-form")), null);
   assert.equal(await page.evaluate(() => document.querySelector("#prompt").value), "审批完成后再发送的草稿");
-  if (assertTrace) {
+  if (assertFeedback) {
     await omowright.emulate(page, "desktop-1440");
     await capture("desktop-settled");
-    await visible("#trace-jump-assistant:not([hidden])");
-    await page.locator("#trace-jump-assistant").press("Enter");
-    assert(await page.evaluate(() => document.activeElement.matches("#messages .message") &&
-      document.activeElement.textContent.includes("Synthetic approval settled.")),
-    "The reply target points to the actual settled assistant message");
-    assert.equal(await page.evaluate(() => document.querySelector("#jump-to-request").getClientRects().length), 0,
-      "Resolved approvals are not left in the trace");
+    await visible("#messages .message--assistant", "Synthetic approval settled.");
+    assert.equal(await page.evaluate(() => document.querySelector("#activity").textContent), "",
+      "Resolved approvals do not leave an activity line");
     await page.locator("#prompt").fill("再次确认后执行。tool-lifecycle-approval");
     await click("#send:not(:disabled)");
     await visible("#interactions", "Synthetic write approval");
     await omowright.emulate(page, mobileNarrow);
     await assertNoOverflow();
-    await assertTraceTargets(4);
-    const height = await page.evaluate(() => document.querySelector("#session-trace").getBoundingClientRect().height);
-    assert(height <= 46, `At 320px four trace targets fit one 44px control row, got ${height}px`);
+    await assertNoTrace();
+    await assertWaiting();
     await omowright.emulate(page, "desktop-1440");
     await click("#new-sidebar:not(:disabled)");
     await page.locator("#new-name").fill("隔离的新会话");
     await click("#create:not(:disabled)");
     await visible("#session-title", "隔离的新会话");
     await visible("#no-messages");
-    assert.equal(await page.evaluate(() => document.querySelector("#trace-jump-tool").getClientRects().length), 0,
-      "A new session never keeps a tool target from the previous session");
+    assert.equal(await page.evaluate(() => document.querySelector("#activity").textContent), "",
+      "A new session never keeps activity from the previous session");
   }
   console.log("TONAL_WORKSPACE_BROWSER_OK desktop-inspector-nonmodal four-views phone-modal focus-restored draft-preserved reflow-320 approval-settled");
 } finally {

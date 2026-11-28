@@ -12,6 +12,8 @@ let state: Record<string, unknown> = {};
 let reads = 0;
 let lists = 0;
 let openings = 0;
+let outputReads = 0;
+let taskLists = 0;
 const paging = mode?.startsWith("tree-");
 let leafId: string | null = mode === "tree-null-leaf" ? null :
   mode === "tree-todo-snapshots" ? "entry-200" : "entry-42";
@@ -166,8 +168,10 @@ for await (const line of createInterface({ input: process.stdin })) {
         break;
       }
       if (cmd.name === "omo.task.list" && data.parent_session_id === durable && Object.keys(data).length === 1) {
+        taskLists++;
         if (mode === "route-change") console.log(JSON.stringify({ type: "session_released", sessionId: route }));
-        const row = { task_id: dagTasks ? taskId : secret, status: "error", created_at: time, updated_at: time,
+        const row = { task_id: dagTasks ? taskId : secret, status: mode === "select-output-running" ? "running" : "error",
+          created_at: time, updated_at: time,
           error_message: secret, final_response: secret,
           ...(dagTasks ? { name: secret, agent_type: "explore", task_summary: "Review changes",
             description: "\u001b[32mInspect\tchanges\u001b[0m\u202e", model: "fixture/requested",
@@ -178,14 +182,45 @@ for await (const line of createInterface({ input: process.stdin })) {
         const unobserved = { ...row, task_id: "st_12345671", task_summary: "Prepare checks", description: secret,
           description_truncated: true, model: "fixture/assigned", effective_model: undefined,
           resolved_model: { provider: "fixture", model_id: "not-observed" } };
-        const tasks = mode === "select-task-duplicate" ? [row, { ...sibling, task_id: taskId }]
+        const tasks = mode === "select-task-duplicate" || (mode === "select-output-duplicate" && taskLists > 1)
+          ? [row, { ...sibling, task_id: taskId }]
           : mode === "select-task-truncated" ? [row, ...Array.from({ length: 255 }, (_, i) =>
             ({ ...sibling, task_id: `st_${i.toString(16).padStart(8, "0")}` }))] : [row, sibling, unobserved];
         reply(mode === "configured-unavailable" || mode === "select-task-unavailable" ? { kind: "unavailable", reason: secret }
-          : { parent_session_id: mode === "foreign-task" || mode === "select-task-foreign" ? secret : durable,
+          : { parent_session_id: mode === "foreign-task" || mode === "select-task-foreign" ||
+              (mode === "select-output-other-list" && taskLists > 1) ? secret : durable,
             tasks: mode === "invalid" ? [{ ...row, status: secret }]
               : mode === "oversize" ? Array(257).fill(row) : mode === "empty" ? [] : dagTasks ? tasks : [row],
             ...(mode === "select-task-truncated" ? { truncated_tasks: 4 } : {}) });
+      } else if (cmd.name === "omo.task.output" && data.task_id === taskId &&
+          (mode === "select-output-running" ? data.mode === "tail" && data.tail_lines === 12 && Object.keys(data).length === 3 :
+            data.mode === "full" && Object.keys(data).length === 2)) {
+        outputReads++;
+        if (mode === "select-output-release") console.log(JSON.stringify({ type: "session_released", sessionId: route }));
+        if (mode === "select-output-missing") { reply({ kind: "not_found", reason: secret }); break; }
+        if (mode === "select-output-running") {
+          reply({ kind: "transcript", mode: "tail", source: "event-log", truncated: true,
+            snapshot: { task_id: taskId, parent_session_id: durable, status: "running" },
+            transcript: `tool: read\nassistant: Recently checked item ${outputReads}\nProgress: verification underway` });
+          break;
+        }
+        reply({ kind: "transcript", mode: "full", source: "event-log", truncated: true,
+          snapshot: {
+            task_id: mode === "select-output-other-task" ? siblingId : taskId,
+            parent_session_id: mode === "select-output-foreign" ? secret : durable,
+            status: "completed", final_response: `Final fixture${mode === "select-output-changing" ? ` ${outputReads}` : ""}`,
+            error_message: secret, requested_model: { token: secret }, root_session_id: secret,
+            effective_model: { provider: "fixture", model_id: "observed", reasoning_effort: "medium", token: secret },
+          },
+          transcript: [
+            "assistant: First progress\nSecond progress line",
+            "tool: read",
+            `tool: ${secret}`,
+            ...Array.from({ length: 12 }, (_, i) => `assistant: Segment ${i} ${"测".repeat(525)}`),
+            "error: internal error",
+            `assistant: ${secret}`,
+          ].join("\n"),
+          reason: secret, other: secret });
       } else if (cmd.name === "omo.dag.list" && data.limit === 256) {
         const active = JSON.stringify(data.statuses) === '["pending","running","paused"]';
         const history = JSON.stringify(data.statuses) === '["completed","failed","cancelled"]';

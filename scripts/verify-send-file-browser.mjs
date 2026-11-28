@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { startApp } from "../src/server.ts";
+import { openedSessionsOnFirstLoad } from "../test/opened-session-fixture.ts";
 
 const { OMO_HANDOFF_CHROMIUM, OMO_HANDOFF_OMOWRIGHT, OMO_ATTACHMENT_EVIDENCE } = process.env;
 assert(OMO_HANDOFF_CHROMIUM && OMO_HANDOFF_OMOWRIGHT,
@@ -87,7 +88,7 @@ try {
   };
   const { session } = await post("/api/sessions", { cwd: workspace, name: "Attachment browser proof" });
   const route = `/api/sessions/${session.id}`;
-  const selectSession = `#session-list button[data-session="${session.id}"]`;
+  const selectSession = `#session-list .session-link[data-session="${session.id}"]`;
   const link = '#messages a[href*="/attachments/"]';
   const sse = await fetch(new URL("/api/events", app.url), { signal: AbortSignal.timeout(120_000) });
   assert(sse.ok && sse.body);
@@ -136,6 +137,7 @@ try {
   page.cdp.on("Browser.downloadWillBegin", event => started.push(event));
   // Only the negative ordering cases inject events; downloads and confirmed positive transcripts use Native and the actual HTTP server.
   await page.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `
+    ${openedSessionsOnFirstLoad(origin, [session.id])}
     globalThis.EventSource = class extends EventSource {
       constructor(...args) { super(...args); globalThis.attachmentProofSource = this; }
     };` }, sid);

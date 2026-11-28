@@ -22,11 +22,16 @@ const description = displayText(320);
 const model = z.string().max(128)
   .regex(/^(?![a-z]:\/)[a-z\d][a-z\d._:@+-]*(?:\/[a-z\d][a-z\d._:@+-]*)*$/iu);
 const configuredModel = model.optional().catch(undefined);
-const effectiveModel = z.object({
+const actualReasoning = z.string().trim().toLowerCase()
+  .pipe(z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"])).optional().catch(undefined);
+export const effectiveModel = z.object({
   provider: z.string().max(48).regex(/^[a-z\d][a-z\d._-]*$/iu),
   model_id: model,
-  reasoning: z.string().max(32).regex(/^[a-z\d][a-z\d_-]*$/iu).optional().catch(undefined),
-}).transform(({ provider, model_id, reasoning }) => ({ provider, modelId: model_id, reasoning })).optional().catch(undefined);
+  reasoning: z.unknown().optional(),
+  reasoning_effort: z.unknown().optional(),
+}).transform(({ provider, model_id, reasoning, reasoning_effort }) =>
+  ({ provider, modelId: model_id, reasoning: actualReasoning.parse(reasoning === undefined ? reasoning_effort : reasoning) }))
+  .optional().catch(undefined);
 const optionalTime = timestamp.optional().catch(undefined);
 
 // Routing metadata is restricted to known roles and the two Native modes.
@@ -37,7 +42,7 @@ const executionMode = z.enum(["in-process", "process"]);
 const taskId = z.string().regex(/^st_[0-9a-f]{8}$/u).brand<"NativeTaskId">().optional().catch(undefined);
 type NativeTaskId = Exclude<z.infer<typeof taskId>, undefined>;
 export type RuntimeTaskOwner = { readonly sessionId: string; readonly taskKey: (id: NativeTaskId) => string };
-const taskStatus = z.enum(["pending", "running", "paused", "completed", "error", "cancelled", "interrupted", "lost"]);
+export const taskStatus = z.enum(["pending", "running", "paused", "completed", "error", "cancelled", "interrupted", "lost"]);
 const taskRow = z.object({
   task_id: taskId, status: taskStatus, created_at: timestamp, updated_at: timestamp,
   agent_type: agent.optional().catch(undefined),
@@ -50,7 +55,7 @@ const taskReply = z.object({
   parent_session_id: identity, tasks: boundedRows(taskRow), truncated_tasks: count.optional(),
 });
 
-export function projectTasks(raw: WireObject, owner: RuntimeTaskOwner) {
+export function scopedTasks(raw: WireObject, owner: RuntimeTaskOwner) {
   switch (raw.kind) {
     case "unavailable": return { status: "unavailable", reason: "native_unavailable" } as const;
     case "not_found": return ownershipChanged;
@@ -62,21 +67,29 @@ export function projectTasks(raw: WireObject, owner: RuntimeTaskOwner) {
   const { parent_session_id, tasks, truncated_tasks = 0 } = parsed.data;
   if (parent_session_id !== owner.sessionId) return ownershipChanged;
   if (truncated_tasks > 0 && tasks.length !== RUNTIME_LIST_LIMIT) return malformed;
-  if (tasks.length === 0) return { status: "empty" } as const;
-  const keys = new Set<string>();
+  const byKey = new Map<string, { readonly id: NativeTaskId; readonly status: z.infer<typeof taskStatus> }>();
   const rows = [];
   for (const row of tasks) {
     const key = row.task_id === undefined ? undefined : owner.taskKey(row.task_id);
-    if (key !== undefined) {
-      if (keys.has(key)) return malformed;
-      keys.add(key);
+    if (key !== undefined && row.task_id !== undefined) {
+      if (byKey.has(key)) return malformed;
+      byKey.set(key, { id: row.task_id, status: row.status });
     }
-    rows.push({ key, status: row.status, createdAt: row.created_at, updatedAt: row.updated_at,
+    rows.push({ key, row });
+  }
+  return { rows, byKey, omittedCount: truncated_tasks };
+}
+
+export function projectTasks(raw: WireObject, owner: RuntimeTaskOwner) {
+  const result = scopedTasks(raw, owner);
+  if ("status" in result) return result;
+  if (result.rows.length === 0) return { status: "empty" } as const;
+  const rows = result.rows.map(({ key, row }) =>
+    ({ key, status: row.status, createdAt: row.created_at, updatedAt: row.updated_at,
       agent: row.agent_type, category: row.category, executionMode: row.execution_mode,
       title: row.task_summary, description: row.description_truncated === true ? undefined : row.description,
-      configuredModel: row.model, effectiveModel: row.effective_model });
-  }
-  return { status: "ok", rows, omittedCount: truncated_tasks } as const;
+      configuredModel: row.model, effectiveModel: row.effective_model }));
+  return { status: "ok", rows, omittedCount: result.omittedCount } as const;
 }
 
 const runId = z.templateLiteral(["dag_", z.uuidv4()]);

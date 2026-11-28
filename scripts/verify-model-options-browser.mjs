@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { startApp } from "../src/server.ts";
+import { openedSessionsOnFirstLoad } from "../test/opened-session-fixture.ts";
 
 const loader = process.env.OMO_HANDOFF_OMOWRIGHT;
 const browserPath = process.env.OMO_HANDOFF_CHROMIUM;
@@ -53,7 +54,9 @@ try {
     browserArgs: ["--headless", "--no-first-run", `--user-data-dir=${storageRoot}`] });
   const page = await browser.newTab("about:blank");
   const cdpSession = await page.resolveSessionId();
-  await page.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${probeModelPreview})()` }, cdpSession);
+  await page.cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `${openedSessionsOnFirstLoad(app.url, [...ids.values()])} (${probeModelPreview})()`,
+  }, cdpSession);
   await omowright.emulate(page, "desktop-1440");
   const wait = (selector, text = "") => page.evaluate(({ selector, text }) => new Promise((resolve, reject) => {
     const timer = setTimeout(() => { observer.disconnect(); reject(new Error(`Not visible: ${selector} (${text})`)); }, 7_000);
@@ -68,7 +71,7 @@ try {
   }), { selector, text });
   const click = async selector => { await wait(selector); await page.locator(selector).click(); };
   const selectSession = async name => {
-    await click(`button.session-link[data-session="${ids.get(name)}"]`);
+    await click(`#session-list .session-link[data-session="${ids.get(name)}"]`);
     await wait("#session-title", name);
     await wait("#model:enabled");
   };

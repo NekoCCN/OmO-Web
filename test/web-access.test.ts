@@ -35,12 +35,15 @@ async function fixture() {
     track: (listener: { stop(): Promise<void> }) => { listeners.push(listener); } };
 }
 
-test("password-protected loopback challenges before serving files, running API routes, or opening SSE", async () => {
+test("password-protected loopback serves a sign-in page without challenging for Basic", async () => {
   const { settings, passwordFile, password, track } = await fixture();
   const app = await startApp({ ...settings, webEnv: { OMO_WEB_PASSWORD_FILE: passwordFile } });
   track(app);
+  const login = await fetch(app.url);
+  expect(login.status).toBe(200);
+  expect(await login.text()).toContain('autocomplete="current-password"');
+  expect(login.headers.get("www-authenticate")).toBeNull();
   for (const [path, authorization, method] of [
-    ["/", "", "GET"],
     ["/styles.css", "Basic @@@", "GET"],
     ["/icons.svg", "", "GET"],
     ["/tool-ledger.css", "", "GET"],
@@ -55,7 +58,7 @@ test("password-protected loopback challenges before serving files, running API r
     // Cancel an unexpected stream as well as ordinary response bodies.
     await response.body?.cancel();
     expect(response.status).toBe(401);
-    expect(response.headers.get("www-authenticate")).toMatch(/^Basic realm=/);
+    expect(response.headers.get("www-authenticate")).toBeNull();
     expect(response.headers.get("cache-control")).toBe("no-store");
   }
 });
@@ -118,6 +121,8 @@ test("anonymous loopback is not flagged as unprotected public access", async () 
   const response = await fetch(new URL("/api/bootstrap", app.url), { signal: AbortSignal.timeout(3000) });
   expect(response.status).toBe(200);
   expect(await response.json()).toHaveProperty("unprotected", false);
+  expect((await fetch(new URL("/auth/login", app.url))).status).toBe(404);
+  expect((await fetch(new URL("/login.css", app.url))).status).toBe(404);
 });
 
 test("configured HTTPS proxy preserves the browser origin without trusting forwarded authority", async () => {
@@ -128,7 +133,7 @@ test("configured HTTPS proxy preserves the browser origin without trusting forwa
   const request = (path: string, headers: Record<string, string> = {}, body?: string) =>
     fetch(new URL(path, app.url), { method: body === undefined ? "GET" : "POST", body,
       headers: { Host: external.host, Authorization: authorization, ...headers }, signal: AbortSignal.timeout(3000) });
-  expect((await request("/", { Authorization: "" })).status).toBe(401);
+  expect((await request("/api/bootstrap", { Authorization: "" })).status).toBe(401);
   expect((await request("/", { Host: "other.example.test", "X-Forwarded-Host": external.host,
     "X-Forwarded-Proto": "https", Forwarded: `host=${external.host};proto=https` })).status).toBe(403);
   const bootstrap = await request("/api/bootstrap");
@@ -144,14 +149,14 @@ test("configured HTTPS proxy preserves the browser origin without trusting forwa
   expect((await request("/", { Host: app.url.host })).status).toBe(200);
 });
 
-test("a one-character private password authenticates without weakening the Basic challenge", async () => {
+test("a one-character private password still authenticates explicit Basic clients", async () => {
   const { root, settings, track } = await fixture();
   const path = join(root, "short password");
   if (process.platform === "win32") await createWindowsPasswordFile(path, "7");
   else await writeFile(path, "7\n", { mode: 0o600 });
   const app = await startApp({ ...settings, webEnv: { OMO_WEB_PASSWORD_FILE: path } });
   track(app);
-  const get = (password: string) => fetch(app.url, {
+  const get = (password: string) => fetch(new URL("/api/bootstrap", app.url), {
     headers: { Authorization: `Basic ${Buffer.from(`omo:${password}`).toString("base64")}` },
     signal: AbortSignal.timeout(2000),
   });
@@ -268,7 +273,7 @@ tlsTest("protected wildcard serves verified TLS and rejects untrusted TLS, plain
   expect(app.unprotected).toBe(false);
   const anonymous = await request("/api/bootstrap");
   expect(anonymous.status).toBe(401);
-  expect(anonymous.headers["www-authenticate"]).toMatch(/^Basic realm=/);
+  expect(anonymous.headers["www-authenticate"]).toBeUndefined();
   const bootstrap = await request("/api/bootstrap", { headers: { Authorization: authorization,
     "X-Forwarded-Host": "unrelated.invalid", "X-Forwarded-Proto": "http" } });
   expect(bootstrap.status).toBe(200);
@@ -345,7 +350,11 @@ tlsTest("a full authentication tracker preserves active cooldowns and reuses exp
   const wrong = new Request(url, { headers: { Host: url.host, Authorization: "Basic b21vOndyb25n" } });
   const token = Buffer.alloc(64);
   const address = (i: number) => `192.0.${Math.floor(i / 256)}.${i % 256}`;
-  const attempt = (i: number) => access.authorize(wrong, url, token, address(i));
+  const attempt = (i: number) => {
+    const result = access.authorize(wrong, url, token, address(i));
+    if (!(result instanceof Response)) throw new Error("Wrong credentials unexpectedly authenticated");
+    return result;
+  };
   let now = 0.001;
   const clock = spyOn(performance, "now").mockImplementation(() => now);
   try {
@@ -364,6 +373,178 @@ tlsTest("a full authentication tracker preserves active cooldowns and reuses exp
   } finally {
     clock.mockRestore();
   }
+});
+
+const loginBody = (password: string, remember = false) =>
+  new URLSearchParams({ password, ...(remember ? { remember: "1" } : {}) }).toString();
+
+function formHeaders(origin: string) {
+  return { Origin: origin, "Content-Type": "application/x-www-form-urlencoded" };
+}
+
+test("cookie authentication validates login, protects assets and mutations, and revokes every matching SSE stream", async () => {
+  const { settings, passwordFile, password, track } = await fixture();
+  const app = await startApp({ ...settings, webEnv: { OMO_WEB_PASSWORD_FILE: passwordFile } });
+  track(app);
+  const send = (path: string, init: RequestInit = {}) => fetch(new URL(path, app.url),
+    { ...init, redirect: "manual", signal: AbortSignal.timeout(3000) });
+  const login = (body: string, supplied: Record<string, string> = formHeaders(app.url.origin)) =>
+    send("/auth/login?lang=en", { method: "POST", headers: supplied, body });
+  const stylesheet = await send("/login.css");
+  expect(stylesheet.status).toBe(200);
+  expect(stylesheet.headers.get("Content-Type")).toMatch(/^text\/css/);
+  const wrong = await login(loginBody("wrong"));
+  expect(wrong.status).toBe(401);
+  expect(wrong.headers.has("WWW-Authenticate")).toBe(false);
+  expect(wrong.headers.has("Set-Cookie")).toBe(false);
+  expect(await wrong.text()).toContain("Incorrect password");
+  for (const refused of [await login(loginBody(password), {}), await login(loginBody(password), formHeaders("https://foreign.invalid")),
+    await login(loginBody(password), { ...formHeaders(app.url.origin), "Sec-Fetch-Site": "same-site" })]) {
+    expect(refused.status).toBe(403);
+    expect(refused.headers.has("Set-Cookie")).toBe(false);
+  }
+
+  const signed = await login(loginBody(password));
+  expect(signed.status).toBe(303);
+  expect(signed.headers.get("Location")).toBe("/");
+  const set = signed.headers.get("Set-Cookie") ?? "";
+  expect(set).toMatch(/^omo_web_session=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; SameSite=Strict$/);
+  const Cookie = set.split(";")[0]!;
+  const tampered = `${Cookie.slice(0, -2)}${Cookie.endsWith("aa") ? "bb" : "aa"}`;
+  for (const cookie of [tampered, `${Cookie}; ${tampered}`]) {
+    const refused = await send("/api/bootstrap", { headers: { Cookie: cookie } });
+    expect(refused.status).toBe(401);
+    expect(await refused.json()).toHaveProperty("code", "authentication_required");
+  }
+  for (const bad of ["password=" + "x".repeat(1024), `${loginBody(password)}&password=wrong`,
+    `${loginBody(password)}&remember=0`, `${loginBody(password)}&unknown=1`]) {
+    const response = await login(bad, { ...formHeaders(app.url.origin), Cookie });
+    expect(response.status).toBe(400);
+    expect(response.headers.has("Set-Cookie")).toBe(false);
+  }
+  const badPassword = await login(loginBody("still wrong"), { ...formHeaders(app.url.origin), Cookie });
+  expect(badPassword.status).toBe(401);
+  expect(badPassword.headers.has("Set-Cookie")).toBe(false);
+  const workbench = await send("/", { headers: { Cookie } });
+  expect(await workbench.text()).not.toContain('autocomplete="current-password"');
+  const bootstrap = await send("/api/bootstrap", { headers: { Cookie } });
+  const { token, workspaces } = z.object({ token: z.string(), workspaces: z.array(z.string()), cookieSignIn: z.literal(true) }).parse(await bootstrap.json());
+  const post = (path: string, supplied: Record<string, string>, body = "{}") =>
+    send(path, { method: "POST", body, headers: { Cookie, "Content-Type": "application/json", ...supplied } });
+  const csrf = { Origin: app.url.origin, "X-OmO-Token": token };
+  for (const path of ["/auth/logout", "/api/sessions"]) {
+    const invalidWrites: Record<string, string>[] = [{}, { Origin: csrf.Origin }, { "X-OmO-Token": token },
+      { ...csrf, Origin: "https://foreign.invalid" }, { ...csrf, "Sec-Fetch-Site": "same-site" }];
+    for (const invalid of invalidWrites) {
+      const response = await post(path, invalid);
+      expect(response.status).toBe(403);
+      expect(response.headers.has("Set-Cookie")).toBe(false);
+    }
+  }
+  expect((await post("/auth/logout", csrf, '{"extra":true}')).status).toBe(400);
+  expect((await post("/api/sessions", csrf, JSON.stringify({ cwd: workspaces[0] }))).status).toBe(201);
+  const readers = [];
+  for (let i = 0; i < 2; i++) {
+    const response = await send("/api/events", { headers: { Cookie } });
+    expect(response.status).toBe(200);
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    expect((await reader.read()).value).toContain('"type":"ready"');
+    readers.push(reader);
+  }
+  const logout = await post("/auth/logout", csrf);
+  expect(logout.status).toBe(200);
+  expect(logout.headers.get("Set-Cookie")).toBe("omo_web_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
+  for (const reader of readers) expect((await reader.read()).done).toBe(true);
+  for (const path of ["/api/bootstrap", "/api/events", "/app.js"]) {
+    expect((await send(path, { headers: { Cookie } })).status).toBe(401);
+  }
+});
+
+test("loopback form attempts share a transport-IP cooldown without setting a cookie", async () => {
+  const { settings, passwordFile, password, track } = await fixture();
+  const app = await startApp({ ...settings, webEnv: { OMO_WEB_PASSWORD_FILE: passwordFile } });
+  track(app);
+  const login = (candidate: string, attempt: number) => fetch(new URL("/auth/login", app.url), { method: "POST",
+    redirect: "manual", body: loginBody(candidate), headers: { ...formHeaders(app.url.origin), "X-Forwarded-For": `192.0.2.${attempt}` } });
+  for (let i = 0; i < 5; i++) expect((await login("wrong", i)).status).toBe(401);
+  const limited = await login(password, 5);
+  expect(limited.status).toBe(429);
+  expect(limited.headers.get("Retry-After")).toBe("30");
+  expect(limited.headers.has("Set-Cookie")).toBe(false);
+});
+
+test("remembered cookies expire for HTTP and an already-open stream ends by its own deadline", async () => {
+  const { settings, passwordFile, password, track } = await fixture();
+  const app = await startApp({ ...settings, webEnv: { OMO_WEB_PASSWORD_FILE: passwordFile } });
+  track(app);
+  const issued = Date.now();
+  let now = issued;
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  try {
+    const signed = await fetch(new URL("/auth/login", app.url), { method: "POST", redirect: "manual",
+      headers: formHeaders(app.url.origin), body: loginBody(password, true) });
+    const set = signed.headers.get("Set-Cookie") ?? "";
+    expect(set).toEndWith("; Max-Age=604800");
+    const Cookie = set.split(";")[0]!;
+    now += 604800_000 - 250;
+    const response = await fetch(new URL("/api/events", app.url), { headers: { Cookie }, signal: AbortSignal.timeout(3000) });
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    expect((await reader.read()).value).toContain('"type":"ready"');
+    expect((await reader.read()).done).toBe(true);
+    now = issued + 604800_000;
+    expect((await fetch(new URL("/api/bootstrap", app.url), { headers: { Cookie } })).status).toBe(401);
+  } finally { clock.mockRestore(); }
+});
+
+test("a browser-session cookie stops authenticating after 12 hours without renewal by reads", async () => {
+  const { settings, passwordFile, password, track } = await fixture();
+  const app = await startApp({ ...settings, webEnv: { OMO_WEB_PASSWORD_FILE: passwordFile } });
+  track(app);
+  const issued = Date.now();
+  let now = issued;
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  try {
+    const signed = await fetch(new URL("/auth/login", app.url), { method: "POST", redirect: "manual",
+      headers: formHeaders(app.url.origin), body: loginBody(password) });
+    const set = signed.headers.get("Set-Cookie") ?? "";
+    expect(set).not.toContain("Max-Age");
+    const Cookie = set.split(";")[0]!;
+    const read = () => fetch(new URL("/api/bootstrap", app.url), { headers: { Cookie } });
+    now += 12 * 60 * 60_000 - 1;
+    expect((await read()).status).toBe(200);
+    now++;
+    expect((await read()).status).toBe(401);
+  } finally { clock.mockRestore(); }
+});
+
+test("configured HTTPS proxy alone selects a Secure host cookie and pins it to its authority", async () => {
+  const { settings, passwordFile, password, track } = await fixture();
+  const external = new URL("https://workbench.example.test");
+  const app = await startApp({ ...settings, webEnv: { OMO_WEB_PASSWORD_FILE: passwordFile, OMO_WEB_PROXY_ORIGIN: external.origin } });
+  track(app);
+  const login = (headers: Record<string, string>) => fetch(new URL("/auth/login", app.url), { method: "POST",
+    redirect: "manual", body: loginBody(password), headers });
+  const direct = await login({ ...formHeaders(app.url.origin), "X-Forwarded-Proto": "https" });
+  expect(direct.headers.get("Set-Cookie")).not.toContain("Secure");
+  const forged = await login({ ...formHeaders(external.origin), "X-Forwarded-Host": external.host, "X-Forwarded-Proto": "https" });
+  expect(forged.status).toBe(403);
+  const proxied = await login({ ...formHeaders(external.origin), Host: external.host, "X-Forwarded-Proto": "http" });
+  expect(proxied.status).toBe(303);
+  const set = proxied.headers.get("Set-Cookie") ?? "";
+  expect(set).toMatch(/^__Host-omo_web_session=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; SameSite=Strict; Secure$/);
+  const Cookie = set.split(";")[0]!;
+  expect((await fetch(new URL("/api/bootstrap", app.url), { headers: { Cookie } })).status).toBe(401);
+  expect((await fetch(new URL("/api/bootstrap", app.url), { headers: { Cookie, Host: external.host } })).status).toBe(200);
+});
+
+tlsTest("a verified direct HTTPS listener issues and accepts a Secure host cookie", async () => {
+  const { settings, webEnv, passwordFile, password, origin, request, track } = await tlsFixture();
+  track(await startApp({ ...settings, webEnv: { ...webEnv, OMO_WEB_PASSWORD_FILE: passwordFile } }));
+  const login = await request("/auth/login", { headers: formHeaders(origin), body: loginBody(password, true) });
+  expect(login.status).toBe(303);
+  const set = login.headers["set-cookie"]?.[0] ?? "";
+  expect(set).toMatch(/^__Host-omo_web_session=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; SameSite=Strict; Secure; Max-Age=604800$/);
+  expect((await request("/api/bootstrap", { headers: { Cookie: set.split(";")[0]! } })).status).toBe(200);
 });
 
 tlsTest("wildcard limits wrong supplied Basic credentials by transport IP, with a nonextending cooldown", async () => {
@@ -389,7 +570,7 @@ tlsTest("wildcard limits wrong supplied Basic credentials by transport IP, with 
     if (process.platform === "linux") expect((await wrong(6, "127.0.0.2")).status).toBe(401);
     const anonymous = await request("/api/sessions");
     expect(anonymous.status).toBe(401);
-    expect(anonymous.headers["www-authenticate"]).toMatch(/^Basic realm=/);
+    expect(anonymous.headers["www-authenticate"]).toBeUndefined();
     expect(anonymous.headers["retry-after"]).toBeUndefined();
     expect((await request("/api/sessions", { headers: { Authorization: authorization } })).status).toBe(429);
     now += 29_001;

@@ -1,5 +1,7 @@
 const assets: Readonly<Record<string, string>> = {
   "/": "public/index.html",
+  "/auth/login": "public/login.html",
+  "/login.css": "public/login.css",
   "/styles.css": "public/styles.css",
   "/workbench.css": "public/workbench.css",
   "/tool-ledger.css": "public/tool-ledger.css",

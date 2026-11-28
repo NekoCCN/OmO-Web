@@ -342,15 +342,14 @@ function runtimeBranchPanel(runtime: Wire): HTMLElement {
   }
   if (str(runtime.status) === "invalid") {
     const reason = runtimeInvalidReason[str(runtime.reason)] ?? tr("未知原因", "Unknown reason.");
-    section.append(el("p", "small muted", tr(`无法确认活动分支（${reason}），不显示待办，以免混入其他分支。`,
-      `Could not verify the active branch. ${reason} Todo is hidden to avoid showing another branch’s tasks.`)));
+    section.append(el("p", "small muted", tr(`当前分支未确认 · ${reason}`, `Current branch unverified · ${reason}`)));
     return section;
   }
   if (str(runtime.status) !== "ok") {
     const reason = runtimeInvalidReason[str(runtime.reason)];
     section.append(el("p", "small muted", reason
-      ? tr(`分支数据不可用（${reason}），待办数量未知。`, `Branch data is unavailable. ${reason} The Todo count is unknown.`)
-      : tr("分支数据不可用，待办数量未知。可刷新重试。", "Branch data is unavailable. The Todo count is unknown. Refresh to try again.")));
+      ? tr(`分支不可用 · ${reason}`, `Branch unavailable · ${reason}`)
+      : tr("分支不可用。可刷新重试。", "Branch unavailable. Refresh to retry.")));
     return section;
   }
   const leaf = str(runtime.leafId);
@@ -424,7 +423,7 @@ export function renderTodoHistory(data?: Wire): HTMLElement[] {
 
 function branchMemory(runtime: Wire): Node[] {
   if (runtime.status === "loading") return [el("p", "small muted", tr("正在读取当前分支…", "Loading the active branch…"))];
-  if (runtime.status !== "ok") return [el("p", "small muted", tr("无法确认当前分支，未显示长期记忆计数。", "Could not verify the active branch, so long-term memory counts are hidden."))];
+  if (runtime.status !== "ok") return [el("p", "small muted", tr("当前分支未确认", "Current branch unverified"))];
   const memory = object(runtime.memory);
   if (str(memory.status) !== "ok") {
     return [el("p", "small muted", tr("当前分支没有召回记录；不代表未启用长期记忆。", "No recall record for this branch. Long-term memory may still be enabled."))];
@@ -445,8 +444,7 @@ function branchMemory(runtime: Wire): Node[] {
   ] as const;
   const filled = rows.filter(([, value]) => Boolean(value));
   return [
-    el("p", "small muted", tr("仅活动分支的召回计数与状态，不含个人记忆原文、路径、提示词或宿主堆内存。",
-      "Recall counts and status for the active branch only. Personal memory text, paths, prompts, and host heap data are not shown.")),
+    el("p", "small muted", tr("当前分支 · 召回计数与状态", "Current branch · Recall counts and status")),
     filled.length ? values(filled) : el("p", "small muted", tr("有记忆聚合记录，但暂无可显示的数值。", "Memory records exist, but there are no values to show.")),
   ];
 }

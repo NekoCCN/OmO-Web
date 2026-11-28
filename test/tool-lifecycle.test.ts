@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startApp } from "../src/server.ts";
+import { seedOpenedSessions } from "./opened-session-fixture.ts";
 
 const fixture = fileURLToPath(new URL("./tool-lifecycle-engine-fixture.ts", import.meta.url));
 const cleanups: Array<() => Promise<void>> = [];
@@ -133,9 +134,10 @@ browserTest("a snapshot racing live events still retires the settled approval", 
     },
   });
   await using browser = new Bun.WebView({ backend: { type: "chrome", path: chromium ?? undefined, url: false }, width: 1440, height: 900 });
-  await browser.navigate(server.url.href);
+    await seedOpenedSessions(browser, server.url, [session.id]);
+    await browser.navigate(server.url.href);
   await waitForView(browser, `document.querySelector("#connection")?.dataset.state === "online"`);
-  await browser.click(".session-link");
+    await browser.click("#session-list .session-link");
   await waitForView(browser, `!!document.querySelector("#active-session:not([hidden])")`);
   const emit = (event: unknown) => {
     if (!events) throw new Error("Synthetic event stream is not connected");

@@ -1,6 +1,7 @@
 import { object, str } from "./dom.ts";
 import type { Wire } from "./dom.ts";
 import { tr, uiLocale } from "./locale.ts";
+import { submittedPatch } from "./tool-file-diff.ts";
 import { todoChange } from "./tool-todo.ts";
 import type { TodoChange } from "./tool-todo.ts";
 
@@ -104,8 +105,10 @@ export function toolLineCount(lines: number): string {
 
 function fileFacts(tool: string, input: Wire, args: unknown): readonly ToolFact[] {
   if (tool === "apply_patch") {
-    const patch = (str(args) || str(input.patch) || str(input.patchText)).trim();
-    if (patch.length > 65_536 || !/^\*\*\* Begin Patch\r?\n/u.test(patch) || !/\n\*\*\* End Patch$/u.test(patch)) return [];
+    const submitted = submittedPatch(args);
+    if (submitted.length > 65_536) return [];
+    const patch = submitted.trim();
+    if (!/^\*\*\* Begin Patch\r?\n/u.test(patch) || !/\n\*\*\* End Patch$/u.test(patch)) return [];
     const facts: ToolFact[] = [];
     for (const [action, label] of [
       ["Add", tr("提交新增", "Add")], ["Update", tr("提交更新", "Update")], ["Delete", tr("提交删除", "Delete")],
@@ -169,6 +172,8 @@ export function recapTool(name: string, args: unknown): ToolRecap {
       return { kind: "modify", label: tr("编辑文件", "Edit file"), target: localTarget(path ?? file_path ?? filePath), facts: fileFacts(tool, input, args) };
     case "write": case "write_file":
       return { kind: "modify", label: tr("写入文件", "Write file"), target: localTarget(path ?? file_path ?? filePath), facts: fileFacts(tool, input, args) };
+    case "delete": case "delete_file":
+      return { kind: "modify", label: tr("删除文件", "Delete file"), target: localTarget(path ?? file_path ?? filePath) };
     case "bash": case "shell": case "powershell":
       return { kind: "terminal", label: tool === "powershell" ? "PowerShell" : tool === "shell" ? "Shell" : "Bash",
         operation: tr("运行命令", "Run command"), command: str(input.command) };

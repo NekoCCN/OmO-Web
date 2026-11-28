@@ -2,12 +2,16 @@ import { describe, expect, test } from "bun:test";
 import {
   BUILTIN_COMMANDS,
   BUILTIN_COMMAND_NAMES,
+  opensReadOnlyView,
   parseBuiltinInput,
 } from "../src/web/builtin-commands.ts";
 
 describe("builtin command allowlist", () => {
-  test("allowlist includes the two settings entries alongside the existing commands", () => {
-    expect(BUILTIN_COMMAND_NAMES).toHaveLength(23);
+  test("project rules use a read-only command without accepting a file argument", () => {
+    const parsed = parseBuiltinInput("/rules");
+    expect(parsed.kind === "builtin" ? String(parsed.command.name) : parsed.kind).toBe("rules");
+    expect(opensReadOnlyView("/rules")).toBe(true);
+    expect(parseBuiltinInput("/rules ../AGENTS.md").kind).toBe("malformed");
   });
 
   test("every picker entry invokes its own parse path", () => {
@@ -208,6 +212,12 @@ describe("known TUI-only commands never reach the model", () => {
     ["/efforts high"],
     ["/favorite-models"],
     ["/task-kill"],
+    ["/history"],
+    ["/files"],
+    ["/remote"],
+    ["/tui"],
+    ["/recompile"],
+    ["/account"],
     ["/login"],
     ["/logout"],
     ["/trust"],

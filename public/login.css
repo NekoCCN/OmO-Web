@@ -1,0 +1,93 @@
+:root {
+  color-scheme: light dark;
+  --page: #f3f6fb;
+  --surface: #fff;
+  --ink: #172436;
+  --muted: #4a5a70;
+  --line: #d2dcec;
+  --edge: #74839a;
+  --field: #f8faff;
+  --accent: #19467f;
+  --primary: #245591;
+  --primary-ink: #fff;
+  --error: #a02b2e;
+  --error-tint: #fbe8e7;
+  font: 1rem/1.5 system-ui, -apple-system, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #141821;
+    --surface: #232b39;
+    --ink: #eef3fb;
+    --muted: #b2bed1;
+    --line: #39475c;
+    --edge: #8798b1;
+    --field: #202a39;
+    --accent: #b4d0ff;
+    --primary: #a5c6fb;
+    --primary-ink: #14233b;
+    --error: #ffb4b1;
+    --error-tint: #402729;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  display: grid;
+  align-items: center;
+  justify-items: center;
+  min-block-size: 100dvh;
+  margin: 0;
+  padding: clamp(1rem, 4vw, 2rem);
+  background: var(--page);
+  color: var(--ink);
+}
+
+.login {
+  inline-size: min(100%, 29rem);
+  background: var(--surface);
+  padding: clamp(1.25rem, 4vw, 2rem);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+}
+
+.login-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  border-block-end: 1px solid var(--line);
+  padding-block-end: .5rem;
+  margin-block-end: 1.5rem;
+}
+.login-brand { font-weight: 650; }
+a { display: inline-flex; align-items: center; min-block-size: 2.75rem; color: var(--accent); font-size: .875rem; }
+h1 { margin: 0; font-size: clamp(1.5rem, 4vw, 1.875rem); line-height: 1.2; letter-spacing: -.02em; }
+.login-intro { margin: .5rem 0 1.5rem; color: var(--muted); }
+form { display: grid; gap: .5rem; }
+label { font-weight: 600; }
+input, button { font: inherit; }
+input[type="password"], button {
+  inline-size: 100%;
+  min-block-size: 2.75rem;
+  border: 1px solid var(--edge);
+  border-radius: .5rem;
+  padding: .5rem .75rem;
+}
+input[type="password"] { background: var(--field); color: var(--ink); }
+.remember { display: flex; align-items: center; gap: .625rem; min-block-size: 2.75rem; font-size: .875rem; font-weight: 400; }
+.remember input { inline-size: 1.125rem; block-size: 1.125rem; margin: 0; accent-color: var(--primary); }
+a, .remember, button { cursor: pointer; }
+button { border-color: transparent; background: var(--primary); color: var(--primary-ink); font-weight: 650; }
+button:hover { text-decoration: underline; text-underline-offset: .2em; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.login-error { margin: 0; padding: .5rem .75rem; border: 1px solid var(--error); border-radius: .5rem; background: var(--error-tint); color: var(--error); }
+
+@media (forced-colors: active) {
+  .login, .login-top, button, .login-error { border-color: ButtonText; }
+  :focus-visible { outline-color: Highlight; }
+}
+
+:root[data-framed] body { padding: 0; background: var(--surface); }
+:root[data-framed] .login { border: 0; }

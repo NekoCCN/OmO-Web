@@ -61,7 +61,7 @@ macOS 可用 `shasum -a 256 -c "$ARCHIVE.sha256"` 等效校验。
 
 完整表见 [使用详解](usage.md#环境变量)，密码与远程访问见 [使用详解](usage.md#密码与远程访问)，禁区摘要见 [README](../README.md)；这里只记安装相关的默认值：
 
-- 默认本机免密（`127.0.0.1`）。可以用 `omo-web password-file <路径>` 生成私有密码文件，再设置 `OMO_WEB_PASSWORD_FILE`，登录用户名为 `omo`。
+- 默认本机免密（`127.0.0.1`）。可以用 `omo-web password-file <路径>` 生成私有密码文件，再设置 `OMO_WEB_PASSWORD_FILE`；浏览器登录页只需要密码。
 - 非本机监听需要直接 HTTPS（`OMO_WEB_HOST` 为本机某网卡的 IPv4 或 `0.0.0.0`，并指定 `OMO_WEB_ORIGIN` 和证书/私钥）；配置不完整不回退到明文。优先配置密码，无密码只在确认风险后用于受限私网。
 - 若由内网穿透或反向代理终止 HTTPS，可以保留本机监听并设置 `OMO_WEB_PROXY_ORIGIN`；具体转发要求见[代理配置](usage.md#内网穿透与反向代理)。
 - 单操作者工作台：密码或 HTTPS 本身都不是多用户权限系统。完整 Linux 与 PowerShell 示例见[远程配置](usage.md#密码与远程访问)。

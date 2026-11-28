@@ -6,6 +6,7 @@ export async function runDagDensityReplay({
 }) {
   const currentRun = `${current} .dag-run`;
   const lastWaveNode = `${currentRun} .dag-wave:last-of-type li:first-child`;
+  const selectedNode = id => `${currentRun} .runtime-execution[data-selected-node="${id}"]`;
   const countReads = scope => readCount(`?scope=${scope}`);
   const inspectOverflow = async () => {
     const result = await page.evaluate(() => {
@@ -49,6 +50,10 @@ export async function runDagDensityReplay({
       await visible(`${currentRun} .dag-graph-map`);
       assert(await focus(`${currentRun} > summary:focus-visible`));
       const textDisclosure = `${currentRun} .dag-graph-text`;
+      if (!baseline) {
+        assert.equal(await page.evaluate(sel => document.querySelector(sel).open, textDisclosure), false);
+        assert.equal(await page.evaluate(() => document.querySelector("#runtime-dag .runtime-execution")), null);
+      }
       if (width === 1440 && !baseline) {
         const preview = await text(`${textDisclosure} > summary`);
         assert.match(preview, /Wave 1: Running 1 · Paused 1 · Failed 1/u);
@@ -59,10 +64,16 @@ export async function runDagDensityReplay({
       await visible(lastWaveNode, "Node 6");
       if (!baseline) {
         const wave = await text(`${currentRun} .dag-wave:first-of-type`);
-        for (const segment of ["Wave 1", "Running 1", "Paused 1", "Failed 1", "Skipped 1", "Agent: explore", "Attempts: 2"]) {
+        for (const segment of ["Wave 1", "Running 1", "Paused 1", "Failed 1", "Skipped 1"]) {
           assert(wave.includes(segment), `Verified first wave is missing ${segment}: ${wave}`);
         }
-        const blocked = await text(lastWaveNode);
+        await page.locator(`${currentRun} [data-node-select="2"]`).press("Enter");
+        await visible(selectedNode(2), "Agent: explore");
+        assert.match(await text(selectedNode(2)), /Attempts: 2/u);
+        await page.locator(`${lastWaveNode} button`).press("Enter");
+        await visible(selectedNode(5), "Category: quick");
+        assert.equal(await page.evaluate(() => document.querySelectorAll("#runtime-dag .runtime-execution").length), 1);
+        const blocked = await text(selectedNode(5));
         for (const segment of ["Blocked by dependencies", "Category: quick", "Attempts: 0", "Node 1 (Completed)",
           "Node 2 (Failed)", "Node 3 (Running)", "Node 4 (Paused)", "Node 5 (Skipped)", "Unfinished upstream", "Failed upstream"]) {
           assert(blocked.includes(segment), `Blocked row is missing ${segment}: ${blocked}`);
@@ -74,7 +85,8 @@ export async function runDagDensityReplay({
       await verifyPrivate();
       await capture(`dag-density-waves-${width}-${appearance}`);
       if (width <= 390) {
-        await page.evaluate(selector => document.querySelector(selector).scrollIntoView({ block: "center" }), lastWaveNode);
+        await page.evaluate(selector => document.querySelector(selector).scrollIntoView({ block: "center" }),
+          baseline ? lastWaveNode : selectedNode(5));
         await capture(`dag-density-blocked-${width}-${appearance}`);
       }
       await page.locator(`${currentRun} > summary`).press("Enter");

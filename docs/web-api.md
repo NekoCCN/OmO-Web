@@ -1,6 +1,6 @@
 # OmO Web 内部接口
 
-默认仅接受本机回环请求；显式启用全接口时，`Host` 和可选 `Origin` 必须匹配配置的 HTTPS 访问地址。不接受跨站或不同源的同站请求，也不信任代理转发头。配置密码后，静态资源、API 和 SSE 都先校验 HTTP Basic 凭据，缺少或凭据不正确时返回空正文的 `401` 和 `WWW-Authenticate`。
+默认仅接受本机回环请求；显式启用全接口时，`Host` 和可选 `Origin` 必须匹配配置的 HTTPS 访问地址。不接受跨站或不同源的同站请求，也不信任代理转发头。配置密码后，浏览器通过同源密码表单取得登录 Cookie，工作台资源、API 和 SSE 均校验登录。脚本仍可显式发送 `Authorization: Basic …`，用户名为 `omo`；未认证的 API 请求返回 `401 authentication_required`，没有 `WWW-Authenticate`。Cookie 登出或到期也会关闭使用该 Cookie 的 SSE。
 
 API 成功返回 JSON（SSE 除外），其余错误为非 2xx `{error: string, code: string}`。POST 还要求 `Content-Type: application/json`、同源 `Origin` 和 `X-OmO-Token`（从 `/api/bootstrap` 获取）。密码鉴权不替代同源校验或 POST token。部署见[密码与远程访问](usage.md#密码与远程访问)。
 
@@ -59,6 +59,7 @@ Bun 1.4.5 的 `opendir().read()` 可在首次读取时将整个目录的条目�
 | `prompt` | `message`, `mode?: "prompt" \| "steer" \| "follow_up"`, `clientMessageId?`, `expectedTurnId?`, `images?: {type:"image",data:string,mimeType:string}[]` |
 | `command` | `invocation`, `arguments?`（单行文本）, `clientMessageId?`；在当前 Web 会话重新校验命令注册表和空闲状态。未知命令不降级为模型提示，忙碌时不排队。`/todo`、`/tasks`、`/dag`、`/task-kill`、`/reasoning`、`/efforts`、`/scoped-models`、`/favorite-models` 不走原生转发，直接作为 `prompt` 命令开头提交也会被拒绝。 |
 | `abort` | — |
+| `close` | —；只关闭该已授权的 Web 会话。取消排队输入，停止正在运行的回合，核验已停止后关闭原生会话。成功时 `session.active` 与 `session.running` 均为 `false`；已关闭的会话再次提交不重新打开。保留会话索引和历史，仍可显式 `resume`。未确认关闭时不返回成功。 |
 | `rename` | `name` |
 | `archive`, `settle`, `fast`, `autoCompaction` | `enabled: boolean` |
 | `model` | `provider`, `modelId` |

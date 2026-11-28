@@ -70,9 +70,13 @@ export const branchPath = ({ kind, id }: BranchSource): string => {
 
 export class Api {
   token = "";
+  authGeneration = 0;
 
-  async request(path: string, body?: object, signal?: AbortSignal): Promise<Wire> {
+  constructor(private readonly onAuthenticationRequired?: () => void) {}
+
+  async request(path: string, body?: object, signal?: AbortSignal, expectedStatus?: number): Promise<Wire> {
     const post = body !== undefined;
+    const authGeneration = this.authGeneration;
     const response = await fetch(path, {
       method: post ? "POST" : "GET",
       signal,
@@ -87,12 +91,29 @@ export class Api {
       if (!(error instanceof SyntaxError)) throw error;
       throw new RequestError(tr(`本机 Web 服务返回了无效响应（HTTP ${response.status}）`, `The local Web server returned an invalid response (HTTP ${response.status}).`), response.status, "");
     }
-    if (!response.ok) throw new RequestError(str(data.error) || tr(`请求失败（HTTP ${response.status}）`, `Request failed (HTTP ${response.status}).`), response.status, str(data.code));
+    if (!response.ok || (expectedStatus !== undefined && response.status !== expectedStatus)) {
+      if (response.status === 401 && data.code === "authentication_required" && authGeneration === this.authGeneration) {
+        this.onAuthenticationRequired?.();
+      }
+      throw new RequestError(str(data.error) || tr(`请求失败（HTTP ${response.status}）`, `Request failed (HTTP ${response.status}).`), response.status, str(data.code));
+    }
     return data;
   }
 
   action(id: string, action: Action): Promise<Wire> {
     return this.request(`${sessionPath(id)}/actions`, action);
+  }
+
+  async closeSession({ id, cwd }: Session): Promise<Session> {
+    const data = await this.request(`${sessionPath(id)}/actions`, { action: "close" }, undefined, 200);
+    const raw = object(data.session);
+    const session = parseSession(raw);
+    const result = data.result;
+    if (!session || raw.id !== id || raw.cwd !== cwd || raw.active !== false || raw.running !== false ||
+      !result || typeof result !== "object" || Array.isArray(result) || Object.keys(result).length) {
+      throw new RequestError(tr("未收到有效的关闭回执。", "No valid close receipt was returned."), 502, "close_unconfirmed");
+    }
+    return session;
   }
 
   cliLiveAction(id: string, action: CliLiveAction): Promise<Wire> {

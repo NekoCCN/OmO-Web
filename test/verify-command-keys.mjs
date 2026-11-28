@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { startApp } from "../src/server.ts";
+import { openedSessionsOnFirstLoad } from "./opened-session-fixture.ts";
 
 const { OMO_HANDOFF_OMOWRIGHT: loader, OMO_HANDOFF_CHROMIUM: browserPath } = process.env;
 assert(loader && browserPath, "Set OMO_HANDOFF_OMOWRIGHT and OMO_HANDOFF_CHROMIUM");
@@ -65,6 +66,7 @@ try {
   const page = await browser.newTab("about:blank");
   const sid = await page.resolveSessionId();
   const cdp = (method, params) => page.cdp.send(method, params, sid);
+  await cdp("Page.addScriptToEvaluateOnNewDocument", { source: openedSessionsOnFirstLoad(app.url, [session.id]) });
   const appBundle = await Bun.build({ entrypoints: ["src/web/app.ts"], target: "browser", minify: true });
   const appBody = Buffer.from(await appBundle.outputs[0].arrayBuffer()).toString("base64");
   page.cdp.on("Fetch.requestPaused", ({ requestId }) => cdp("Fetch.fulfillRequest", {
@@ -109,7 +111,7 @@ try {
     observer.observe(document, { subtree: true, childList: true, attributes: true });
     check();
   }), { selector, visible });
-  const sessionLink = `button.session-link[data-session="${id}"]`;
+  const sessionLink = `#session-list .session-link[data-session="${id}"]`;
   await wait(sessionLink);
   await page.locator(sessionLink).click();
   await wait("#command-mode:not(:disabled)");

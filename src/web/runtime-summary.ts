@@ -6,14 +6,14 @@ import type { DagTaskLinks, TaskExecution } from "./dag-readout.ts";
 import { executionTime, runtimeKey } from "./dag-graph.ts";
 import type { DagNode } from "./dag-graph.ts";
 import { tr, uiLocale } from "./locale.ts";
+import type { BindTaskOutput } from "./task-output.ts";
 
 const unavailable = new Map([
   ["inactive", tr("会话尚未接入，或正在交接。", "The session is not connected or is being handed off.")],
   ["binding_unverified", tr("无法验证当前会话的宿主绑定。", "Could not verify which host owns the current session.")],
   ["unsupported", tr("当前宿主或连接方式不支持此读取。", "The current host or connection does not support this read.")],
   ["native_unavailable", tr("宿主未能提供摘要。", "The host could not provide a summary.")],
-  ["native_window_unverified", tr("宿主在读取范围内没有返回匹配的运行。更早的匹配未知。",
-    "The host returned no matching runs within its read window. Older matches are unknown.")],
+  ["native_window_unverified", tr("最近 256 次无匹配", "No match in the last 256 runs")],
   ["engine_unavailable", tr("宿主连接忙碌、已断开或读取超时。", "The host is busy, disconnected, or did not respond in time.")],
   ["web_unsupported", tr("当前 Web 服务没有实时摘要入口。", "This Web server does not support live summaries.")],
   ["read_refused", tr("Web 服务未允许此读取，请确认当前会话仍可用。", "The Web server refused this read. Check that the session is still available.")],
@@ -33,6 +33,7 @@ type PaneOptions = {
   readonly snapshot?: Snapshot;
   readonly dag?: DagRuntimeOptions;
   readonly taskJump?: TaskJump;
+  readonly taskOutput?: (key: string) => BindTaskOutput;
   readonly history?: boolean;
 };
 const currentDagStates = new Set(["pending", "running", "paused"]);
@@ -46,6 +47,7 @@ function count(value: unknown): number | undefined {
 function message(data: Wire): string {
   switch (data.status) {
     case "unavailable": {
+      if (data.reason === "native_window_unverified") return unavailable.get(data.reason) ?? "";
       const reason = unavailable.get(str(data.reason)) ?? tr("没有可用的读取结果。", "No results are available.");
       return tr(`不可用：${reason}`, `Unavailable: ${reason}`);
     }
@@ -91,7 +93,7 @@ function dagLoadError(data: Wire): HTMLElement {
 }
 
 function rows(kind: Pane, data: readonly Wire[], options: PaneOptions & { readonly taskKeys?: ReadonlyMap<string, TaskExecution> } = {}): HTMLElement {
-  const { dag, taskJump, taskKeys, snapshot } = options;
+  const { dag, taskJump, taskOutput, taskKeys, snapshot } = options;
   const persisted = snapshot !== undefined;
   const result = el("ol", "inline-list numerical");
   for (const [i, row] of data.entries()) {
@@ -105,7 +107,9 @@ function rows(kind: Pane, data: readonly Wire[], options: PaneOptions & { readon
     const heading = `${title} · ${state}`;
     const key = runtimeKey(row.key);
     if (kind === "tasks" && !persisted) {
-      item.append(taskDetail(row, [title, state], taskKeys?.has(key) ? { key, openDag: taskJump?.(key) } : undefined));
+      item.append(taskDetail(row, [title, state], taskKeys?.has(key) ? {
+        key, openDag: taskJump?.(key), bindOutput: taskOutput?.(key),
+      } : undefined));
       result.append(item);
       continue;
     }
@@ -188,10 +192,10 @@ function snapshotSection(kind: Pane, snapshot: Snapshot): HTMLElement {
   return section;
 }
 
-export function renderRuntimePane(kind: Pane, data?: Wire, { snapshot, dag, taskJump, history = false }: PaneOptions = {}): HTMLElement[] {
+export function renderRuntimePane(kind: Pane, data?: Wire, { snapshot, dag, taskJump, taskOutput, history = false }: PaneOptions = {}): HTMLElement[] {
   const section = el("section", "subpanel stack stack--tight");
-  if (!history) section.append(el("h3", "", kind === "tasks" ? tr("子代理任务", "Subagent tasks") : tr("当前 DAG 运行", "Current DAG runs")),
-    el("p", "metric-label small", tr("实时宿主 · 只读", "Live host · Read-only")));
+  if (!history) section.append(el("h3", "", kind === "tasks" ? tr("子代理任务", "Subagent tasks") : tr("当前 DAG 运行", "Current DAG runs")));
+  if (kind === "tasks") section.append(el("p", "metric-label small", tr("实时宿主 · 只读", "Live host · Read-only")));
   const status = el("p", "small muted");
   status.setAttribute("role", "status");
   section.append(status);
@@ -204,14 +208,11 @@ export function renderRuntimePane(kind: Pane, data?: Wire, { snapshot, dag, task
     const entries = liveRows(kind, data, history);
     const omitted = count(data.omittedCount);
     if (entries) {
-      status.textContent = tr(`读到 ${counts.format(entries.length)} 条摘要。`,
-        `${counts.format(entries.length)} ${entries.length === 1 ? "summary" : "summaries"} loaded.`);
-      section.append(rows(kind, entries, { dag, taskJump, taskKeys: kind === "tasks" ? runtimeTaskIndex(data) : undefined }));
+      status.textContent = kind === "dag" ? tr("最近 256 次运行", "Last 256 runs") : "";
+      status.hidden = !status.textContent;
+      section.append(rows(kind, entries, { dag, taskJump, taskOutput, taskKeys: kind === "tasks" ? runtimeTaskIndex(data) : undefined }));
       if (kind === "tasks" && omitted) section.append(el("p", "small muted", tr(`宿主另有 ${counts.format(omitted)} 条未返回。`,
         `The host omitted ${counts.format(omitted)} ${omitted === 1 ? "additional entry" : "additional entries"}.`)));
-      if (kind === "dag") section.append(el("p", "small muted",
-        tr("宿主最多检查最近 256 次运行再筛选，更早的匹配可能未显示。",
-          "The host checks up to 256 recent runs before filtering. Older matches may not appear.")));
     } else status.textContent = message({});
   } else {
     status.textContent = message(data);
@@ -222,7 +223,7 @@ export function renderRuntimePane(kind: Pane, data?: Wire, { snapshot, dag, task
 export function renderJournal(data?: Wire): HTMLElement {
   const section = el("section", "subpanel stack stack--tight");
   section.id = "runtime-journal";
-  section.append(el("h3", "", tr("本会话记忆计数", "Session memory counts")));
+  section.append(el("h3", "", tr("本会话记忆", "Session memory")));
   const status = el("p", "small muted");
   status.setAttribute("role", "status");
   section.append(status);
@@ -232,7 +233,7 @@ export function renderJournal(data?: Wire): HTMLElement {
     const total = count(data.totalSteps);
     const reflected = count(data.reflectedSteps);
     if (total !== undefined && reflected !== undefined) {
-      status.textContent = tr("仅当前会话的原生日志计数，不含共享记忆或原文。", "Native journal counts for this session only. Shared memory and original text are not shown.");
+      status.hidden = true;
       const values = el("dl", "capability-list small numerical");
       for (const [label, value] of [[tr("记录步数", "Recorded steps"), total], [tr("已反思步数", "Reflected steps"), reflected]] as const) {
         const row = el("div");

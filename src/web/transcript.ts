@@ -109,9 +109,17 @@ function timeLabel(timestamp: unknown): HTMLElement | undefined {
 type PartView = { readonly part: Wire; readonly node?: HTMLElement };
 type MessageView = {
   readonly node: HTMLElement; readonly body: HTMLElement; readonly header: HTMLElement; readonly speaker: HTMLElement;
+  readonly writing?: HTMLElement;
   readonly time?: HTMLElement; readonly timestamp: unknown; readonly role: string;
   readonly parts: readonly PartView[]; readonly notices: readonly HTMLElement[]; readonly metadata: string;
 };
+
+const writingVisibility = new IntersectionObserver((entries, observer) => {
+  for (const entry of entries) {
+    entry.target.toggleAttribute("data-in-view", entry.isIntersecting);
+    if (!entry.target.isConnected) observer.unobserve(entry.target);
+  }
+});
 
 function renderMessage(message: Wire, live: boolean, renderCall: (part: Wire, index: number) => HTMLElement | undefined, previous?: MessageView): MessageView {
   const role = roleOf(message);
@@ -119,7 +127,8 @@ function renderMessage(message: Wire, live: boolean, renderCall: (part: Wire, in
   const conversational = role === "user" || role === "assistant";
   const node = before?.node ?? el("article", conversational ? `message message--${role}` : "message");
   const speaker = before?.speaker ?? el("span", "speaker");
-  const label = role === "assistant" ? live ? tr("助手 · 正在生成", "Assistant · Writing") : tr("助手", "Assistant")
+  const writing = before?.writing ?? (role === "assistant" ? el("span", "message-writing") : undefined);
+  const label = role === "assistant" ? tr("助手", "Assistant")
     : role === "user" ? tr("你", "You") : role === "bashExecution" ? tr("命令输出", "Command output") : tr("会话记录", "Session record");
   if (speaker.textContent !== label) speaker.textContent = label;
   const body = before?.body ?? el("div", "message-body");
@@ -142,6 +151,11 @@ function renderMessage(message: Wire, live: boolean, renderCall: (part: Wire, in
       const identity = el("span", "message-identity");
       speaker.style.overflowWrap = "normal";
       identity.append(icon, speaker);
+      if (writing) {
+        writing.hidden = true;
+        writing.append(el("span", "sr-only", tr("正在生成", "Writing")));
+        identity.append(writing);
+      }
       header.append(identity);
     } else header.append(speaker);
     node.append(body);
@@ -178,6 +192,15 @@ function renderMessage(message: Wire, live: boolean, renderCall: (part: Wire, in
   node.classList.toggle("message--tool-only", toolOnly);
   if (toolOnly) header.remove();
   else if (header.parentNode !== node) node.prepend(header);
+  const writingHidden = !live || toolOnly || Boolean(error) || stop === "error" || stop === "aborted" || stop === "length";
+  if (writing && writing.hidden !== writingHidden) {
+    if (writingHidden) {
+      writingVisibility.unobserve(writing);
+      writing.removeAttribute("data-in-view");
+    }
+    writing.hidden = writingHidden;
+    if (!writingHidden) writingVisibility.observe(writing);
+  }
   const content = (toolOnly ? rendered.filter(({ part }) => part.type === "toolCall") : rendered).flatMap(part => part.node ?? []);
   const kept = new Set(content);
   for (const old of before?.parts ?? []) if (old.node?.parentNode === body && !kept.has(old.node)) old.node.remove();
@@ -187,7 +210,7 @@ function renderMessage(message: Wire, live: boolean, renderCall: (part: Wire, in
     if (current !== next) body.insertBefore(current, next);
     next = current.nextElementSibling;
   }
-  return { node, body, header, speaker, time, timestamp: message.timestamp, role, parts: rendered, notices, metadata };
+  return { node, body, header, speaker, writing, time, timestamp: message.timestamp, role, parts: rendered, notices, metadata };
 }
 
 type Row = { readonly key: string; readonly message?: Wire; readonly tool?: ToolTrace; readonly live?: boolean; readonly hasCalls?: boolean };
@@ -216,10 +239,6 @@ function activateHistory(control?: HistoryControl): void {
   if (control && !control.busy && !control.disabled) control.activate();
 }
 
-type TraceTargets = {
-  readonly user?: HTMLElement; readonly assistant?: HTMLElement; readonly tool?: HTMLElement;
-};
-
 export class Transcript {
   private readonly cache = new Map<string, Cached>();
   private readonly openFolds = new Map<string, readonly number[]>();
@@ -243,15 +262,10 @@ export class Transcript {
   private displayed?: readonly TranscriptEntry[];
   private indexed?: readonly TranscriptEntry[];
   private indexedLength = 0;
-  private trace?: (targets: TraceTargets) => void;
 
   constructor(private readonly root: HTMLElement, private readonly scroller: HTMLElement, private readonly empty: HTMLElement) {
     this.status.setAttribute("role", "status");
     this.olderError.setAttribute("role", "status");
-  }
-
-  observeTrace(update: (targets: TraceTargets) => void): void {
-    this.trace = update;
   }
 
   reset(): void {
@@ -272,7 +286,6 @@ export class Transcript {
     this.status.textContent = "";
     this.empty.hidden = false;
     this.scroller.scrollTop = 0;
-    this.trace?.({});
   }
 
   render(entries: readonly TranscriptEntry[], liveKey: string, tools: ReadonlyMap<string, ToolTrace>, forceBottom = false,
@@ -311,7 +324,7 @@ export class Transcript {
     const { scrollTop, scrollHeight, clientHeight } = this.scroller;
     const active = document.activeElement;
     const rowFocus = active instanceof HTMLElement && this.root.contains(active)
-      && (active.closest(".tool-details, .tool-group, .tool-attachment, .transcript-content, .skill-instructions, .prose") || (this.trace && active.matches(".message[tabindex='-1']"))) ? active : undefined;
+      && active.closest(".tool-details, .tool-group, .tool-attachment, .transcript-content, .skill-instructions, .prose") ? active : undefined;
     const toolFocus = rowFocus?.matches(".tool-group-summary")
       ? rowFocus.parentElement?.querySelector<HTMLElement>(".tool-summary")
       : rowFocus?.querySelector<HTMLElement>(".tool-summary");
@@ -379,7 +392,6 @@ export class Transcript {
       this.cache.delete(key);
     }
     const usedTools = new Set<string>();
-    let latestTool: HTMLElement | undefined;
     const renderTool = (key: string, call?: Wire, tool?: ToolTrace, result?: Wire): HTMLElement | undefined => {
       if (usedTools.has(key)) return;
       usedTools.add(key);
@@ -392,9 +404,6 @@ export class Transcript {
       view.update(call, tool, result, sessionId);
       const body = view.node.querySelector<HTMLElement>(":scope > .tool-details > .fold-body");
       if (body) this.renderHistoryContent(body, result && history?.content(result));
-      if (this.trace && (tool?.id || str(call?.id) || str(call?.name) || str(result?.toolCallId) || str(result?.toolName))) {
-        latestTool = view.node;
-      }
       return view.node;
     };
     if (this.older.parentNode !== this.root) this.root.prepend(this.status, this.older, this.olderError);
@@ -412,8 +421,6 @@ export class Transcript {
       return renderTool(id ? `id:${id}` : key, part, tools.get(id), result === undefined ? undefined : entries[result]?.message);
     };
     let last: Element = this.olderError;
-    let latestUser: HTMLElement | undefined;
-    let latestAssistant: HTMLElement | undefined;
     for (const row of rows) {
       const { message } = row;
       let node: HTMLElement | undefined;
@@ -448,14 +455,6 @@ export class Transcript {
           node.remove();
           continue;
         }
-        if (this.trace && (message.role === "user" || message.role === "assistant")) {
-          const rendered = this.cache.get(row.key)?.view.parts;
-          if (rendered?.some(({ part, node }) => node && part.type !== "toolCall" && part.type !== "thinking"
-            && (part.type !== "text" || str(part.text).trim()))) {
-            if (message.role === "user") latestUser = node;
-            else latestAssistant = node;
-          }
-        }
       }
       if (!node) continue;
       const next = last.nextElementSibling;
@@ -472,8 +471,6 @@ export class Transcript {
       if (target && this.root.contains(target)) visibleToolTarget(target)?.focus({ preventScroll: true });
     }
     this.empty.hidden = total > 0;
-    const tool = latestTool?.closest(".tool-group") ?? latestTool;
-    this.trace?.({ user: latestUser, assistant: latestAssistant, tool: tool?.querySelector("summary") ?? undefined });
     if (expand) {
       if (loaded) {
         const count = loaded.toLocaleString(uiLocale);

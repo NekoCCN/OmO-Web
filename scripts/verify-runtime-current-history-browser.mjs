@@ -4,13 +4,14 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { startApp } from "../src/server.ts";
+import { openedSessionsOnFirstLoad } from "../test/opened-session-fixture.ts";
 import { runReplay } from "./runtime-current-history-replay.mjs";
 import { runDagDensityReplay } from "./runtime-dag-density-replay.mjs";
 import { runExecutionReplay } from "./runtime-execution-replay.mjs";
 
 function installProbe() {
   const realFetch = window.fetch.bind(window);
-  const probe = window.runtimeProbe = { reads: [], held: {}, drained: {}, next: null, errors: [] };
+  const probe = window.runtimeProbe = { reads: [], held: {}, drained: {}, cancelled: {}, next: null, errors: [] };
   for (const event of ["error", "unhandledrejection"]) window.addEventListener(event, () => probe.errors.push(event));
   window.fetch = async (input, init) => {
     const { pathname, search } = new URL(typeof input === "string" ? input : input.url, location.href);
@@ -19,6 +20,10 @@ function installProbe() {
     const next = probe.next;
     if (!next || !route.endsWith(next.route)) return realFetch(input, init);
     probe.next = null;
+    if (next.mode === "hold") {
+      probe.cancelled[next.route] = false;
+      init?.signal?.addEventListener("abort", () => { probe.cancelled[next.route] = true; }, { once: true });
+    }
     if (next.mode === "fail") return Response.json({ code: "internal_error", error: "fixture read failure" }, { status: 500 });
     const response = await realFetch(input, next.mode === "hold" ? { ...init, signal: undefined } : init);
     if (next.mode === "mismatch") return Response.json({ ...await response.json(), leafId: "wrong-fixture-leaf" });
@@ -97,7 +102,9 @@ try {
   const page = await browser.newTab("about:blank");
   const session = await page.resolveSessionId();
   const init = `localStorage.setItem("omo-web-language", "en"); (${installProbe})(); window.EventSource = new Proxy(EventSource, { construct: (Type, args) => (window.runtimeProbe.events = new Type(...args)) });`;
-  await page.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: init }, session);
+  await page.cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `${openedSessionsOnFirstLoad(app.url, Object.values(ids))} ${init}`,
+  }, session);
   page.cdp.on("Page.javascriptDialogOpening", () => { void page.cdp.send("Page.handleJavaScriptDialog", { accept: true }, session); });
   await omowright.emulate(page, "desktop-1440");
   await page.goto(app.url.origin);
@@ -131,7 +138,7 @@ try {
   const focus = selector => page.evaluate(selector => document.activeElement?.matches(selector), selector);
   const select = async name => {
     if (await page.evaluate(() => innerWidth <= 760)) await click("#open-navigation");
-    await click(`.session-link[data-session="${ids[name]}"]`);
+    await click(`#session-list .session-link[data-session="${ids[name]}"]`);
     await visible("#session-title", name);
     await visible("#details-button:not([hidden])");
   };
@@ -245,7 +252,8 @@ try {
   if (detector) await writeFile(join(evidence, baseline ? "detect-before.json" : "detect-after.json"),
     `${JSON.stringify(findings, null, 2)}\n`);
   await writeFile(join(evidence, baseline ? "baseline.json" : "browser.json"),
-    `${JSON.stringify({ assets, shots, requests: await page.evaluate(() => window.runtimeProbe.reads) }, null, 2)}\n`);
+    `${JSON.stringify({ assets, shots, requests: await page.evaluate(() => window.runtimeProbe.reads.map(({ route, method }) =>
+      ({ method, route: route.replace(/(\/task\/)[a-f0-9]{64}/u, "$1<opaque>").replace(/([?&]cursor=)[^&]+/u, "$1<opaque>") }))) }, null, 2)}\n`);
   console.log(`RUNTIME_CURRENT_HISTORY_${baseline ? "BASELINE" : "OK"} shots=${shots.length}`);
 } finally {
   try { await browser?.close(); } finally {

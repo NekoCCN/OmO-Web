@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual, X509Certificate } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual, X509Certificate } from "node:crypto";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { isIP } from "node:net";
@@ -31,6 +31,57 @@ export class WebAccessConfigError extends Error {
 const MAX_AUTH_FAILURES = 5;
 const MAX_TRACKED_ADDRESSES = 1024;
 const AUTH_COOLDOWN_MS = 30_000;
+const SESSION_SECONDS = 12 * 60 * 60;
+const REMEMBER_SECONDS = 7 * 24 * 60 * 60;
+const MAX_SESSIONS = 1024;
+const MAX_LOGIN_BYTES = 512;
+type CookieSession = {
+  readonly origin: string;
+  readonly expires: number;
+  readonly disconnects: Set<() => void>;
+};
+
+function cookieName(origin: URL): string {
+  return origin.protocol === "https:" ? "__Host-omo_web_session" : "omo_web_session";
+}
+
+function sessionCookie(origin: URL, value: string, maxAge?: number): string {
+  return `${cookieName(origin)}=${value}; Path=/; HttpOnly; SameSite=Strict` +
+    (origin.protocol === "https:" ? "; Secure" : "") +
+    (maxAge === undefined ? "" : `; Max-Age=${maxAge}`);
+}
+
+async function loginFields(request: Request) {
+  if (request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/x-www-form-urlencoded") return;
+  const reader = request.body?.getReader();
+  if (!reader) return;
+  const bytes = new Uint8Array(MAX_LOGIN_BYTES);
+  let length = 0;
+  try {
+    if (Number(request.headers.get("Content-Length")) > MAX_LOGIN_BYTES) {
+      void reader.cancel().catch(() => {});
+      return;
+    }
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (length + value.length > bytes.length) {
+        void reader.cancel().catch(() => {});
+        return;
+      }
+      bytes.set(value, length);
+      length += value.length;
+    }
+  } catch {
+    return;
+  } finally { reader.releaseLock(); }
+  const form = new URLSearchParams(new TextDecoder().decode(bytes.subarray(0, length)));
+  const [password, ...duplicates] = form.getAll("password");
+  const [remember, ...extra] = form.getAll("remember");
+  if (!password || duplicates.length || extra.length || (remember !== undefined && remember !== "1") ||
+      form.size !== (remember === undefined ? 1 : 2)) return;
+  return { password, remember: remember === "1" };
+}
 
 function authFailureLimiter() {
   const attempts = new Map<string, { count: number; until: number }>();
@@ -181,46 +232,100 @@ export async function loadWebAccess(env: Readonly<NodeJS.ProcessEnv>, port: numb
     const credentials = Buffer.from(`omo:${password}`).toString("base64");
     digest = createHash("sha256").update(credentials).digest();
   }
-  const limiter = exposed && digest ? authFailureLimiter() : undefined;
+  const limiter = authFailureLimiter();
+  const cookies = new Map<string, CookieSession>();
+  function revoke(key: string, session: CookieSession): void {
+    cookies.delete(key);
+    for (const disconnect of session.disconnects) disconnect();
+  }
+  function requestAuthority(request: Request, expected: URL): URL {
+    const requestOrigin = request.headers.get("Origin");
+    const authority = request.headers.get("Host");
+    const matches = (url: URL) => authority === url.host && (requestOrigin === null || requestOrigin === url.origin);
+    // The explicitly configured proxy must preserve Host. Forwarded metadata is never authoritative.
+    const matched = matches(expected) ? expected : proxyOrigin && matches(proxyOrigin) ? proxyOrigin : undefined;
+    if (!matched || ["cross-site", "same-site"].includes(request.headers.get("Sec-Fetch-Site") ?? "")) {
+      throw new WebError(403, "origin_refused", "只接受同源请求。");
+    }
+    return matched;
+  }
+  function findCookie(request: Request, authority: URL) {
+    const prefix = `${cookieName(authority)}=`;
+    const [match, duplicate] = (request.headers.get("Cookie") ?? "").split(";")
+      .map(part => part.trim()).filter(part => part.startsWith(prefix));
+    if (!match || duplicate) return;
+    const key = match.slice(prefix.length);
+    if (!/^[A-Za-z0-9_-]{43}$/.test(key)) return;
+    const session = cookies.get(key);
+    if (!session || session.origin !== authority.origin) return;
+    if (session.expires <= Date.now()) { revoke(key, session); return; }
+    return { key, session };
+  }
+  function checkWrite(request: Request, token: Buffer): void {
+    const provided = request.headers.get("X-OmO-Token") ?? "";
+    const bytes = provided.length === token.length ? Buffer.from(provided) : undefined;
+    if (!request.headers.has("Origin") || bytes?.length !== token.length || !timingSafeEqual(bytes, token)) {
+      throw new WebError(403, "token_refused", "请刷新页面后重试。");
+    }
+  }
+  function passwordMatches(encoded: string): boolean {
+    return digest !== undefined && timingSafeEqual(createHash("sha256").update(encoded).digest(), digest);
+  }
 
   return {
-    hostname: host, origin, tls, unprotected, weakPassword, proxyOrigin,
-    authorize(request: Request, expected: URL, token: Buffer, address?: string): Response | undefined {
-      const requestOrigin = request.headers.get("Origin");
-      const authority = request.headers.get("Host");
-      const matches = (url: URL) => authority === url.host && (requestOrigin === null || requestOrigin === url.origin);
-      // The explicitly configured proxy must preserve Host. Forwarded metadata is never authoritative.
-      if ((!matches(expected) && !(proxyOrigin && matches(proxyOrigin))) ||
-          ["cross-site", "same-site"].includes(request.headers.get("Sec-Fetch-Site") ?? "")) {
-        throw new WebError(403, "origin_refused", "只接受同源请求。");
+    hostname: host, origin, tls, unprotected, weakPassword, proxyOrigin, protected: digest !== undefined,
+    requestAuthority,
+    async login(request: Request, authority: URL, address: string) {
+      if (!request.headers.has("Origin")) throw new WebError(403, "origin_refused", "只接受同源请求。");
+      const form = await loginFields(request);
+      const retryAfter = limiter.check(address);
+      if (retryAfter !== undefined) return { status: 429, retryAfter } as const;
+      if (!form || !passwordPattern.test(form.password)) return { status: 400 } as const;
+      if (!passwordMatches(Buffer.from(`omo:${form.password}`).toString("base64"))) {
+        limiter.record(address);
+        return { status: 401 } as const;
       }
-      if (digest) {
+      const now = Date.now();
+      for (const [key, session] of cookies) {
+        if (session.expires <= now) revoke(key, session);
+      }
+      const previous = findCookie(request, authority);
+      if (previous) revoke(previous.key, previous.session);
+      if (cookies.size >= MAX_SESSIONS) return { status: 503 } as const;
+      const key = randomBytes(32).toString("base64url");
+      const lifetime = form.remember ? REMEMBER_SECONDS : SESSION_SECONDS;
+      cookies.set(key, { origin: authority.origin, expires: now + lifetime * 1000, disconnects: new Set() });
+      return { status: 303, cookie: sessionCookie(authority, key, form.remember ? lifetime : undefined) } as const;
+    },
+    logout(request: Request, authority: URL, token: Buffer): string {
+      checkWrite(request, token);
+      const previous = findCookie(request, authority);
+      if (previous) revoke(previous.key, previous.session);
+      return sessionCookie(authority, "", 0);
+    },
+    authorize(request: Request, expected: URL, token: Buffer, address?: string): Response | CookieSession | undefined {
+      const authority = requestAuthority(request, expected);
+      const session = digest && findCookie(request, authority)?.session;
+      if (digest && !session) {
         const auth = request.headers.get("Authorization");
         const encoded = auth && auth.length <= 182 ? /^Basic ([A-Za-z0-9+/]+={0,2})$/i.exec(auth)?.[1] : undefined;
-        // Initial browser challenges don't count; check an active hold before
-        // comparing any submitted password.
         const source = address && encoded && Buffer.from(encoded, "base64").includes(0x3a) ? address : undefined;
-        const retryAfter = source ? limiter?.check(source) : undefined;
+        const retryAfter = source ? limiter.check(source) : undefined;
         if (retryAfter !== undefined) {
           return new Response(null, { status: 429, headers: { ...headers, "Retry-After": String(retryAfter) } });
         }
         // Only plausible encodings reach the fixed-length digest comparison.
-        if (!encoded || encoded.length < 8 || encoded.length > 176 ||
-            !timingSafeEqual(createHash("sha256").update(encoded).digest(), digest)) {
-          if (source) limiter?.record(source);
-          return new Response(null, { status: 401, headers: { ...headers, "WWW-Authenticate": 'Basic realm="OmO Web"' } });
+        if (!encoded || encoded.length < 8 || encoded.length > 176 || !passwordMatches(encoded)) {
+          if (source) limiter.record(source);
+          return Response.json({ code: "authentication_required", error: "请登录 OmO Web。" }, { status: 401, headers });
         }
       }
       if (request.method === "POST") {
-        const provided = request.headers.get("X-OmO-Token") ?? "";
-        const bytes = provided.length === token.length ? Buffer.from(provided) : undefined;
-        if (requestOrigin === null || bytes?.length !== token.length || !timingSafeEqual(bytes, token)) {
-          throw new WebError(403, "token_refused", "请刷新页面后重试。");
-        }
+        checkWrite(request, token);
       } else if (request.method !== "GET") {
         throw new WebError(405, "method_refused", "该 HTTP 方法不可用。");
       }
-      return undefined;
+      return session;
     },
   };
 }

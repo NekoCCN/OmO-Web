@@ -60,7 +60,7 @@ The left column finds projects and sessions, the center follows the conversation
 
 ### Projects and sessions
 
-The sidebar groups sessions already opened in Web by their working directory. Filtering narrows the list without leaving the current conversation. To find another session, choose **Open session** (or run `/resume` or `/sessions`), select an authorized directory, then pick a session. Selecting a directory only lists its sessions; it does not open one. New sessions pick their own working directory. Use **Browse directories** to browse authorized locations or enter an absolute path to authorize a directory for this run. Put favorites in the launch configuration so they survive restarts. Switch the UI language (English / 简体中文) at the bottom of the left column.
+The sidebar shows working directories as folder headings and lists only the sessions you opened in this browser tab. Collapse a folder or filter by directory without leaving your conversation. The × beside a session cancels queued inputs, stops any running turn, and closes only that session. Its row disappears after confirmation; if close fails, the row stays and you can retry. History is not deleted, and drafts stay on the current page. To open or reopen a session, choose **Open session** (or run `/resume` or `/sessions`), select an authorized directory, then pick that session. If it is inactive, choose **Resume session**. Other sessions in the same directory stay closed in this tab. New sessions pick their own working directory. Use **Browse directories** to browse authorized locations or enter an absolute path to authorize a directory for this run. Put favorites in the launch configuration so they survive restarts. Switch the UI language (English / 简体中文) at the bottom of the left column.
 
 Sessions can be searched, renamed, marked done, archived, and restored. In a Web conversation, choose **Load older messages** to fetch an earlier page. Long text loads in chunks only when requested. To try another direction, fork from a selected user message or clone with the current context kept. Web sessions, CLI history, and an attached CLI all offer this entry.
 
@@ -108,7 +108,7 @@ Type `/` or `$` in the input, pick with the arrow keys, and press Enter, Tab, or
 
 ## Access and safety
 
-The default is loopback with no password. In **Access settings**, you can set or change the password, toggle password protection and HTTPS, generate a self-signed SSL certificate, and bind to loopback, a specific IPv4 interface or `0.0.0.0`. Certificate generation requires OpenSSL 1.1.1+ on `PATH`; use the printed HTTPS address and verify the certificate on the client. The browser username is `omo`. Short passwords are accepted with a warning; use at least 20 characters for remote access.
+The default is loopback with no password. In **Access settings**, you can set or change the password, toggle password protection and HTTPS, generate a self-signed SSL certificate, and bind to loopback, a specific IPv4 interface or `0.0.0.0`. Certificate generation requires OpenSSL 1.1.1+ on `PATH`; use the printed HTTPS address and verify the certificate on the client. The browser sign-in page asks only for the password. Short passwords are accepted with a warning; use at least 20 characters for remote access.
 
 For direct server startup (`omo-web serve`), use environment variables:
 

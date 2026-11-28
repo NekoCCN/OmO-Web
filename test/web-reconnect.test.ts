@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { startApp } from "../src/server.ts";
+import { seedOpenedSessions } from "./opened-session-fixture.ts";
 
 const chromium = process.env.OMO_HANDOFF_CHROMIUM;
 const transcriptEvidence = process.env.OMO_WEB_TRANSCRIPT_EVIDENCE;
@@ -19,15 +24,21 @@ async function fixture(holdSnapshot?: (sessionId: string, message: string) => Pr
   const streams = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const replies: number[] = [];
   const posted: string[] = [];
-  const reads: { bootstrap: number; sessions: number; snapshots: number[]; ready: boolean[] } =
-    { bootstrap: 0, sessions: 0, snapshots: [], ready: [] };
+  const reads: { bootstrap: number[]; sessions: number; snapshots: number[]; ready: boolean[] } =
+    { bootstrap: [], sessions: 0, snapshots: [], ready: [] };
   const snapshotTimes: number[] = [];
   let engine = { online: true, error: "" };
   let message = "Initial authoritative snapshot";
   let transcript: "truncated" | "unavailable" | undefined;
   let permissionPreset = "ask";
-  let rejectNextStream = false;
-  let rejectNextSnapshot = false;
+  let rejectNextStream: number | undefined;
+  let rejectNextSnapshot: number | undefined;
+  const bootstrapReplies: number[] = [];
+  let bootstrapStatus = 200;
+  let heartbeat = "event: heartbeat\ndata: {}\n\n";
+  const pulse = setInterval(() => {
+    for (const stream of streams) stream.enqueue(encoder.encode(heartbeat));
+  }, 1000);
   let holdBootstrap: Promise<void> | undefined;
   let onSessionsRead: (() => void) | undefined;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request, listener) {
@@ -37,16 +48,19 @@ async function fixture(holdSnapshot?: (sessionId: string, message: string) => Pr
       return new Response(null, { status: 405 });
     }
     if (path === "/api/bootstrap") {
-      reads.bootstrap++;
+      const status = bootstrapReplies.shift() ?? bootstrapStatus;
+      reads.bootstrap.push(status);
       await holdBootstrap;
+      if (status !== 200) return Response.json({ error: "Synthetic bootstrap refusal" }, { status });
       const rows = holdSnapshot ? [{ ...session, name: message }, sessions[1]] : sessions;
       return Response.json({ sessions: rows, engine, token: "synthetic-token", workspaces: [cwd] });
     }
     if (path === "/api/events") {
       if (rejectNextStream) {
-        rejectNextStream = false;
-        replies.push(503);
-        return new Response("Synthetic gateway unavailable", { status: 503 });
+        const status = rejectNextStream;
+        rejectNextStream = undefined;
+        replies.push(status);
+        return new Response("Synthetic stream refusal", { status });
       }
       replies.push(200);
       listener.timeout(request, 0);
@@ -72,9 +86,12 @@ async function fixture(holdSnapshot?: (sessionId: string, message: string) => Pr
     if (target) {
       snapshotTimes.push(performance.now());
       if (rejectNextSnapshot) {
-        rejectNextSnapshot = false;
-        reads.snapshots.push(502);
-        return new Response("Synthetic snapshot gateway unavailable", { status: 502 });
+        const status = rejectNextSnapshot;
+        rejectNextSnapshot = undefined;
+        reads.snapshots.push(status);
+        return status === 409
+          ? Response.json({ error: "Native binding changed", code: "session_changed" }, { status })
+          : new Response("Synthetic snapshot gateway unavailable", { status });
       }
       reads.snapshots.push(200);
       const content = target.id === id ? message : target.name;
@@ -99,7 +116,8 @@ async function fixture(holdSnapshot?: (sessionId: string, message: string) => Pr
       ? new Response(Bun.file(fromRoot(`public/${asset}`))) : new Response(null, { status: 404 });
   } });
   return {
-    url: server.url.href, replies, posted, reads, snapshotTimes, close: () => server.stop(true),
+    url: server.url.href, replies, posted, reads, snapshotTimes,
+    close() { clearInterval(pulse); server.stop(true); },
     setTranscript(status?: typeof transcript) { transcript = status; },
     setPermission(preset: string) { permissionPreset = preset; },
     emit(event: object) {
@@ -110,16 +128,23 @@ async function fixture(holdSnapshot?: (sessionId: string, message: string) => Pr
       onSessionsRead = next.resolve;
       return next.promise;
     },
-    failNextSnapshot() { rejectNextSnapshot = true; },
+    failNextSnapshot(status = 502) { rejectNextSnapshot = status; },
+    failNextBootstrap(status = 502) { bootstrapReplies.push(status); },
+    setBootstrapStatus(status: number) { bootstrapStatus = status; },
+    stall(nextMessage: string) {
+      expect(streams.size).toBe(1);
+      message = nextMessage;
+      heartbeat = ": keepalive\n\n";
+    },
     engineReadyDuringGap() {
       expect(streams.size).toBe(0);
       engine = { online: true, error: "" };
     },
     holdBootstrap(gate: Promise<void>) { holdBootstrap = gate; },
-    disconnect(nextMessage: string, gatewayFailure = false) {
+    disconnect(nextMessage: string, failure?: number) {
       expect(streams.size).toBe(1);
       message = nextMessage;
-      rejectNextStream = gatewayFailure;
+      rejectNextStream = failure;
       for (const stream of streams) stream.close();
       streams.clear();
     },
@@ -157,9 +182,10 @@ test.skipIf(!chromium)("an open conversation recovers after one gateway rejectio
     using view = new Bun.WebView({ backend: { type: "chrome", url: false, path: chromium }, width: 1440, height: 900 });
     const online = '#connection[data-state="online"]';
     const offline = '#connection[data-state="offline"]';
+    await seedOpenedSessions(view, f.url, [id]);
     await view.navigate(f.url);
     await visible(view, online);
-    await view.click(`#session-list button[data-session="${id}"]`);
+    await view.click(`#session-list .session-link[data-session="${id}"]`);
     await visible(view, "#messages article", "Initial authoritative snapshot");
     await view.click("#prompt");
     await view.evaluate(`(() => {
@@ -187,7 +213,7 @@ test.skipIf(!chromium)("an open conversation recovers after one gateway rejectio
     console.info(`EOF control: SSE HTTP ${f.replies.join(", ")}; send disabled during reconciliation`);
 
     const recovered = "Authoritative snapshot after gateway rejection";
-    f.disconnect(recovered, true);
+    f.disconnect(recovered, 503);
     await visible(view, offline);
     try {
       await visible(view, "#messages article", recovered, 6500);
@@ -202,7 +228,7 @@ test.skipIf(!chromium)("an open conversation recovers after one gateway rejectio
     await visible(view, offline);
     await visible(view, "#send:disabled");
     expect(await view.evaluate(`({
-      selection: [...document.querySelectorAll("#session-list button[aria-current=true]")].map(row => row.dataset.session),
+      selection: [...document.querySelectorAll("#session-list .session-link[aria-current=true]")].map(row => row.dataset.session),
       draft: document.querySelector("#prompt").value,
     })`)).toEqual({ selection: [id], draft });
     expect(f.posted).toEqual([]);
@@ -211,9 +237,10 @@ test.skipIf(!chromium)("an open conversation recovers after one gateway rejectio
 }, 25000);
 
 async function openWithDraft(view: Bun.WebView, url: string) {
+  await seedOpenedSessions(view, url, [id]);
   await view.navigate(url);
   await visible(view, '#connection[data-state="online"]');
-  await view.click(`#session-list button[data-session="${id}"]`);
+  await view.click(`#session-list .session-link[data-session="${id}"]`);
   await visible(view, "#messages article", "Initial authoritative snapshot");
   await view.click("#prompt");
   await view.evaluate(`(() => {
@@ -226,7 +253,7 @@ async function openWithDraft(view: Bun.WebView, url: string) {
 
 async function expectUnsentDraft(view: Bun.WebView) {
   expect(await view.evaluate(`({
-    selection: document.querySelector("#session-list button[aria-current=true]")?.dataset.session,
+    selection: document.querySelector("#session-list .session-link[aria-current=true]")?.dataset.session,
     draft: document.querySelector("#prompt").value,
   })`)).toEqual({ selection: id, draft });
 }
@@ -244,9 +271,10 @@ test.skipIf(!chromium)("scopes incomplete transcript to the current binding with
   try {
     using view = new Bun.WebView({ backend: { type: "chrome", url: false, path: chromium }, width: 1440, height: 900 });
     f.setTranscript("unavailable");
+    await seedOpenedSessions(view, f.url, [id]);
     await view.navigate(f.url);
     await visible(view, '#connection[data-state="online"]');
-    await view.click(`#session-list button[data-session="${id}"]`);
+    await view.click(`#session-list .session-link[data-session="${id}"]`);
     await visible(view, '#transcript-status[data-status="unavailable"]');
     await visible(view, "#prompt:not(:disabled)");
     await view.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
@@ -303,7 +331,7 @@ test.skipIf(!chromium)("scopes incomplete transcript to the current binding with
   } finally { f.close(); }
 }, 15000);
 
-test.skipIf(!chromium)("parent audit: retries a failed catchup snapshot on the same open stream", async () => {
+for (const status of [502, 409]) test.skipIf(!chromium)(`parent audit: retries catchup HTTP ${status} on the same open stream`, async () => {
   if (!chromium) throw new Error("Set OMO_HANDOFF_CHROMIUM to an isolated Chromium executable.");
   const fresh = "Fresh snapshot on the unchanged stream";
   const arrived = Promise.withResolvers<void>();
@@ -316,15 +344,15 @@ test.skipIf(!chromium)("parent audit: retries a failed catchup snapshot on the s
   try {
     using view = new Bun.WebView({ backend: { type: "chrome", url: false, path: chromium }, width: 1440, height: 900 });
     await openWithDraft(view, f.url);
-    f.failNextSnapshot();
+    f.failNextSnapshot(status);
     f.disconnect(fresh);
     await visible(view, '#connection[data-state="offline"]');
     await visible(view, "#send:disabled");
-    await expectReadArrival(arrived.promise, "No second catchup GET on the open stream after HTTP 502");
+    await expectReadArrival(arrived.promise, `No second catchup GET on the open stream after HTTP ${status}`);
     await visible(view, "#send:disabled");
     await visible(view, "#messages article", "Initial authoritative snapshot");
     await expectUnsentDraft(view);
-    expect(f.reads.snapshots).toEqual([200, 502, 200]);
+    expect(f.reads.snapshots).toEqual([200, status, 200]);
     const [, failedAt, retriedAt] = f.snapshotTimes;
     if (failedAt === undefined || retriedAt === undefined) throw new Error("Missing catchup GET timestamps");
     expect(retriedAt - failedAt).toBeGreaterThanOrEqual(1000);
@@ -344,6 +372,135 @@ test.skipIf(!chromium)("parent audit: retries a failed catchup snapshot on the s
     respond.resolve();
     f.close();
   }
+}, 25000);
+
+test.skipIf(!chromium)("transport recovery retries bootstrap on the same reopened stream", async () => {
+  if (!chromium) throw new Error("Set OMO_HANDOFF_CHROMIUM.");
+  const f = await fixture();
+  try {
+    using view = new Bun.WebView({ backend: { type: "chrome", url: false, path: chromium }, width: 1440, height: 900 });
+    await openWithDraft(view, f.url);
+    f.failNextBootstrap();
+    const fresh = "Authoritative conversation after bootstrap retry";
+    f.disconnect(fresh);
+    await visible(view, "#banner-text", "Synthetic bootstrap refusal");
+    await visible(view, "#send:disabled");
+    await visible(view, "#messages article", "Initial authoritative snapshot");
+    await expectUnsentDraft(view);
+    await visible(view, "#messages article", fresh, 6500);
+    await visible(view, "#send:not(:disabled)");
+    await expectUnsentDraft(view);
+    await Bun.sleep(2300);
+    expect(f.reads.bootstrap).toEqual([200, 502, 200]);
+    expect(f.reads.snapshots).toEqual([200, 200]);
+    expect(f.replies).toEqual([200, 200]);
+    expect(f.posted).toEqual([]);
+  } finally {
+    console.info(`Reopened bootstrap: SSE ${f.replies}; bootstrap ${f.reads.bootstrap}; snapshot ${f.reads.snapshots}; POST ${f.posted.length}`);
+    f.close();
+  }
+}, 20000);
+
+test.skipIf(!chromium)("transport recovery retries the first bootstrap without user intervention", async () => {
+  if (!chromium) throw new Error("Set OMO_HANDOFF_CHROMIUM.");
+  const f = await fixture();
+  try {
+    f.failNextBootstrap();
+    using view = new Bun.WebView({ backend: { type: "chrome", url: false, path: chromium }, width: 1440, height: 900 });
+    await view.navigate(f.url);
+    await visible(view, "#banner-text", "Synthetic bootstrap refusal");
+    await visible(view, '#connection[data-state="online"]', "", 6500);
+    expect(f.reads.bootstrap).toEqual([502, 200]);
+    expect(f.replies).toEqual([200]);
+    expect(f.posted).toEqual([]);
+  } finally {
+    console.info(`First bootstrap: SSE ${f.replies}; bootstrap ${f.reads.bootstrap}; POST ${f.posted.length}`);
+    f.close();
+  }
+}, 15000);
+
+test.skipIf(!chromium)("transport recovery replaces a silently stalled stream even if SSE comments still arrive", async () => {
+  if (!chromium) throw new Error("Set OMO_HANDOFF_CHROMIUM.");
+  const f = await fixture();
+  try {
+    using view = new Bun.WebView({ backend: { type: "chrome", url: false, path: chromium }, width: 1440, height: 900 });
+    await openWithDraft(view, f.url);
+    const fresh = "Authoritative conversation after silent stall";
+    f.stall(fresh);
+    await visible(view, "#messages article", fresh, 50000);
+    await visible(view, "#send:not(:disabled)");
+    await expectUnsentDraft(view);
+    expect(f.replies).toEqual([200, 200]);
+    expect(f.reads.snapshots).toEqual([200, 200]);
+    expect(f.posted).toEqual([]);
+  } finally {
+    console.info(`Silent stall: SSE ${f.replies}; bootstrap ${f.reads.bootstrap}; snapshot ${f.reads.snapshots}; POST ${f.posted.length}`);
+    f.close();
+  }
+}, 65000);
+
+test.skipIf(!chromium)("transport recovery stops on HTTP 401 and only resumes on explicit retry", async () => {
+  if (!chromium) throw new Error("Set OMO_HANDOFF_CHROMIUM.");
+  const f = await fixture();
+  try {
+    using view = new Bun.WebView({ backend: { type: "chrome", url: false, path: chromium }, width: 1440, height: 900 });
+    await openWithDraft(view, f.url);
+    f.setBootstrapStatus(401);
+    const fresh = "Authoritative conversation after explicit retry";
+    f.disconnect(fresh, 401);
+    await visible(view, "#banner-text", "需要认证", 6500);
+    await visible(view, '#connection[data-state="offline"]');
+    await visible(view, "#send:disabled");
+    await Bun.sleep(2300);
+    expect(f.reads.bootstrap).toEqual([200, 401]);
+    expect(f.replies).toEqual([200, 401]);
+    await expectUnsentDraft(view);
+    f.setBootstrapStatus(200);
+    await view.click("#retry");
+    await visible(view, "#messages article", fresh);
+    await visible(view, "#send:not(:disabled)");
+    await expectUnsentDraft(view);
+    expect(f.posted).toEqual([]);
+  } finally {
+    console.info(`Authentication: SSE ${f.replies}; bootstrap ${f.reads.bootstrap}; snapshot ${f.reads.snapshots}; POST ${f.posted.length}`);
+    f.close();
+  }
+}, 18000);
+
+test("production SSE sends a browser-observable heartbeat over HTTP", async () => {
+  const root = await mkdtemp(join(tmpdir(), "omo-web-sse-"));
+  try {
+    const app = await startApp({ dataDir: join(root, "store"), cliAgentDir: join(root, "agent"),
+      workspaces: [root], port: 0, engineCommand: [process.execPath, fromRoot("test/engine-fixture.ts")] });
+    try {
+      const response = await fetch(new URL("/api/events", app.url), { signal: AbortSignal.timeout(19_000) });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toStartWith("text/event-stream");
+      expect(response.headers.get("x-accel-buffering")).toBe("no");
+      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+      try {
+        let buffer = "";
+        let ready = false;
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) throw new Error("SSE closed before its first heartbeat");
+          buffer += value;
+          for (let split = buffer.indexOf("\n\n"); split >= 0; split = buffer.indexOf("\n\n")) {
+            const frame = buffer.slice(0, split);
+            buffer = buffer.slice(split + 2);
+            if (frame.startsWith("event: omo\ndata: ")) {
+              ready ||= JSON.parse(frame.slice("event: omo\ndata: ".length)).type === "ready";
+              continue;
+            }
+            console.info(`Production SSE: HTTP ${response.status}, ready=${ready}, liveness=${frame.split("\n")[0]}`);
+            expect(ready).toBe(true);
+            expect(frame).toBe("event: heartbeat\ndata: {}");
+            return;
+          }
+        }
+      } finally { await reader.cancel().catch(() => {}); }
+    } finally { await app.stop(); }
+  } finally { await rm(root, { recursive: true, force: true }); }
 }, 25000);
 
 test.skipIf(!chromium)("parent audit: reconciles engine readiness missed during a transport gap", async () => {
@@ -418,7 +575,18 @@ test.skipIf(!chromium)("retryable EOFs let the opening snapshot render before re
   });
   try {
     using view = new Bun.WebView({ backend: { type: "chrome", url: false, path: chromium }, width: 1440, height: 900 });
-    const row = `#session-list button[data-session="${id}"]`;
+    const row = `#session-list .session-link[data-session="${id}"]`;
+    const openBookmark = async (sessionId: string) => {
+      await view.click("#cli-history-button");
+      await view.evaluate(`(() => {
+        const directory = document.querySelector("#cli-history-directory");
+        directory.value = ${JSON.stringify(cwd)};
+        directory.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      const bookmark = `#cli-history-web-list .session-link[data-session="${sessionId}"]`;
+      await visible(view, bookmark);
+      await view.click(bookmark);
+    };
     const online = '#connection[data-state="online"]';
     const connecting = '#connection[data-state="connecting"]';
     const article = "#messages article";
@@ -441,7 +609,7 @@ test.skipIf(!chromium)("retryable EOFs let the opening snapshot render before re
 
     await view.navigate(f.url);
     await visible(view, online);
-    await view.click(row);
+    await openBookmark(id);
     await opening.arrived.promise;
     await reopen(first);
     await reopen(second);
@@ -476,8 +644,10 @@ test.skipIf(!chromium)("retryable EOFs let the opening snapshot render before re
     // A held read from the abandoned view must neither overwrite the new view nor unblock it.
     await reopen(fourth);
     await oldSelection.arrived.promise;
-    const other = "#session-list button[data-session]:not([data-session=" + JSON.stringify(id) + "])";
-    await view.click(other);
+    const otherId = sessions[1].id;
+    const other = `#session-list .session-link[data-session="${otherId}"]`;
+    expect(await view.evaluate(`document.querySelector(${JSON.stringify(other)}) === null`)).toBe(true);
+    await openBookmark(otherId);
     await otherOpening.arrived.promise;
     otherOpening.respond.resolve();
     await visible(view, article, "Other session");

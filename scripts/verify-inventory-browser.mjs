@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { startApp } from "../src/server.ts";
+import { openedSessionsOnFirstLoad } from "../test/opened-session-fixture.ts";
 
 const fixture = fileURLToPath(new URL("../test/capabilities-engine-fixture.ts", import.meta.url));
 
@@ -120,7 +121,9 @@ try {
     browserPath, storageRoot, browserArgs: ["--headless", "--no-first-run", `--user-data-dir=${storageRoot}`],
   });
   const page = await browser.newTab("about:blank");
-  await page.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${inventoryProbe})()` }, await page.resolveSessionId());
+  await page.cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `${openedSessionsOnFirstLoad(app.url, [...ids.values()])} (${inventoryProbe})()`,
+  }, await page.resolveSessionId());
   await omowright.emulate(page, "desktop-1440");
   const visible = (selector, text = "") => page.evaluate(({ selector, text }) => new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -148,7 +151,7 @@ try {
   };
   const openInspector = () => click("#details-button:not([hidden])");
   const selectSession = async name => {
-    await click(`button.session-link[data-session="${ids.get(name)}"]`);
+    await click(`#session-list .session-link[data-session="${ids.get(name)}"]`);
     await visible("#session-title", name);
     await visible("#details-button:not([hidden])");
   };

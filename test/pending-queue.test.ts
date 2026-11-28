@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { seedOpenedSessions } from "./opened-session-fixture.ts";
 import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -129,8 +130,9 @@ browserTest("Chromium keeps a ready overview while the explicit queue is held, f
     }
   };
   try {
+    await seedOpenedSessions(browser, frontend.url, [id, other]);
     await browser.navigate(frontend.url.href);
-    const sessionButton = (id: string) => `#session-list [data-session="${id}"]`;
+    const sessionButton = (id: string) => `#session-list .session-link[data-session="${id}"]`;
     await observe(browser, `document.querySelector(${JSON.stringify(sessionButton(id))})`);
     await browser.click(sessionButton(id));
     await observe(browser, `document.querySelector("#messages")?.textContent.includes("Queue fixture conversation")`);

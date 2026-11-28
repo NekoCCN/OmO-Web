@@ -168,6 +168,11 @@ export async function startTui({ entry, version }) {
   let paint;
   const finished = new Promise(resolve => { settle = resolve; });
 
+  const browserUrl = () => {
+    if (!url) return;
+    return parseProxyOrigin(proxyOrigin())?.origin ??
+      (env.OMO_WEB_ORIGIN === new URL(url).origin ? env.OMO_WEB_ORIGIN : url);
+  };
   const directoriesLabel = cliTr("工作目录", "Working directories");
   const quitAction = [cliTr("退出", "Quit"), () => quit(0)];
   const stopAction = [cliTr("停止服务", "Stop web"), stopWeb];
@@ -238,21 +243,23 @@ export async function startTui({ entry, version }) {
     const [state, tone] = status[phase];
     const label = state();
     const build = fold(`v${version}`, 20)[0];
-    const title = cliTr(" Web 监听  ", " WEB LISTENER  ");
-    const brand = "-- OmO Web ";
-    const gap = width - textWidth(title) - textWidth(label) - textWidth(build) - 1;
-    const boxed = width >= 44 && gap >= 2;
-    const header = boxed ? [
-      ink("36;1", `+${brand}${"-".repeat(width - brand.length)}+`),
-      `|${title}${ink(tone, label)}${" ".repeat(gap)}${build} |`,
-      ink("36", `+${"-".repeat(width)}+`),
-    ] : fold(`OmO Web / ${label}`, width).map(line => ink(tone, line));
+    const brand = "OmO Web";
+    const gap = width - textWidth(`${brand}  ${label}${build}`);
+    const header = gap >= 3 ? [
+      `${ink("36;1", brand)}  ${ink(tone, label)}${" ".repeat(gap)}${ink("2", build)}`,
+      ink("2", "─".repeat(Math.floor(width / cells("─")))),
+    ] : fold(`${brand} / ${label}`, width).map(line => ink(tone, line));
     const short = text => fold(text, width)[0];
+    const addressRows = (title, href) => [ink("1", short(title)), ...fold(href, Math.max(2, width - 2)).map(row => `  ${row}`)];
     const editorTitle = draft && ink("1", short(draft.title));
     const menu = activeMenu(dimensions);
     const focus = Math.min(selected, menu.length - 1);
-    const actions = menu.map(([action], index) => index === focus
-      ? ink("7;1", short(`> ${action} `)) : short(`  ${action}`));
+    const proxyAction = phase === "settings" && proxyOrigin();
+    const proxyOverflows = proxyAction && textWidth(`  ${menu[5][0]}`) > width;
+    const actions = menu.map(([action], index) => {
+      const title = proxyOverflows && index === 5 ? cliTr("代理入口：开", "Proxy origin: On") : action;
+      return index === focus ? ink("36;1", short(`> ${title}`)) : short(`  ${title}`);
+    });
     const message = notice ? fold(notice, width).slice(0, 2).map(line => ink("33;1", line)) : [];
     const warning = unprotected() && (optedIn() || server) && phase !== "confirming"
       ? fold(REMOTE_WARNING, width).map(line => ink("33;1", line)) : [];
@@ -261,6 +268,7 @@ export async function startTui({ entry, version }) {
       ? riskLines(width).map(line => ink("33;1", line)) : [];
     let editor;
     let lines;
+    let readyAddresses = [];
     if (draft) {
       editor = editorLine(draft.masked ? { ...draft, text: "*".repeat(draft.text.length) } : draft, Math.max(2, width - 2));
       lines = [...header, "", editorTitle, `> ${editor}`, "",
@@ -274,15 +282,18 @@ export async function startTui({ entry, version }) {
     } else if (phase === "settings" || phase === "networks") {
       const hint = phase === "networks" ? cliTr("选择监听网卡，不会修改防火墙规则。", "Select a listen interface; firewall rules are unchanged.")
         : cliTr("Enter 修改 · 保存后下次启动生效 · Esc 返回", "Enter to edit · Applies on the next start · Esc back");
-      const origin = phase === "settings" && hasHttps() ? fold(cliTr(`HTTPS 地址：${env.OMO_WEB_ORIGIN}`,
-        `HTTPS URL: ${env.OMO_WEB_ORIGIN}`), width) : [];
-      lines = [...header, "", ...actions, "", ...message, ...origin, ...fold(hint, width)];
+      const origin = phase === "settings" && hasHttps() ? addressRows(cliTr("HTTPS 地址", "HTTPS URL"), env.OMO_WEB_ORIGIN) : [];
+      const proxy = proxyOverflows ? addressRows(cliTr("代理入口地址", "Proxy URL"), proxyAction) : [];
+      lines = [...header, "", ...actions, "", ...message, ...proxy, ...origin, ...fold(hint, width)];
     } else {
       const paths = activePaths();
-      const urlRows = url ? fold(url, Math.max(2, width - 2)) : [];
       const pathCount = height >= 23 ? 4 : 2;
-      const details = url ? [ink("1", short(cliTr("浏览器地址", "Browser URL"))), ...urlRows.slice(0, 2).map(line => `  ${line}`),
-        ...(urlRows.length > 2 ? ["  ..."] : []), ""] : [];
+      const browser = browserUrl();
+      const browserRows = browser ? addressRows(cliTr("浏览器地址", "Browser URL"), browser) : [];
+      const upstreamRows = browser && new URL(browser).href !== url
+        ? addressRows(cliTr("本地上游", "Local upstream"), url) : [];
+      readyAddresses = [browserRows, upstreamRows];
+      const details = browser ? [...browserRows, ...upstreamRows, ""] : [];
       const directories = paths.length ? paths.slice(0, pathCount).map(path => `  ${pathLabel(path, width - 2)}`)
         : [short(cliTr("  （未配置）", "  (none configured)"))];
       if (paths.length > pathCount) directories.push(short(cliTr(`  另有 ${paths.length - pathCount} 个`, `  +${paths.length - pathCount} more`)));
@@ -305,7 +316,16 @@ export async function startTui({ entry, version }) {
         lines = [...risk, ...actions];
       } else {
         const compactStatus = ink(tone, short(`OmO Web / ${label}`));
-        if (phase === "settings" || phase === "networks") {
+        const addressSpace = height - warning.length - 2;
+        if (phase === "ready" && readyAddresses[0].length - 1 <= addressSpace) {
+          const [browserRows, upstreamRows] = readyAddresses;
+          const addresses = browserRows.length + upstreamRows.length <= addressSpace ? readyAddresses.flat()
+            : browserRows.length <= addressSpace ? browserRows : browserRows.slice(1);
+          const controls = [compactStatus, ...warning, ...addresses];
+          const available = height - controls.length;
+          controls.push(...(available >= actions.length ? actions : [actions[focus]]));
+          lines = controls;
+        } else if (phase === "settings" || phase === "networks") {
           const slots = Math.max(1, height - 1 - message.length);
           const first = Math.max(0, Math.min(focus - Math.floor(slots / 2), actions.length - slots));
           lines = height > 1 ? [compactStatus, ...actions.slice(first, first + slots), ...message] : [actions[focus]];
@@ -597,11 +617,13 @@ export async function startTui({ entry, version }) {
 
   function openBrowser() {
     const current = server;
+    const href = browserUrl();
+    if (!href) return;
     const commands = {
-      darwin: ["open", url],
-      win32: ["rundll32.exe", "url.dll,FileProtocolHandler", url],
+      darwin: ["open", href],
+      win32: ["rundll32.exe", "url.dll,FileProtocolHandler", href],
     };
-    const [command, ...args] = commands[process.platform] ?? ["xdg-open", url];
+    const [command, ...args] = commands[process.platform] ?? ["xdg-open", href];
     const browser = spawn(command, args, { stdio: "ignore", windowsHide: true, detached: !windows });
     const failed = () => {
       if (server !== current || phase !== "ready" || exitCode !== undefined) return;

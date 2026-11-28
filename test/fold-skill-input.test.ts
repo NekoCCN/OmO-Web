@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { openedSessionsOnFirstLoad } from "./opened-session-fixture.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -140,6 +141,7 @@ for (const width of [1440, 390]) for (const theme of ["light", "dark"]) {
       await view.cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     }
     await view.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
+      ${openedSessionsOnFirstLoad(app.url, [app.id])}
       localStorage.setItem("omo-web-theme", ${JSON.stringify(theme)});
       window.skillReads = [];
       window.skillStreamReady = false;
@@ -160,7 +162,7 @@ for (const width of [1440, 390]) for (const theme of ["light", "dark"]) {
       };` });
     await view.navigate(app.url);
     if (width === 390) await view.click("#open-navigation");
-    const session = `#session-list button[data-session="${app.id}"]`;
+    const session = `#session-list .session-link[data-session="${app.id}"]`;
     await waitFor(view, `document.querySelector(${JSON.stringify(session)})?.getClientRects().length`);
     // Opening before the first SSE ready frame legitimately reconciles the first snapshot.
     await waitFor(view, "window.skillStreamReady");

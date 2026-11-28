@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="{{lang}}"{{framed}}>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{{title}} · OmO Web</title>
+  <link rel="stylesheet" href="/login.css">
+</head>
+<body>
+  <main class="login">
+    <header class="login-top">
+      <span class="login-brand">OmO Web</span>
+      <a href="{{switch}}" lang="{{otherLang}}" hreflang="{{otherLang}}">{{other}}</a>
+    </header>
+    <h1>{{title}}</h1>
+    <p class="login-intro">{{intro}}</p>
+    <form method="post" action="{{action}}">
+      <label for="password">{{password}}</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="128"{{invalid}}>
+      {{error}}
+      <label class="remember"><input type="checkbox" name="remember" value="1"> {{remember}}</label>
+      <button type="submit">{{submit}}</button>
+    </form>
+  </main>
+</body>
+</html>

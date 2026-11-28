@@ -93,6 +93,7 @@ function webRow(value: WireObject): { row: WireObject; omitted: boolean } | unde
     row.usage = Object.fromEntries(Object.entries(usage).filter(([key, v]) => key === "cost" || typeof v === "number"));
   }
   for (const key of ["isError", "cancelled", "truncated"]) if (typeof row[key] !== "boolean") delete row[key];
+  if (omitted && row.role === "toolResult") { row.truncated = true; delete row.fileChange; }
   if (row.exitCode !== null && typeof row.exitCode !== "number") delete row.exitCode;
   return { row, omitted };
 }
@@ -100,6 +101,7 @@ function webRow(value: WireObject): { row: WireObject; omitted: boolean } | unde
 function preview(row: WireObject): WireObject {
   const small = pick(row, ["role", "timestamp", "toolName", "toolCallId", "isError", "stopReason",
     "errorMessage", "customType", "command", "output", "exitCode", "cancelled", "truncated"]);
+  if (row.role === "toolResult") small.truncated = true;
   for (const key of Object.keys(small)) {
     const value = small[key];
     if (typeof value === "string") small[key] = short(value, key === "output" ? PREVIEW_UNITS : 256);

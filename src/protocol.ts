@@ -39,6 +39,7 @@ export const emptyBody = z.strictObject({});
 export const entryId = z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/u);
 export const actions = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("resume") }),
+  z.strictObject({ action: z.literal("close") }),
   z.strictObject({
     action: z.literal("prompt"), message: z.string().max(200_000),
     mode: z.enum(["prompt", "steer", "follow_up"]).default("prompt"),
@@ -81,8 +82,35 @@ export function model(value: unknown): WireObject | null {
   return value == null ? null : pick(value, ["id", "provider", "name", "contextWindow", "maxTokens", "reasoning", "input", "supportedThinkingLevels"]);
 }
 
-export function message(value: unknown): WireObject {
+// Admit only the Native edit/write text receipt, not extension details or both encodings.
+export function nativeFileDetails(result: WireObject): WireObject | undefined {
+  if (result.role !== "toolResult" || result.isError !== false || result.partial === true || result.truncated === true ||
+      (typeof result.errorMessage === "string" && result.errorMessage) ||
+      typeof result.toolCallId !== "string" || !result.toolCallId || result.toolCallId.length > 256) return;
+  const details = result.details;
+  if (typeof details !== "object" || details === null || Array.isArray(details)) return;
+  const { diff, patch, operation, omitted } = details as WireObject;
+  const edit = result.toolName === "edit";
+  if (!edit && !(result.toolName === "write" && (operation === "add" || operation === "update"))) return;
+  const key = typeof patch === "string" && patch ? "patch" : "diff";
+  const text = key === "patch" ? patch : edit ? diff : undefined;
+  const limit = 24 * 1024;
+  const evidence = omitted === true || (typeof text === "string" &&
+      (text.length > limit || Buffer.byteLength(JSON.stringify(text)) > limit))
+    ? { omitted: true } : typeof text === "string" && text ? { [key]: text } : undefined;
+  if (evidence) return edit ? evidence : { ...evidence, operation };
+}
+
+export function message(value: unknown, includeFileChange = true): WireObject {
   const m = pick(value, ["role", "content", "timestamp", "toolName", "toolCallId", "isError", "stopReason", "errorMessage", "usage", "provider", "model", "customType"]);
+  if (m.role === "toolResult") {
+    const raw = record(value);
+    for (const key of ["partial", "truncated"]) if (raw[key] === true) m[key] = true;
+    if (includeFileChange) {
+      const details = nativeFileDetails(raw);
+      if (details) m.fileChange = pick(details, ["patch", "diff", "omitted"]);
+    }
+  }
   if (Array.isArray(m.content)) m.content = m.content.flatMap((part: unknown) => {
     const block = record(part);
     if (block.type === "image" && !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(String(block.mimeType))) return [];
@@ -91,12 +119,12 @@ export function message(value: unknown): WireObject {
   return m.role === "bashExecution" ? { ...m, ...pick(value, ["command", "output", "exitCode", "cancelled", "truncated"]) } : m;
 }
 
-export function transcriptMessage(value: unknown): WireObject | undefined {
+export function transcriptMessage(value: unknown, includeFileChange = true): WireObject | undefined {
   const raw = record(value);
   if (raw.role === "custom" ? raw.display !== true : !["user", "assistant", "toolResult", "bashExecution"].includes(String(raw.role))) {
     return;
   }
-  return message(raw);
+  return message(raw, includeFileChange);
 }
 
 const safeLabel = z.string().trim().min(1).max(120).refine(noControlChars);
@@ -159,7 +187,7 @@ export function browserEvent(value: WireObject): WireObject | undefined {
     case "message_start":
     case "message_update":
     case "message_end": {
-      const visible = transcriptMessage(value.message);
+      const visible = transcriptMessage(value.message, value.type === "message_end");
       return visible && { type: value.type, message: visible };
     }
     case "tool_execution_start":
@@ -167,7 +195,7 @@ export function browserEvent(value: WireObject): WireObject | undefined {
     case "tool_execution_end": {
       const result = record(value.result ?? value.partialResult);
       return { ...pick(value, ["type", "toolName", "toolCallId", "args", "isError"]),
-        ...(result.content === undefined ? {} : { result: message(result) }) };
+        ...(result.content === undefined ? {} : { result: message(result, false) }) };
     }
     case "extension_ui_request":
       return dialog(value);

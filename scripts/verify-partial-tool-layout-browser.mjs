@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { startApp } from "../src/server.ts";
+import { openedSessionsOnFirstLoad } from "../test/opened-session-fixture.ts";
 import { measureToolLayout, scrollOutputByKey, toolLayoutDefects } from "./partial-tool-layout-evidence.mjs";
 
 const { OMO_HANDOFF_OMOWRIGHT: loader, OMO_HANDOFF_CHROMIUM: browserPath, OMO_PARTIAL_LAYOUT_EVIDENCE: evidence } = process.env;
@@ -102,6 +103,7 @@ try {
     browserArgs: ["--headless", "--no-first-run", `--user-data-dir=${storage}`] });
   const page = await browser.newTab("about:blank");
   const sid = await page.resolveSessionId();
+  await page.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: openedSessionsOnFirstLoad(app.url, [session.id]) }, sid);
   const routes = omowright.createRoutes(page);
   const blocked = new Set();
   let hold;
@@ -125,7 +127,7 @@ try {
     await page.goto(app.url.href);
     if (await page.locator(terminal).count() === 0) {
       await omowright.emulate(page, "desktop-1440");
-      await page.locator(".session-link").press("Enter");
+  await page.locator("#session-list .session-link").press("Enter");
     }
     await omowright.emulate(page, device);
     await waitFor(page, `${terminal} > summary`, "Bash");
@@ -227,10 +229,16 @@ try {
   const live = '.tool-details[data-tool-kind="modify"]';
   await waitFor(page, `${live}[data-state="running"] > summary`, "Running");
   await summary(live).press("Enter");
-  await waitFor(page, `${live}[open] .tool-result`, "Waiting for tool output");
+  const rawReceipt = `${live} .tool-file-receipt`;
+  await waitFor(page, `${rawReceipt}:not([open]) > summary`, "View raw receipt");
+  assert(await page.evaluate(selector => !document.querySelector(`${selector} .tool-output`)?.childElementCount, rawReceipt),
+    "Opening a file tool does not construct the raw receipt output");
+  await summary(rawReceipt).press("Enter");
+  await waitFor(page, `${rawReceipt}[open] .tool-result`, "Waiting for tool output");
+  await page.evaluate(selector => document.querySelector(`${selector} > summary`).focus(), live);
   await capture(page, "running-open", `${live} > summary`);
   await action({ action: "answer", requestId: "approval-1", value: "Allow once" });
-  await waitFor(page, `${live}[open][data-state="success"] .tool-output`, "Synthetic write output.");
+  await waitFor(page, `${live}[open][data-state="success"] .tool-file-receipt[open] .tool-output`, "Synthetic write output.");
   assert(await page.evaluate(live => document.activeElement?.matches(`${live} > summary`) &&
     !document.querySelector(`${live} .tool-result`).innerText.includes("Waiting for tool output"), live),
   "Settlement preserved open state and keyboard focus, and removed the waiting copy");

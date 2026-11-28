@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { seedOpenedSessions } from "./opened-session-fixture.ts";
 
 const chromium = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable") ?? Bun.which("google-chrome");
 const browserTest = test.skipIf(!chromium || typeof Bun.WebView !== "function");
@@ -85,21 +86,22 @@ async function withWorkbench(width: number, run: (browser: Bun.WebView, writes: 
     },
   });
   await using browser = new Bun.WebView({ backend: { type: "chrome", path: chromium ?? undefined, url: false }, width, height: 844 });
+  await seedOpenedSessions(browser, server.url, entries.map(({ id }) => id));
   await browser.navigate(server.url.href);
   await waitFor(browser, `document.querySelector("#connection").dataset.state === "online"`);
   await run(browser, writes);
 }
 
 async function openSession(browser: Bun.WebView, id: string): Promise<void> {
-  await browser.click(`#session-list button[data-session="${id}"]`);
-  await waitFor(browser, `document.querySelector('#session-list button[data-session=${JSON.stringify(id)}]').hasAttribute("aria-current")
+  await browser.click(`#session-list .session-link[data-session="${id}"]`);
+  await waitFor(browser, `document.querySelector('#session-list .session-link[data-session=${JSON.stringify(id)}]').hasAttribute("aria-current")
     && !document.querySelector("#composer-shell").hidden`);
 }
 
 browserTest("Directory filtering and browsing leave the active conversation and other drafts alone", async () => {
   await withWorkbench(1440, async (browser, writes) => {
     const sidebar = () => browser.evaluate(`Array.from(document.querySelectorAll("#session-list [data-cwd]"), group =>
-      [group.querySelector("h2").textContent, group.dataset.cwd])`);
+      [group.querySelector(".session-group-label").textContent, group.dataset.cwd])`);
     expect(await sidebar()).toEqual([["alpha/desktop", roots[0]], ["beta/desktop", roots[1]]]);
     await openSession(browser, "alpha");
     await change(browser, "prompt", "Unsent from alpha", "input");
@@ -160,7 +162,7 @@ browserTest("Changing UI language keeps the session and does not translate its c
         const timeout = setTimeout(() => loaded.reject(new Error("Language change did not reload the page")), 3000);
         try { await loaded.promise; } finally { clearTimeout(timeout); browser.onNavigated = null; }
         await waitFor(browser, `document.documentElement.lang === ${JSON.stringify(locale)} && !document.querySelector("#composer-shell").hidden
-          && document.querySelector("#session-list [data-session='alpha'][aria-current='true']")
+          && document.querySelector("#session-list .session-link[data-session='alpha'][aria-current='true']")
           && document.querySelector("#messages").textContent.includes(${JSON.stringify(baseMessage)})`);
       };
       await switchTo("en");

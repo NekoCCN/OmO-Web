@@ -5,6 +5,7 @@ import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { startApp } from "../src/server.ts";
+import { openedSessionsOnFirstLoad } from "../test/opened-session-fixture.ts";
 
 const secret = "RUNTIME_PRIVATE_CANARY";
 const time = "2026-11-25T12:34:56.000Z";
@@ -209,8 +210,9 @@ async function verify() {
       browserPath, storageRoot, browserArgs: ["--headless", "--no-first-run", `--user-data-dir=${storageRoot}`],
     });
     const page = await browser.newTab("about:blank");
-    await page.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${installBrowserProbe})()` },
-      await page.resolveSessionId());
+    await page.cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `${openedSessionsOnFirstLoad(app.url, [...ids.values()])} (${installBrowserProbe})()`,
+    }, await page.resolveSessionId());
     await omowright.emulate(page, "desktop-1440");
     await page.goto(app.url.origin);
     const visible = (selector, pattern = "") => page.evaluate(({ selector, pattern }) => new Promise((done, reject) => {
@@ -231,7 +233,7 @@ async function verify() {
     }), { selector, pattern });
     const click = async selector => { await visible(selector); await page.locator(selector).click(); };
     const select = async name => {
-      await click(`.session-link[data-session="${ids.get(name)}"]`);
+      await click(`#session-list .session-link[data-session="${ids.get(name)}"]`);
       await visible("#session-title", `^${name}$`);
       await visible("#details-button:not([hidden])");
     };

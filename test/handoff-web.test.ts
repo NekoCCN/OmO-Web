@@ -135,7 +135,8 @@ function page(view: Bun.WebView, width: number) {
   return {
     visible, click, chooseDirectory,
     async history() { await chooseDirectory(); await click("#cli-history-list button"); await visible("#cli-history-messages article", historyMessage.content); },
-    async select(id: string) { await nav(); await click(`#session-list button[data-session="${id}"]`); },
+    async openBookmark(id: string) { await chooseDirectory(); await click(`#cli-history-web-list .session-link[data-session="${id}"]`); },
+    async select(id: string) { await nav(); await click(`#session-list .session-link[data-session="${id}"]`); },
     async check(name: string) {
       expect(await view.evaluate("innerWidth")).toBe(width);
       expect(await view.evaluate(`(() => {
@@ -180,17 +181,17 @@ for (const width of [1440, 390]) {
       await p.visible("#cli-history-resume:disabled");
       await historyStarted.promise;
       await p.click("#cli-history-dialog [data-close]");
-      await p.select(otherId);
+      await p.openBookmark(otherId);
       slowHistory.resolve();
       await p.visible("#session-title", other.name);
-      await p.select(bookmarkId);
+      await p.openBookmark(bookmarkId);
       await p.visible("#messages article", historyMessage.content);
       await p.chooseDirectory();
       await p.visible(`#cli-history-web-list button[data-session="${bookmarkId}"]`);
       expect(await view.evaluate('document.querySelector("#cli-history-list").textContent')).not.toContain(row.name);
       await p.click(`#cli-history-web-list button[data-session="${bookmarkId}"]`);
       await p.visible("#composer-shell #prompt");
-      expect(await view.evaluate('document.querySelector("#session-list button[aria-current=true]").dataset.session')).toBe(bookmarkId);
+      expect(await view.evaluate('document.querySelector("#session-list .session-link[aria-current=true]").dataset.session')).toBe(bookmarkId);
       expect(await view.evaluate("document.activeElement.id")).toBe("conversation");
       await view.evaluate(`(() => {
         const prompt = document.querySelector("#prompt");
@@ -220,7 +221,7 @@ for (const width of [1440, 390]) {
         await p.click("#cli-live-button");
         await p.visible("#cli-live-title", "CLI 实时");
         slowRelease.resolve();
-        await p.visible(`#session-list button[data-session="${bookmarkId}"] small`, "已释放");
+      await p.visible(`#session-list .session-link[data-session="${bookmarkId}"] small`, "已释放");
         expect(await view.evaluate(`({
           title: document.querySelector("#session-title").textContent,
           modals: [...document.querySelectorAll("dialog:modal")].map(item => item.id),
@@ -275,7 +276,7 @@ test.skipIf(!chromium)("an older host leaves history readable and handoff unavai
     await p.visible("#cli-history-resume:disabled", "在 Web 继续");
     await p.visible("#cli-history-resume-status", "切换到 CLI 需要私有本机连接。");
     await p.click("#cli-history-dialog [data-close]");
-    await p.select(otherId);
+    await p.openBookmark(otherId);
     await p.click("#manage-button");
     await p.visible("#manage-handoff:disabled", "转到 CLI");
     await p.visible("#manage-handoff-status", "切换到 CLI 需要私有本机连接。");

@@ -105,10 +105,13 @@ describe("native command contracts", () => {
   test("registered names owned by Web or reserved to the terminal cannot enter the generic relay", async () => {
     const client = await launch(true);
     const id = await create(client);
+    const options = await (await fetch(`${client.origin}/api/sessions/${id}/options`)).json();
     for (const [invocation, args] of [
       ["/reasoning", "off"], ["/efforts", "high"], ["/todo", "rm"], ["/tasks", "--all"], ["/dag", "any"], ["/task-kill", ""],
-      ["/compact", "keep this"], ["/settings", ""], ["/reload", ""],
+      ["/compact", "keep this"], ["/settings", ""], ["/reload", ""], ["/rules", ""],
+      ["/history", ""], ["/files", ""], ["/remote", ""], ["/tui", ""], ["/recompile", ""], ["/account", ""],
     ]) {
+      expect(options.commands.map((row: { invocation: string }) => row.invocation)).not.toContain(invocation);
       const command = await client.post(`/api/sessions/${id}/actions`, { action: "command", invocation, arguments: args });
       const direct = await client.post(`/api/sessions/${id}/actions`, { action: "prompt", message: `${invocation} ${args}` });
       expect([command.status, direct.status]).toEqual([400, 400]);
@@ -180,6 +183,7 @@ describe("Sessions.nativeSessionId", () => {
     cleanups.push(async () => { await rm(directory, { recursive: true, force: true }); });
     let durable: unknown = "durable-route-1";
     const engine = {
+      status: { online: true },
       request: async (type: string) => {
         if (type === "open_session") {
           return { sessionId: "route-1", state: {}, permissionPreset: "ask", permissionPresetStatus: "applied" };

@@ -9,6 +9,7 @@ import type { EngineStatus } from "./engine.ts";
 import { modelTarget } from "./model-options.ts";
 import { NativeActivity } from "./native-activity.ts";
 import type { NativeActivityView } from "./native-activity.ts";
+import { TASK_OUTPUT_PAGE_BYTES, taskOutputCursor } from "./native-runtime-task-output.ts";
 import { actions, emptyBody, openInput, sessionKey, WebError } from "./protocol.ts";
 import type { WireObject } from "./protocol.ts";
 import { branchSelection } from "./session-branches.ts";
@@ -21,6 +22,7 @@ import type { TerminalTranscript } from "./terminal-view.ts";
 import { TRANSCRIPT_PAGE_BYTES } from "./transcript-pages.ts";
 import { headers, loadWebAccess, WebAccessConfigError } from "./web-access.ts";
 import { webAsset } from "./web-assets.ts";
+import { loginPage } from "./web-login.ts";
 import { WorkspaceAccess, workspacePlatform } from "./workspace-access.ts";
 
 export type AppSettings = {
@@ -155,13 +157,18 @@ export async function startApp(settings: AppSettings) {
     }
     return activityResponse(data);
   }
-  const clients = new Set<ReadableStreamDefaultController<Uint8Array>>();
+  const clients = new Map<ReadableStreamDefaultController<Uint8Array>, { expires: number; cleanup: () => void }>();
+  const forget = (client: ReadableStreamDefaultController<Uint8Array>) => {
+    clients.get(client)?.cleanup();
+    return clients.delete(client);
+  };
   const disconnect = (client: ReadableStreamDefaultController<Uint8Array>) => {
-    if (clients.delete(client)) client.close();
+    if (forget(client)) client.close();
   };
   const publish = (chunk: Uint8Array) => {
-    for (const client of clients) {
-      if ((client.desiredSize ?? 0) <= 0) disconnect(client);
+    const now = Date.now();
+    for (const [client, { expires }] of clients) {
+      if (expires <= now || (client.desiredSize ?? 0) <= 0) disconnect(client);
       else client.enqueue(chunk);
     }
   };
@@ -247,24 +254,60 @@ export async function startApp(settings: AppSettings) {
   const fetch = async (request: Request, listener?: Bun.Server<undefined>): Promise<Response> => {
     const json = (value: unknown, status = 200) => apiJson(value, status, request.method !== "GET");
     try {
-      const challenge = access.authorize(request, url, tokenBytes, listener?.requestIP(request)?.address);
-      if (challenge) return challenge;
-      // Native compact can take up to 180 s. Rejected requests keep the short listener default.
-      listener?.timeout(request, 240);
       const { pathname, searchParams } = new URL(request.url);
-
-      if (request.method === "GET") {
-        const file = webAsset(pathname);
-        if (file) {
+      const address = listener?.requestIP(request)?.address;
+      const login = pathname === "/auth/login" || pathname === "/auth/reauth";
+      if (access.protected && (login || pathname === "/login.css")) {
+        const authority = access.requestAuthority(request, url);
+        if (request.method === "GET") {
+          if (login) return await loginPage(request, pathname === "/auth/reauth");
+          const file = webAsset(pathname)!;
           if (!(await file.exists())) throw new WebError(404, "missing_asset", "静态资源不存在，请先执行 bun run build。");
           return new Response(file, { headers: { ...headers, "Content-Type": file.type } });
+        }
+        if (!login || request.method !== "POST") throw new WebError(405, "method_refused", "该 HTTP 方法不可用。");
+        const result = await access.login(request, authority, address ?? "");
+        if (result.status !== 303) return await loginPage(request, pathname === "/auth/reauth", result.status,
+          "retryAfter" in result ? result.retryAfter : undefined);
+        return new Response(null, { status: 303, headers: { ...headers, "Set-Cookie": result.cookie,
+          Location: pathname === "/auth/reauth" ? "/auth/complete" : "/" } });
+      }
+      const auth = access.authorize(request, url, tokenBytes, address);
+      if (auth instanceof Response) {
+        if (auth.status === 401 && pathname === "/" && request.method === "GET" && !request.headers.has("Authorization")) {
+          return await loginPage(request, false);
+        }
+        return auth;
+      }
+      if (access.protected && pathname === "/auth/logout" && request.method === "POST") {
+        emptyBody.parse(await payload(request));
+        return new Response("{}", { headers: { ...headers, "Content-Type": "application/json",
+          "Set-Cookie": access.logout(request, access.requestAuthority(request, url), tokenBytes) } });
+      }
+      // Native compact can take up to 180 s. Rejected requests keep the short listener default.
+      listener?.timeout(request, 240);
+
+      if (request.method === "GET") {
+        if (access.protected && pathname === "/auth/complete") {
+          return new Response("<!doctype html><title>OmO Web</title>", { headers: {
+            ...headers, "Content-Type": "text/html", "X-Frame-Options": "SAMEORIGIN",
+            "Content-Security-Policy": "default-src 'none'; frame-ancestors 'self'",
+          } });
+        }
+        const file = webAsset(pathname);
+        if (file && !login && pathname !== "/login.css") {
+          if (!(await file.exists())) throw new WebError(404, "missing_asset", "静态资源不存在，请先执行 bun run build。");
+          const csp = pathname === "/" && access.protected
+            ? { "Content-Security-Policy": `${headers["Content-Security-Policy"]}; frame-src 'self'` } : {};
+          return new Response(file, { headers: { ...headers, ...csp, "Content-Type": file.type } });
         }
         if (pathname === "/api/bootstrap") {
           try { if (await workspaces.exact(root) !== undefined) await engine.probe(); } catch (error) {
             if (!(error instanceof WebError)) throw error;
           }
           return json({ token: secret, engine: browserEngineStatus(engine.status), workspaces: await workspaces.paths(), sessions: await sessions.scopedList(),
-            handoff: sessions.handoffSupport(), fileBrowser: { platform: workspacePlatform }, unprotected: access.unprotected });
+            handoff: sessions.handoffSupport(), fileBrowser: { platform: workspacePlatform }, unprotected: access.unprotected,
+            ...(auth ? { cookieSignIn: true } : {}) });
         }
         if (pathname === "/api/sessions") return json({ sessions: await sessions.scopedList() });
         if (pathname === "/api/cli-follow") {
@@ -351,13 +394,21 @@ export async function startApp(settings: AppSettings) {
           const stream = new ReadableStream<Uint8Array>({
             start(client) {
               controller = client;
-              clients.add(client);
+              const close = () => disconnect(client);
+              const expiry = auth && setTimeout(close, Math.max(0, auth.expires - Date.now()));
+              auth?.disconnects.add(close);
+              request.signal.addEventListener("abort", close, { once: true });
+              clients.set(client, { expires: auth?.expires ?? Infinity, cleanup: () => {
+                if (expiry) clearTimeout(expiry);
+                auth?.disconnects.delete(close);
+                request.signal.removeEventListener("abort", close);
+              } });
+              if (request.signal.aborted) { close(); return; }
               const ready = sseFrame({ type: "ready", engine: browserEngineStatus(engine.status) });
               if (ready) client.enqueue(ready);
             },
-            cancel() { if (controller) clients.delete(controller); },
+            cancel() { if (controller) forget(controller); },
           }, { highWaterMark: 1024 * 1024, size: chunk => chunk?.byteLength ?? 0 });
-          request.signal.addEventListener("abort", () => { if (controller) disconnect(controller); }, { once: true });
           listener?.timeout(request, 0);
           return new Response(stream, { headers: { ...headers, Connection: "close",
             "Content-Type": "text/event-stream; charset=utf-8", "X-Accel-Buffering": "no" } });
@@ -423,6 +474,14 @@ export async function startApp(settings: AppSettings) {
           const result = await sessions.branchFrom(await history.branchSource(selected.id, selected.cwd, selected.workspaceKey), selection);
           return json(result, result.cancelled ? 200 : 201);
         }
+      }
+      const task = /^\/api\/sessions\/([a-z0-9-]+)\/native-runtime\/task\/([a-f0-9]{64})\/output$/u.exec(pathname);
+      if (task?.[2]) {
+        if (request.method !== "GET") throw new WebError(405, "method_not_allowed", "此入口只支持 GET。");
+        const cursor = searchParams.size === 0 ? undefined : taskOutputCursor.safeParse(searchParams.get("cursor"));
+        if (searchParams.size > 1 || cursor?.success === false) throw new WebError(400, "invalid_request", "请求参数不正确。");
+        const result = await sessions.nativeTaskOutput(sessionKey.parse(task[1]), task[2], cursor?.data);
+        return jsonWithin(result, TASK_OUTPUT_PAGE_BYTES) ?? json({ status: "malformed" });
       }
       const dag = /^\/api\/sessions\/([a-z0-9-]+)\/native-runtime\/dag\/([a-f0-9]{64})$/u.exec(pathname);
       if (request.method === "GET" && dag?.[2]) {
@@ -537,7 +596,7 @@ export async function startApp(settings: AppSettings) {
     throw error;
   }
   const url = access.origin === undefined ? server.url : new URL(access.origin);
-  const heartbeat = setInterval(() => publish(encoder.encode(": keepalive\n\n")), 15_000);
+  const heartbeat = setInterval(() => publish(encoder.encode("event: heartbeat\ndata: {}\n\n")), 15_000);
   let closing: Promise<void> | undefined;
   return {
     url: new URL(url),
@@ -550,7 +609,7 @@ export async function startApp(settings: AppSettings) {
         clearInterval(heartbeat);
         terminals.stop();
         sessions.stop();
-        for (const client of clients) disconnect(client);
+        for (const client of clients.keys()) disconnect(client);
         await Promise.all([server.stop(true), engine.stop(), sendFile?.stop()]);
       })();
       return closing;

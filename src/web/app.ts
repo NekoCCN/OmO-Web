@@ -14,17 +14,21 @@ import { createDetailsTree, isStaleTree } from "./details-tree.ts";
 import { renderCapabilities, renderLocalCompatibility } from "./capabilities.ts";
 import { canShowSnapshot, renderJournal, renderRuntimePane, runtimeTaskIndex } from "./runtime-summary.ts";
 import type { DagRuntimeOptions } from "./runtime-summary.ts";
+import { createTaskOutput } from "./task-output.ts";
 import { focusExecution, revealDagNode } from "./dag-readout.ts";
 import { cliHistory } from "./cli-history.ts";
 import { cliLive } from "./cli-live.ts";
 import { cliFollow } from "./cli-follow.ts";
 import { workspaceBrowser, workspacePaths } from "./workspace-browser.ts";
-import { opensReadOnlyView, parseBuiltinInput } from "./builtin-commands.ts";
+import { opensReadOnlyView, parseBuiltinInput, terminalCommandReason } from "./builtin-commands.ts";
+import { terminalOnlyCommands } from "../command-ownership.ts";
 import type { BuiltinCommand } from "./builtin-commands.ts";
 import { commandCatalog, commandToken, inlineCommandCompletion } from "./command-completion.ts";
 import { bindCommandListKeys } from "./command-list-keys.ts";
 import { projectCacheRates, projectContextUsage } from "../runtime-metrics.ts";
 import { bindProjectRules, readGenerationSpeed, thinkingLabels } from "./session-sidebar.ts";
+import { sessionRail } from "./session-rail.ts";
+import type { RailCloseState } from "./session-rail.ts";
 import type { GenerationSpeed } from "../stream-speed.ts";
 import { applyStaticLocale, saveUiLocale, tr, uiLocale } from "./locale.ts";
 
@@ -36,7 +40,7 @@ const sel = (id: string) => byId(id, HTMLSelectElement);
 const inp = (id: string) => byId(id, HTMLInputElement);
 const form = (id: string) => byId(id, HTMLFormElement);
 const dialog = (id: string) => byId(id, HTMLDialogElement);
-const api = new Api();
+const api = new Api(requireSignIn);
 const stream = new Transcript(box("messages"), box("transcript"), box("no-messages"));
 const transcriptNotice = el("p", "notice small");
 transcriptNotice.id = "transcript-status";
@@ -45,12 +49,8 @@ transcriptNotice.hidden = true;
 // Keep it in view even when the transcript scrolls to the newest message.
 form("composer").prepend(transcriptNotice);
 const interactions = new Interactions(box("interactions"));
-const trace = box("session-trace");
-const traceControls = {
-  user: btn("trace-jump-user"), assistant: btn("trace-jump-assistant"),
-  tool: btn("trace-jump-tool"), request: btn("jump-to-request"),
-};
-const traceTargets = new Map<HTMLButtonElement, HTMLElement>();
+const activityRow = box("activity-row");
+const activityText = box("activity");
 const prompt = byId("prompt", HTMLTextAreaElement);
 const completion = inlineCommandCompletion(prompt, box("inline-commands"));
 const mode = sel("prompt-mode");
@@ -109,11 +109,13 @@ type RequestChange =
   | { readonly type: "resolve"; readonly ids: readonly string[] };
 type View = {
   session: Session; status: "inactive" | "loading" | "ready" | "failed"; error: string; state: Wire;
+  reads: AbortController;
   messages: TranscriptEntry[]; liveKey: string; tools: Map<string, ToolTrace>; requests: Map<string, Wire>;
   liveMessageKeys: Set<string>; transcript?: TranscriptStatus; history?: TranscriptHistory; historyEpoch: number;
   transcriptRefresh?: object; stateRefresh?: object; pendingStateUnknown?: boolean; refreshScheduled?: boolean;
   options: Wire; optionsError: string; handoff: Wire; queue: number | undefined; revision: number; serial: number;
   sync: number; optionSync: number; running: boolean; compacting: boolean;
+  activitySettled?: boolean; replyStreaming?: boolean;
   workbench?: Wire;
   consideredDesktopDock?: boolean;
   pendingSnapshot?: Promise<void>;
@@ -145,13 +147,18 @@ let windowsWorkspaceLabels = false;
 let directoryFilter = "";
 let nextCreationDirectory = "";
 const hasDirectory = (cwd: string) => workspaces.includes(cwd);
-const matchesDirectoryFilter = (cwd: string) => hasDirectory(cwd) && (!directoryFilter || cwd === directoryFilter);
 const languageReturnKey = "omo-web-language-return-session";
 let archived = false;
 let source: EventSource | undefined;
-let eventRetryTimer = 0;
-const CLOSED_EVENT_RETRY_MS = 2000;
-const RECONNECT_SNAPSHOT_RETRY_MS = 2000;
+let bootstrapRetryTimer = 0;
+let bootstrapRetryDelay = 2000;
+let streamWatchdog = 0;
+const RECOVERY_RETRY_MS = 2000;
+const MAX_RECOVERY_RETRY_MS = 30_000;
+const RECOVERY_READ_TIMEOUT_MS = 20_000;
+const STREAM_SILENCE_MS = 45_000; // Three server heartbeats.
+let recoveryBlocked = false;
+let bootRequest: AbortController | undefined;
 let bootSeq = 0;
 let wakeReconnectSnapshot: (() => void) | undefined;
 let listSeq = 0;
@@ -168,15 +175,27 @@ const writes = new Set<string>();
 const sending = new Set<string>();
 const drafts = new Map<string, Draft>();
 const releases = new Map<string, Release>();
+const railClosures = new Map<string, RailCloseState>();
+const railClosePending = (id: string) => railClosures.get(id)?.status === "pending";
+const sessionTransitionPending = (id: string) => railClosePending(id) || releases.get(id)?.status === "pending";
 const mobile = matchMedia("(max-width: 760px)");
 const compactInspector = matchMedia("(max-width: 1000px)");
 const system = matchMedia("(prefers-color-scheme: dark)");
 const countFormat = new Intl.NumberFormat(uiLocale);
 const rateFormat = new Intl.NumberFormat(uiLocale, { maximumFractionDigits: 2 });
 const focusCliLauncher = (id: string) => btn(mobile.matches ? "open-navigation" : railCollapsed ? "rail-toggle" : id).focus();
-const showBranch = branchDialog(api, enterBranch);
+const rail = sessionRail(box("session-list"), { open: openSession, close: closeRailSession, fallback: inp("search") });
+const webBranchViews = new WeakMap<BranchSource, View>();
+const showBranch = branchDialog(api, (session, text, source) => {
+  if (source.kind === "web" && webBranchViews.get(source) !== current) {
+    if (hasDirectory(session.cwd)) remember(session);
+    return;
+  }
+  enterBranch(session, text, source);
+});
 const openBranch = (source: BranchSource) => {
   if (branchModal.open) return;
+  if (source.kind === "web" && current) webBranchViews.set(source, current);
   branchModal.dataset.sourceKind = source.kind;
   showBranch(source);
 };
@@ -197,8 +216,6 @@ let historyOpener = "cli-history-button";
 function enterPickedSession(session: Session, focusComposer: boolean): void {
   leavingHistory = true;
   dialog("cli-history-dialog").close();
-  archived = session.archived;
-  if (directoryFilter && directoryFilter !== session.cwd) filterDirectory("");
   openSession(session.id, focusComposer);
 }
 const history = cliHistory(api, {
@@ -245,6 +262,7 @@ function historyResumeUnavailable(): string {
 }
 
 function handoffUnavailable(view: View): string {
+  if (railClosePending(view.session.id)) return tr("正在关闭会话…", "Closing session…");
   if (!view.session.active || view.status !== "ready") return tr("先恢复此会话。", "Resume this session first.");
   if (connection !== "online") return tr("连接断开，无法换端。", "Reconnect before switching.");
   if (handoffSupport.supported !== true) return handoffReason(handoffSupport.reason);
@@ -276,6 +294,7 @@ function resetTranscriptBinding(view: View): void {
   view.pendingStateUnknown = view.refreshScheduled = undefined;
   view.messages = [];
   view.liveKey = "";
+  view.replyStreaming = false;
   view.liveMessageKeys.clear();
   view.tools.clear();
   view.transcript = "unavailable";
@@ -307,7 +326,6 @@ function enterBranch(session: Session, editorText: string, source: BranchSource)
     leavingHistory = true;
     dialog("cli-history-dialog").close();
   }
-  archived = false;
   draftFor(session.id).text = editorText;
   remember(session);
   openSession(session.id, true);
@@ -361,7 +379,8 @@ function startLanguage(): void {
       refuse(tr("发送或清空草稿后，再切换语言。", "Send or clear your drafts before changing the language."));
       return;
     }
-    if (createPending || sending.size || writes.size || current?.requests.size) {
+    if (createPending || sending.size || writes.size || current?.requests.size ||
+      [...railClosures.values()].some(close => close.status === "pending")) {
       refuse(tr("先完成当前操作，再切换语言。", "Finish the current action before changing the language."));
       return;
     }
@@ -395,9 +414,9 @@ function restoreLanguageSession(): void {
     sessionStorage.removeItem(languageReturnKey);
   } catch { return; }
   const session = id ? sessions.get(id) : undefined;
-  if (!session || !hasDirectory(session.cwd)) return;
+  if (!session || !hasDirectory(session.cwd) || !rail.has(session.id)) return;
   archived = session.archived;
-  openSession(session.id, false, false);
+  showSession(session, false, false);
 }
 
 function readLayoutPreference(key: string): string | null {
@@ -425,27 +444,29 @@ function renderRail(): void {
 }
 
 function toggleNav(open: boolean, restoreFocus = false): void {
+  const wasOpen = navOpen;
   navOpen = open && mobile.matches;
   box("navigation").classList.toggle("is-open", navOpen);
   box("nav-scrim").hidden = !navOpen;
   box("conversation").inert = navOpen;
   box("skip-link").inert = navOpen;
   btn("open-navigation").setAttribute("aria-expanded", String(navOpen));
-  if (navOpen) inp("search").focus();
-  else if (restoreFocus && mobile.matches) btn("open-navigation").focus();
+  if (navOpen && !wasOpen) btn("close-navigation").focus();
+  else if (!navOpen && wasOpen && restoreFocus && mobile.matches) btn("open-navigation").focus({ preventScroll: true });
 }
 
 function updateConnection(): void {
   live.setTransport(transport);
   const wasOnline = connection === "online";
-  connection = bootError || engine.online === false || transport === "lost" ? "offline"
-    : bootstrapped && transport === "open" && !recovering && engine.online === true ? "online" : "connecting";
+  connection = recoveryBlocked || !navigator.onLine || engine.online === false || transport === "lost" ? "offline"
+    : bootstrapped && transport === "open" && !recovering && !bootError && engine.online === true ? "online" : "connecting";
   box("connection").dataset.state = connection;
   box("connection-label").textContent = { online: tr("本机已连接", "Connected"), offline: tr("连接不可用", "Offline"),
     connecting: tr("正在连接", "Connecting") }[connection];
   const version = str(engine.version);
   notice(box("engine-version"), version && tr(`引擎 ${version}`, `Engine ${version}`));
-  const message = bootError || (engine.online === false ? str(engine.error) || tr("Senpi 引擎未连接。检查引擎后再重连。",
+  const message = bootError || (!navigator.onLine ? tr("浏览器已离线。恢复网络后会自动重连。", "Your browser is offline. Reconnecting when the network returns.")
+    : engine.online === false ? str(engine.error) || tr("Senpi 引擎未连接。检查引擎后再重连。",
     "The Senpi engine is offline. Check it and reconnect.")
     : transport === "lost" ? tr("实时连接已断开。正在重连，草稿会保留。", "Connection lost. Reconnecting; your drafts are kept.") : listError);
   box("banner").toggleAttribute("data-unprotected", unprotected);
@@ -459,7 +480,7 @@ function updateConnection(): void {
     ? btn("workspace-browser-button").hidden
       ? tr("没有可用目录。请检查 OmO Web 的启动配置。", "No directories are available. Check your OmO Web startup settings.")
       : tr("还没有可用目录。打开侧栏的「目录」添加。", "No directories yet. Open Directories in the sidebar to add one.")
-    : tr("从列表打开会话，或选个目录开始新会话。", "Open a session from the list, or choose a directory to start a new one.");
+    : tr("从侧栏打开既有会话，或选个目录开始新会话。", "Open an existing session from the sidebar, or choose a directory to start a new one.");
   btn("create").disabled = !available || createPending;
   history.update();
   renderSessions();
@@ -470,14 +491,20 @@ function updateConnection(): void {
 
 function applySessions(items: readonly Session[]): void {
   sessions = new Map(items.map(session => [session.id, session]));
+  rail.retain(id => {
+    const session = sessions.get(id);
+    return Boolean(session && hasDirectory(session.cwd));
+  });
   if (current) {
     const session = sessions.get(current.session.id);
-    if (session && session.cwd !== current.session.cwd) resetTranscriptBinding(current);
-    current.session = session ?? current.session;
-    if (!workspaces.includes(current.session.cwd)) clearCurrentView();
-    else if (!current.session.active && current.status === "ready" && releases.get(current.session.id)?.status !== "pending") {
-      markInactive(current);
-      if (manager.open) manager.close();
+    if (!session || !hasDirectory(session.cwd)) clearCurrentView();
+    else {
+      if (session.cwd !== current.session.cwd) resetTranscriptBinding(current);
+      current.session = session;
+      if (!session.active && current.status === "ready" && !sessionTransitionPending(session.id)) {
+        markInactive(current);
+        if (manager.open) manager.close();
+      }
     }
   }
   renderSessions();
@@ -526,20 +553,39 @@ function renderWorkspace(): void {
   box("workspace-field").hidden = workspaces.length < 2;
 }
 
-function clearCurrentView(): void {
-  if (current) invalidateHistory(current);
+function leaveCurrentView(): void {
+  if (current) {
+    current.reads.abort();
+    invalidateHistory(current);
+  }
   current = undefined;
   wakeReconnectSnapshot?.();
   clearTimeout(refreshTimer);
+  workbenchRequest?.abort();
+  if (manager.open) manager.close();
+  closeDetails(false);
+  setComposeOptions(false);
+  commandRequest?.abort();
+  if (commandDialog.open) commandDialog.close();
+  if (branchModal.open && branchModal.dataset.sourceKind === "web") branchModal.close();
+  const path = dialog("session-path-dialog");
+  if (path.open) path.close();
+}
+
+function clearCurrentView(): void {
+  leaveCurrentView();
   stream.reset();
   interactions.reset();
   prompt.value = "";
   renderAttachments();
-  if (manager.open) manager.close();
-  closeDetails(false);
-  setComposeOptions(false);
-  if (commandDialog.open) { commandRequest?.abort(); commandDialog.close(); }
-  if (branchModal.open && branchModal.dataset.sourceKind === "web") branchModal.close();
+}
+
+function restrictRailDirectories(): void {
+  rail.retain(id => {
+    const session = sessions.get(id);
+    return !session || hasDirectory(session.cwd);
+  });
+  if (current && !hasDirectory(current.session.cwd)) clearCurrentView();
 }
 
 function filterDirectory(cwd: string): void {
@@ -554,7 +600,7 @@ function selectBrowsedWorkspace(cwd: string, roots: readonly string[], fromSideb
   workspaces = roots;
   nextCreationDirectory = hasDirectory(cwd) ? cwd : "";
   if (directoryFilter && !hasDirectory(directoryFilter)) directoryFilter = "";
-  if (current && !hasDirectory(current.session.cwd)) clearCurrentView();
+  restrictRailDirectories();
   follow.recheckWorkspace();
   renderWorkspace();
   live.scopeChanged();
@@ -565,20 +611,101 @@ function selectBrowsedWorkspace(cwd: string, roots: readonly string[], fromSideb
   updateConnection();
 }
 
-async function bootstrap(reconcile = false): Promise<void> {
-  const ticket = ++bootSeq;
+function cancelBootstrap(): void {
+  clearTimeout(bootstrapRetryTimer);
+  bootstrapRetryTimer = 0;
+  bootSeq++;
+  bootRequest?.abort();
   wakeReconnectSnapshot?.();
+}
+
+function requireSignIn(): void {
+  const dialog = byId("auth-recovery", HTMLDialogElement);
+  if (dialog.open) return;
+  const frame = byId("auth-recovery-frame", HTMLIFrameElement);
+  markTransportLost();
+  recoveryBlocked = true;
+  cancelBootstrap();
+  closeEvents();
+  bootError = tr("登录已失效。", "Your sign-in expired.");
+  updateConnection();
+  frame.onload = () => {
+    const page = frame.contentDocument;
+    if (page?.location.pathname !== "/auth/complete") {
+      page?.querySelector<HTMLInputElement>("#password")?.focus();
+      return;
+    }
+    api.authGeneration++;
+    frame.onload = null;
+    dialog.close();
+    frame.removeAttribute("src");
+    recoveryBlocked = false;
+    void bootstrap(true);
+  };
+  frame.src = tr("/auth/reauth?lang=zh", "/auth/reauth?lang=en");
+  dialog.showModal();
+}
+
+byId("auth-recovery", HTMLDialogElement).addEventListener("cancel", event => event.preventDefault());
+btn("auth-sign-out").addEventListener("click", async () => {
+  const button = btn("auth-sign-out");
+  const errorBox = box("auth-sign-out-error");
+  button.disabled = true;
+  notice(errorBox, "");
+  try {
+    await api.request("/auth/logout", {});
+    location.replace("/");
+  } catch (error) {
+    notice(errorBox, tr(`无法退出登录：${errorText(error)}`, `Couldn't sign out: ${errorText(error)}`));
+    button.disabled = false;
+  }
+});
+
+function retryableRead(error: unknown): boolean {
+  if (error instanceof RequestError) return error.status === 408 || error.status === 429 ||
+    (error.status >= 500 && error.status < 600);
+  return error instanceof TypeError || (error instanceof DOMException && error.name === "TimeoutError");
+}
+
+function recoveryReadFailed(error: unknown): void {
+  const auth = error instanceof RequestError && (error.status === 401 || error.status === 403);
+  bootError = auth ? tr("需要认证。恢复访问后请重试。", "Authentication required. Restore access and retry.")
+    : tr(`无法连接本机 Web 服务：${errorText(error)}`, `Couldn't connect to OmO Web: ${errorText(error)}`);
+  if (retryableRead(error)) return;
+  recoveryBlocked = true;
+  transport = "lost";
+  closeEvents();
+}
+
+function scheduleBootstrap(reconcile: boolean): void {
+  if (bootstrapRetryTimer || recoveryBlocked || !navigator.onLine) return;
+  bootstrapRetryTimer = window.setTimeout(() => {
+    bootstrapRetryTimer = 0;
+    if (source?.readyState === EventSource.CLOSED) closeEvents();
+    void bootstrap(reconcile);
+  }, bootstrapRetryDelay);
+  bootstrapRetryDelay = Math.min(bootstrapRetryDelay * 2, MAX_RECOVERY_RETRY_MS);
+}
+
+async function bootstrap(reconcile = false): Promise<void> {
+  if (recoveryBlocked || !navigator.onLine) { updateConnection(); return; }
+  cancelBootstrap();
+  const ticket = bootSeq;
+  const request = bootRequest = new AbortController();
   const version = mutation;
   const rootRevision = workspaceRevision;
   try {
-    const data = await api.request("/api/bootstrap");
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(RECOVERY_READ_TIMEOUT_MS)]);
+    const data = await api.request("/api/bootstrap", undefined, signal);
     if (ticket !== bootSeq) return;
+    if (transport === "open" || !reconcile) bootstrapRetryDelay = RECOVERY_RETRY_MS;
     const token = str(data.token);
     const tokenChanged = token !== api.token;
     if (tokenChanged && current) invalidateHistoryOnConnectionChange(current);
     api.token = token;
     engine = object(data.engine);
     unprotected = data.unprotected === true;
+    btn("auth-sign-out").hidden = data.cookieSignIn !== true;
     handoffSupport = object(data.handoff);
     const fileBrowser = object(data.fileBrowser);
     windowsWorkspaceLabels = fileBrowser.platform === "win32";
@@ -588,7 +715,7 @@ async function bootstrap(reconcile = false): Promise<void> {
     if (nextCreationDirectory && !hasDirectory(nextCreationDirectory)) nextCreationDirectory = "";
     browser.update(fileBrowser, tokenChanged);
     history.scopeChanged(tokenChanged);
-    if (current && !workspaces.includes(current.session.cwd)) clearCurrentView();
+    restrictRailDirectories();
     follow.recheckWorkspace();
     renderWorkspace();
     live.scopeChanged();
@@ -602,7 +729,7 @@ async function bootstrap(reconcile = false): Promise<void> {
     if (reconcile && recovering === "transport") {
       if (connection === "offline" && transport === "open" && engine.online === true) updateConnection();
       await reconcileReconnectSnapshot(ticket);
-    } else if (reconcile && current && (!release || release.status === "failed")) {
+    } else if (reconcile && current && !railClosePending(current.session.id) && (!release || release.status === "failed")) {
       if (!current.session.active && current.status !== "loading" && engine.online === true) {
         current.status = "inactive";
         current.error = "";
@@ -613,7 +740,11 @@ async function bootstrap(reconcile = false): Promise<void> {
       }
     }
   } catch (error) {
-    if (ticket === bootSeq) bootError = tr(`无法连接本机 Web 服务：${errorText(error)}`, `Couldn't connect to OmO Web: ${errorText(error)}`);
+    if (ticket !== bootSeq) return;
+    recoveryReadFailed(error);
+    scheduleBootstrap(reconcile);
+  } finally {
+    if (bootRequest === request) bootRequest = undefined;
   }
   if (ticket !== bootSeq) return;
   if (recovering !== "transport" || (transport === "open" && engine.online === true && !bootError)) recovering = false;
@@ -622,9 +753,10 @@ async function bootstrap(reconcile = false): Promise<void> {
 
 async function reconcileReconnectSnapshot(ticket: number): Promise<void> {
   const canReconcile = () => ticket === bootSeq && recovering === "transport" && transport === "open" && engine.online === true;
+  let retryDelay = RECOVERY_RETRY_MS;
   while (canReconcile()) {
     const view = current;
-    if (!view?.session.active) return;
+    if (!view?.session.active || railClosePending(view.session.id)) return;
     const release = releases.get(view.session.id);
     if (release && release.status !== "failed") return;
 
@@ -639,10 +771,12 @@ async function reconcileReconnectSnapshot(ticket: number): Promise<void> {
         return;
       }
     } catch (error) {
-      if (!(error instanceof RequestError || error instanceof TypeError)) throw error;
       if (canReconcile() && view === current && releases.get(view.session.id) === release) {
+        if (!retryableRead(error) && !(error instanceof RequestError &&
+          error.status === 409 && error.code === "session_changed")) throw error;
         // An open SSE stream will not generate another open event to retry a failed read.
-        retryTimer = window.setTimeout(wake.resolve, RECONNECT_SNAPSHOT_RETRY_MS);
+        retryTimer = window.setTimeout(wake.resolve, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, MAX_RECOVERY_RETRY_MS);
         await wake.promise;
       }
     } finally {
@@ -652,97 +786,118 @@ async function reconcileReconnectSnapshot(ticket: number): Promise<void> {
   }
 }
 
+const railQuery = () => inp("search").value.trim().toLocaleLowerCase();
+
 function renderSessions(): void {
-  const query = inp("search").value.trim().toLocaleLowerCase();
-  const host = box("session-list");
-  const focused = document.activeElement instanceof HTMLElement && host.contains(document.activeElement) ? document.activeElement.dataset.session : undefined;
-  const items = [...sessions.values()].filter(item => matchesDirectoryFilter(item.cwd) && item.archived === archived && (!query || `${item.name} ${item.cwd}`.toLocaleLowerCase().includes(query)))
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const query = railQuery();
   const groups = new Map<string, Session[]>();
-  for (const item of items) {
-    const group = groups.get(item.cwd);
-    if (group) group.push(item);
-    else groups.set(item.cwd, [item]);
+  for (const cwd of [...workspaces].sort((a, b) => a.localeCompare(b))) {
+    if (!directoryFilter || cwd === directoryFilter) groups.set(cwd, []);
   }
-  const priorGroups = new Map([...host.querySelectorAll<HTMLElement>(":scope > .session-group")].map(node => [node.dataset.cwd, node]));
-  const priorRows = new Map([...host.querySelectorAll<HTMLLIElement>("li[data-session]")].map(node => [node.dataset.session, node]));
-  let nextGroup = host.firstElementChild;
-  for (const [cwd, group] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
-    const section = priorGroups.get(cwd) ?? el("section", "session-group");
-    const heading = section.querySelector("h2") ?? el("h2", "session-group-heading");
-    const path = section.querySelector("p") ?? el("p", "small muted path session-group-path", cwd);
-    const rows = section.querySelector("ul") ?? el("ul");
-    const label = workspaceLabel(cwd);
-    if (heading.textContent !== label) heading.textContent = label;
-    path.hidden = label === cwd;
-    if (!section.isConnected) {
-      section.dataset.cwd = cwd;
-      path.dir = "ltr";
-      path.title = cwd;
-      section.append(heading, path, rows);
-    }
-    if (section !== nextGroup) host.insertBefore(section, nextGroup);
-    nextGroup = section.nextElementSibling;
-    priorGroups.delete(cwd);
-    let nextRow = rows.firstElementChild;
-    for (const session of group) {
-      const li = priorRows.get(session.id) ?? el("li");
-      const row = li.querySelector("button") ?? button("", () => openSession(session.id), "button--quiet session-link");
-      if (!row.parentElement) {
-        li.dataset.session = row.dataset.session = session.id;
-        row.append(el("span"), el("small"));
-        li.append(row);
-      }
-      const name = row.firstElementChild;
-      if (name && name.textContent !== session.name) name.textContent = row.title = session.name;
-      const stamp = row.lastElementChild;
-      const status = releases.get(session.id)?.status === "released" ? tr("已释放", "Released")
-        : session.running ? tr("运行中", "Running") : session.settled ? tr("已结清", "Done")
-          : session.active ? tr("已打开", "Open") : tr("待恢复", "Resume");
-      if (stamp && stamp.textContent !== status) stamp.textContent = status;
-      if (!follow.active && session.id === current?.session.id) row.setAttribute("aria-current", "true");
-      else row.removeAttribute("aria-current");
-      if (li !== nextRow) rows.insertBefore(li, nextRow);
-      nextRow = li.nextElementSibling;
-      priorRows.delete(session.id);
-    }
+  let anyOpened = false;
+  for (const session of sessions.values()) {
+    if (!rail.has(session.id) || !hasDirectory(session.cwd)) continue;
+    anyOpened = true;
+    if (session.archived !== archived || (query && !matchesRailQuery(session, query))) continue;
+    groups.get(session.cwd)?.push(session);
   }
-  for (const node of priorGroups.values()) node.remove();
-  for (const node of priorRows.values()) node.remove();
-  if (focused && document.activeElement === document.body) {
-    ([...host.querySelectorAll("button")].find(row => row.dataset.session === focused) ?? inp("search")).focus({ preventScroll: true });
-  }
-  notice(box("list-empty"), items.length ? "" : query ? tr("没有匹配的会话", "No matching sessions")
+  const directories = [...groups].flatMap(([cwd, items]) =>
+    items.length || !query || cwd.toLocaleLowerCase().includes(query)
+      ? [{ cwd, label: workspaceLabel(cwd), sessions: items.sort((a, b) => b.updatedAt - a.updatedAt) }] : []);
+  rail.render(directories, follow.active ? undefined : current?.session.id, session => ({
+    close: railClosures.get(session.id),
+    label: releases.get(session.id)?.status === "released" ? tr("已释放", "Released")
+      : session.running ? tr("运行中", "Running") : session.settled ? tr("已结清", "Done")
+        : session.active ? tr("可继续", "Ready") : tr("待恢复", "Resume"),
+  }));
+  notice(box("list-empty"), directories.some(group => group.sessions.length) ? ""
     : !bootstrapped ? bootError ? tr("暂时无法读取会话", "Couldn't load sessions") : tr("正在读取会话…", "Loading sessions…")
-      : archived ? tr("没有已归档的会话", "No archived sessions") : tr("还没有最近会话", "No recent sessions"));
+      : query ? tr("没有匹配的已打开会话", "No matching opened sessions")
+        : !anyOpened ? tr("还没有打开的会话。可打开既有会话，或新建会话。", "No sessions open yet. Open an existing session or start a new one.")
+          : archived ? tr("没有已打开的归档会话", "No archived sessions open") : tr("此筛选下没有打开的会话", "No opened sessions in this filter"));
   btn("recent").setAttribute("aria-pressed", String(!archived));
   btn("archived").setAttribute("aria-pressed", String(archived));
   history.renderBookmarks();
 }
 
-function openSession(id: string, focusComposer = false, focusConversation = true): void {
+function matchesRailQuery(session: Session, query: string): boolean {
+  return [session.name, session.cwd].some(value => value.toLocaleLowerCase().includes(query));
+}
+
+async function closeRailSession(id: string): Promise<void> {
   const session = sessions.get(id);
-  if (!session || !workspaces.includes(session.cwd)) return;
+  if (!session || !hasDirectory(session.cwd) || !rail.has(id) || sessionTransitionPending(id)) return;
+  railClosures.set(id, { status: "pending" });
+  const announcement = box("rail-close-announcement");
+  announcement.textContent = tr(`正在关闭 ${session.name}…`, `Closing ${session.name}…`);
+  renderSessions();
+  if (current?.session.id === id) {
+    wakeReconnectSnapshot?.();
+    renderView();
+  }
+
+  let closed: Session;
+  try {
+    closed = await api.closeSession(session);
+  } catch {
+    const error = tr("无法确认会话已关闭，请重试。", "Couldn't confirm the session closed. Try again.");
+    if (rail.has(id)) railClosures.set(id, { status: "failed", error });
+    else railClosures.delete(id);
+    announcement.textContent = tr(`${session.name}：${error}`, `${session.name}: ${error}`);
+    renderSessions();
+    if (current?.session.id === id) {
+      if (!current.session.active && current.status === "ready") markInactive(current);
+      else if (current.transcriptRefresh || current.stateRefresh) scheduleSnapshot(current);
+      renderView();
+    }
+    return;
+  }
+
+  railClosures.delete(id);
+  if (sessions.get(id)?.cwd !== closed.cwd || !hasDirectory(closed.cwd)) { renderSessions(); return; }
+  rail.remove(id);
+  releases.delete(id);
+  const selected = current?.session.id === id;
+  if (selected) {
+    clearCurrentView();
+  }
+  remember(closed);
+  if (selected) renderView();
+  announcement.textContent = tr(`已关闭 ${closed.name}。`, `Closed ${closed.name}.`);
+}
+
+function openSession(id: string, focusComposer = false): void {
+  const session = sessions.get(id);
+  if (!session || !hasDirectory(session.cwd)) return;
+  rail.open(session);
+  archived = session.archived;
+  if (directoryFilter && directoryFilter !== session.cwd) {
+    directoryFilter = "";
+    renderWorkspace();
+  }
+  if (!matchesRailQuery(session, railQuery())) inp("search").value = "";
+  showSession(session, focusComposer, true);
+}
+
+function showSession(session: Session, focusComposer: boolean, focusConversation: boolean): void {
   follow.stop();
+  const { id } = session;
   if (focusConversation) {
     toggleNav(false);
     box("conversation").focus();
   }
   if (id === current?.session.id) {
+    renderSessions();
     if (!focusComposer) return;
     if (current.status === "ready") { prompt.focus(); return; }
   }
-  if (current) invalidateHistory(current);
-  if (manager.open) manager.close();
-  closeDetails(false);
-  setComposeOptions(false);
-  if (commandDialog.open) { commandRequest?.abort(); commandDialog.close(); }
-  workbenchRequest?.abort();
+  leaveCurrentView();
   if (focusConversation) box("conversation").focus({ preventScroll: true });
   const release = releases.get(id);
   const load = session.active && release?.status !== "released" && release?.status !== "uncertain";
   const view: View = {
     session, status: load ? "loading" : "inactive", error: "", state: {}, messages: [], liveKey: "", liveMessageKeys: new Set(),
+    reads: new AbortController(),
     tools: new Map(), requests: new Map(), options: {}, optionsError: "", handoff: {}, queue: undefined, revision: 0, serial: 0,
     sync: 0, optionSync: 0, historyEpoch: 0, running: session.running, compacting: false,
   };
@@ -805,7 +960,7 @@ function renderModelOptions(view: View, disabled: boolean, canPreview: boolean):
       const ticket = { key, result: undefined as Wire | undefined };
       view.modelPreview = ticket;
       const params = new URLSearchParams({ provider: str(target.provider), modelId: str(target.id) });
-      void api.request(`${sessionPath(view.session.id)}/model-preview?${params}`).catch(() => ({})).then(result => {
+      void api.request(`${sessionPath(view.session.id)}/model-preview?${params}`, undefined, view.reads.signal).catch(() => ({})).then(result => {
         if (current !== view || view.modelPreview !== ticket) return;
         ticket.result = result;
         renderView();
@@ -852,17 +1007,46 @@ function refreshModelOptions(view: View, previousKey: string): void {
   void loadOptions(view);
 }
 
-function setTraceTarget(control: HTMLButtonElement, target?: HTMLElement): void {
-  const before = traceTargets.get(control);
-  if (before === target) return;
-  before?.removeAttribute("id");
-  if (target) {
-    const destination = control.getAttribute("aria-controls");
-    if (destination) target.id = destination;
-    traceTargets.set(control, target);
-  } else traceTargets.delete(control);
-  control.hidden = !target;
-  trace.hidden = box("active-session").hidden || !traceTargets.size;
+function renderActivity(view?: View): void {
+  let phase = "";
+  let label = "";
+  if (view) {
+    const waiting = [...view.requests.values()].some(request => request.method !== "question" || request.waitForAnswer !== false);
+    const tool = !view.activitySettled && [...view.tools.values()].find(item => item.stage === "running");
+    const name = tool && /^[a-z\d_.:-]{1,64}$/i.test(tool.name) ? tool.name : "";
+    if (waiting) {
+      phase = "waiting";
+      label = tr("等待输入", "Waiting for input");
+    } else if (view.compacting) {
+      phase = "active";
+      label = tr("正在压缩上下文", "Compacting context");
+    } else if (tool) {
+      phase = "active";
+      label = name ? tr(`工具：${name}`, `Tool: ${name}`) : tr("工具运行中", "Running tool");
+    } else if (!view.activitySettled && view.running) {
+      phase = "active";
+      label = view.replyStreaming ? tr("正在输出回复", "Streaming reply") : tr("执行中", "Turn running");
+    } else if (sending.has(view.session.id)) {
+      phase = "pending";
+      label = tr("正在提交", "Submitting");
+    } else if (view.requests.size) {
+      phase = "waiting";
+      label = tr(`待答 ${view.requests.size}`, `Pending answers: ${view.requests.size}`);
+    }
+    if (view.queue) {
+      const queued = tr(`排队 ${view.queue}`, `Queued: ${view.queue}`);
+      if (!phase) phase = "pending";
+      label = label ? `${label} · ${queued}` : queued;
+    }
+  }
+  // Keep the empty live region mounted so the first update can be announced.
+  activityRow.classList.toggle("sr-only", !phase);
+  if (phase) activityRow.dataset.phase = phase;
+  else delete activityRow.dataset.phase;
+  if (activityText.textContent !== label) {
+    activityText.textContent = label;
+    activityRow.title = label;
+  }
 }
 
 function renderQuestionShortcut(requests: ReadonlyMap<string, Wire>): void {
@@ -894,7 +1078,7 @@ function renderView(): void {
   if (following) {
     if (current) current.consideredDesktopDock = false;
     completion.reset();
-    trace.hidden = true;
+    renderActivity();
     box("composer-shell").hidden = true;
     btn("details-button").hidden = true;
     btn("web-branch-button").hidden = true;
@@ -905,9 +1089,11 @@ function renderView(): void {
   const view = current;
   const session = view?.session;
   const release = session && releases.get(session.id);
-  const pending = release?.status === "pending";
+  const closing = session !== undefined && railClosePending(session.id);
+  const pending = closing || release?.status === "pending";
   const receipt = release?.status === "released" ? release : undefined;
   const available = Boolean(view && view.status === "ready");
+  renderActivity(available && session?.active && connection === "online" && !pending ? view : undefined);
   const transcript = available ? view?.transcript ?? view?.history?.status : undefined;
   if (transcript) {
     transcriptNotice.dataset.status = transcript;
@@ -923,13 +1109,9 @@ function renderView(): void {
   box("welcome").hidden = Boolean(view);
   box("inactive-session").hidden = !view || available;
   box("active-session").hidden = !available;
-  trace.hidden = !available || !traceTargets.size;
-  if (!available) {
-    completion.reset();
-    for (const control of Object.values(traceControls)) setTraceTarget(control);
-  }
+  if (!available) completion.reset();
   box("composer-shell").hidden = !available;
-  prompt.disabled = !available || session?.active !== true;
+  prompt.disabled = !available || session?.active !== true || closing;
   renderHeading(session?.name ?? tr("会话工作台", "Workbench"), session?.cwd ?? "");
   btn("details-button").hidden = !available;
   if (!available) closeDetails(false);
@@ -939,7 +1121,7 @@ function renderView(): void {
   if (!view) return;
   const draft = draftFor(view.session.id);
   if (manager.open) {
-    const reason = pending ? tr("正在释放会话…", "Releasing session…") : handoffUnavailable(view);
+    const reason = release?.status === "pending" ? tr("正在释放会话…", "Releasing session…") : handoffUnavailable(view);
     btn("manage-handoff").disabled = Boolean(reason);
     notice(box("manage-handoff-status"), reason);
     notice(box("manage-handoff-error"), release?.status === "failed" ? release.error : "");
@@ -957,7 +1139,8 @@ function renderView(): void {
   const showReceipt = Boolean(receipt && view.status !== "loading");
   box("inactive-title").hidden = showReceipt;
   box("inactive-copy").hidden = showReceipt;
-  box("inactive-copy").textContent = pending ? tr("等本机引擎确认释放。", "Waiting for the local engine to release the session.")
+  box("inactive-copy").textContent = closing ? tr("等本机引擎确认关闭。", "Waiting for the local engine to close the session.")
+    : pending ? tr("等本机引擎确认释放。", "Waiting for the local engine to release the session.")
     : view.status === "loading" ? "" : view.status === "failed" ? tr("检查连接后重试。", "Check the connection and try again.")
       : view.session.archived ? tr("恢复已归档的会话，继续之前的对话。", "Restore this archived session to continue the conversation.")
         : tr("恢复后可继续之前的对话。", "Resume to pick up where you left off.");
@@ -1005,8 +1188,9 @@ function renderView(): void {
   execute.disabled = !online || !view.session.active || busy || (blocked && !readOnlyCommand) ||
     (!readOnlyCommand && (view.running || view.compacting || Boolean(view.queue) || posting)) || !commandText.trim();
   btn("command-mode").setAttribute("aria-pressed", String(commandMode));
+  btn("command-mode").disabled = closing;
   btn("command-picker").hidden = !commandMode;
-  btn("command-picker").disabled = !online || blocked;
+  btn("command-picker").disabled = !online || blocked || closing;
   box("prompt-label").textContent = commandMode ? tr("命令及参数", "Command and arguments") : tr("消息", "Message");
   prompt.placeholder = commandMode ? tr("输入 /命令 或 $技能，可加参数…", "Enter a /command or $skill…") : tr("输入消息…", "Write a message…");
   btn("attach").disabled = commandMode || blocked || draft.images.length + draft.reading >= 4 || busy;
@@ -1032,25 +1216,20 @@ function renderView(): void {
   const cache = projectCacheRates(view.state.usageTotals);
   const latestCache = cache.status === "ok" && cache.latest !== undefined ? rateFormat.format(cache.latest * 100) : "";
   notice(box("cache-usage"), online && latestCache ? tr(`最新缓存 ${latestCache}%`, `Latest cache ${latestCache}%`) : "");
-  const hint = pending ? tr("正在换端，草稿不会发送。", "Switching clients. Your draft won't be sent.")
+  const hint = closing ? tr("正在关闭会话，草稿仍保留在此页。", "Closing session. Your draft stays on this page.")
+    : pending ? tr("正在换端，草稿不会发送。", "Switching clients. Your draft won't be sent.")
     : !online ? tr("离线时可以编辑，重连后再发送。", "You can edit offline and send when reconnected.")
       : blocked ? tr("先在会话管理里取消归档。", "Unarchive this session in Manage session.")
         : draft.commandStatus || (commandInput ? !readOnlyCommand && (view.running || view.compacting || view.queue)
           ? tr("等本轮和队列结束后再执行命令。", "Wait for this turn and queue to finish before running a command.")
-          : tr("Ctrl / ⌘ + Enter 执行命令；开头加空格就按文字发送。", "Ctrl / ⌘ + Enter runs the command. Add a leading space to send it as text.")
+           : tr("Shift + Enter 执行命令；开头加空格就按文字发送。", "Shift + Enter runs the command. Add a leading space to send it as text.")
           : view.compacting ? tr("等压缩完成后再发送。", "Send after compaction finishes.") : draft.reading ? tr("正在读取图片…", "Loading images…")
             : view.running && chosenMode === "prompt" ? tr("停止本轮，或选引导或排队。", "Stop this turn, or choose Steer or Queue.")
               : !view.running && chosenMode !== "prompt" ? tr("当前空闲，这条消息会在下一轮处理。", "No turn is running. This message will be handled in the next turn.")
-                : tr("Ctrl / ⌘ + Enter 发送", "Ctrl / ⌘ + Enter to send"));
+                 : tr("Shift + Enter 发送", "Shift + Enter to send"));
   box("composer-hint").textContent = hint;
   box("composer-hint").classList.toggle("sr-only", !draft.commandStatus && online && !pending && !blocked &&
     !draft.reading && !view.compacting && !commandInput && (chosenMode === "prompt" || view.running));
-  const activity = [view.requests.size ? tr(`待答 ${view.requests.size}`, `Pending ${view.requests.size}`) : "",
-    view.running ? tr("生成中", "Generating") : "", view.compacting ? tr("压缩中", "Compacting") : "",
-    view.queue ? tr(`排队 ${view.queue}`, `Queued ${view.queue}`) : ""].filter(Boolean).join(" · ");
-  box("activity-row").hidden = !activity;
-  box("activity-row").dataset.pending = String(view.requests.size > 0);
-  if (box("activity").textContent !== activity) box("activity").textContent = activity;
   const todo = btn("current-todo");
   const signal = view.workbench;
   const currentTodo = signal?.status === "ok" ? str(signal.currentTodo) : "";
@@ -1065,7 +1244,6 @@ function renderView(): void {
     (!manager.open && release?.status === "failed" ? release.error : ""));
   interactions.render(view.requests, online && !pending, (id, answer) => answerRequest(view, id, answer));
   renderQuestionShortcut(view.requests);
-  setTraceTarget(traceControls.request, interactions.first);
   completion.render(view.options.commands, online && !blocked && !pending);
   dockDetailsOnReady(view);
 }
@@ -1133,6 +1311,7 @@ function updateHistory(view: View, page: ReturnType<typeof readPage>): void {
 }
 
 async function snapshot(view: View, bottom = false, reconnect = false): Promise<number | undefined> {
+  if (view !== current) return;
   const release = releases.get(view.session.id);
   const requiresManualResume = release?.status === "released" || release?.status === "uncertain";
   if (requiresManualResume && (view.status !== "loading" || !writes.has(view.session.id))) return;
@@ -1153,7 +1332,8 @@ async function snapshot(view: View, bottom = false, reconnect = false): Promise<
   const baseLiveKey = view.liveKey;
   const baseRunningTools = new Set([...view.tools].filter(([, tool]) => tool.stage === "running").map(([id]) => id));
   try {
-    const data = await api.request(sessionPath(view.session.id));
+    const signal = AbortSignal.any([view.reads.signal, AbortSignal.timeout(RECOVERY_READ_TIMEOUT_MS)]);
+    const data = await api.request(sessionPath(view.session.id), undefined, signal);
     if (current !== view || ticket !== view.sync || releases.get(view.session.id) !== release) return;
     const parsed = parseSession(data.session);
     const page = readPage(data.page);
@@ -1163,6 +1343,10 @@ async function snapshot(view: View, bottom = false, reconnect = false): Promise<
     if (view.historyEpoch !== historyEpoch && page) return;
     if (requiresManualResume && !parsed?.active) throw new Error(tr("本机服务未确认已恢复此会话。", "The local engine did not confirm the session resumed."));
     const session = parsed ?? view.session;
+    if (!session.active && view.status === "ready" && railClosePending(session.id)) {
+      remember(session);
+      return;
+    }
     if (requiresManualResume) releases.delete(session.id);
     remember(session);
     const rawState = object(data.state);
@@ -1211,6 +1395,7 @@ async function snapshot(view: View, bottom = false, reconnect = false): Promise<
       const streaming = session.running || state.isStreaming === true;
       if (!streaming && !view.running) {
         view.liveKey = "";
+        view.replyStreaming = false;
         if (applyTranscript && transcript !== "unavailable" && baseLiveKey && !keys.has(baseLiveKey)) {
           view.messages = view.messages.filter(entry => entry.key !== baseLiveKey);
         }
@@ -1226,6 +1411,7 @@ async function snapshot(view: View, bottom = false, reconnect = false): Promise<
       if (!view.pendingStateUnknown || num(rawState.pendingMessageCount) !== undefined) view.queue = num(state.pendingMessageCount);
       if (!view.running) {
         view.liveKey = "";
+        view.replyStreaming = false;
         for (const [id, tool] of view.tools) if (tool.stage === "running") view.tools.delete(id);
       }
       else if (applyTranscript && transcript !== "unavailable" && view.liveKey && !keys.has(view.liveKey)) {
@@ -1259,7 +1445,7 @@ async function snapshot(view: View, bottom = false, reconnect = false): Promise<
     return ticket;
   } catch (error) {
     if (current !== view || ticket !== view.sync || releases.get(view.session.id) !== release) return;
-    if (releases.get(view.session.id)?.status === "pending") return;
+    if (sessionTransitionPending(view.session.id)) return;
     if (reconnect) throw error;
     if (view.status !== "ready" || !view.session.active) {
       view.status = "failed";
@@ -1301,9 +1487,10 @@ async function loadWorkbenchStatus(view: View): Promise<void> {
 }
 
 async function loadOptions(view: View): Promise<void> {
+  if (view !== current) return;
   const ticket = ++view.optionSync;
   try {
-    const data = await api.request(`${sessionPath(view.session.id)}/options`);
+    const data = await api.request(`${sessionPath(view.session.id)}/options`, undefined, view.reads.signal);
     if (current !== view || ticket !== view.optionSync) return;
     view.options = data;
     view.optionsError = "";
@@ -1314,12 +1501,48 @@ async function loadOptions(view: View): Promise<void> {
   renderView();
 }
 
+function closeEvents(): void {
+  clearTimeout(streamWatchdog);
+  const events = source;
+  source = undefined;
+  events?.close();
+}
+
+function markTransportLost(): void {
+  if (transport === "lost") return;
+  transport = "lost";
+  if (bootstrapped) recovering = "transport";
+  cancelBootstrap();
+  if (current) {
+    invalidateHistoryOnConnectionChange(current);
+    current.liveMessageKeys.clear();
+    current.liveKey = "";
+    current.replyStreaming = false;
+    current.activitySettled = undefined;
+    current.tools.clear();
+  }
+  updateConnection();
+}
+
+function watchStream(events: EventSource): void {
+  clearTimeout(streamWatchdog);
+  if (document.hidden || !navigator.onLine || events.readyState === EventSource.CLOSED) return;
+  streamWatchdog = window.setTimeout(() => {
+    if (events !== source || document.hidden || !navigator.onLine) return;
+    markTransportLost();
+    closeEvents();
+    connectEvents();
+  }, STREAM_SILENCE_MS);
+}
+
 function connectEvents(): void {
-  if (source) return;
+  if (source || recoveryBlocked || !navigator.onLine) return;
   const events = new EventSource("/api/events");
   source = events;
+  watchStream(events);
   events.addEventListener("open", () => {
     if (events !== source) return;
+    watchStream(events);
     const reconnected = transport === "lost";
     if (reconnected) recovering = "transport";
     transport = "open";
@@ -1332,29 +1555,17 @@ function connectEvents(): void {
   });
   events.addEventListener("error", () => {
     if (events !== source) return;
-    if (transport !== "lost" && current) {
-      invalidateHistoryOnConnectionChange(current);
-      current.liveMessageKeys.clear();
-      current.liveKey = "";
-      current.tools.clear();
-    }
-    transport = "lost";
-    if (recovering === "transport") {
-      bootSeq++;
-      wakeReconnectSnapshot?.();
-    }
-    updateConnection();
-    // CONNECTING already has a browser-managed retry; only replace a terminal source.
-    if (events.readyState !== EventSource.CLOSED || eventRetryTimer) return;
-    eventRetryTimer = window.setTimeout(() => {
-      eventRetryTimer = 0;
-      if (events !== source) return;
-      source = undefined;
-      connectEvents();
-    }, CLOSED_EVENT_RETRY_MS);
+    markTransportLost();
+    watchStream(events);
+    // EventSource does not expose the status. Probe via a safe GET before replacing a terminal stream.
+    if (events.readyState === EventSource.CLOSED) scheduleBootstrap(true);
+  });
+  events.addEventListener("heartbeat", () => {
+    if (events === source) watchStream(events);
   });
   events.addEventListener("omo", event => {
     if (!(event instanceof MessageEvent) || typeof event.data !== "string" || events !== source) return;
+    watchStream(events);
     try {
       const data: unknown = JSON.parse(event.data);
       onEvent(object(data));
@@ -1384,14 +1595,22 @@ function updateMessage(view: View, event: Wire, type: string): void {
   if (role === "assistant") {
     view.liveKey = type === "message_end" ? "" : key;
     if (type !== "message_end") view.running = true;
+    if (type === "message_start" || type === "message_end") view.replyStreaming = false;
+    else if (type === "message_update" && !view.replyStreaming) {
+      // Public message updates contain snapshots, not an attested private reasoning phase.
+      const content = message.content;
+      view.replyStreaming = typeof content === "string" ? Boolean(content.trim()) :
+        list(content).some(part => object(part).type === "text" && Boolean(str(object(part).text).trim()));
+    }
   }
 }
 
 function scheduleSnapshot(view: View): void {
+  if (current !== view) return;
   clearTimeout(refreshTimer);
   refreshTimer = window.setTimeout(() => {
     if (current !== view || !view.session.active || transport !== "open" || recovering === "transport" ||
-        releases.get(view.session.id)?.status === "pending") return;
+        sessionTransitionPending(view.session.id)) return;
     if (view.transcriptRefresh && view.running && !view.stateRefresh) return;
     if (view.pendingSnapshot) { view.refreshScheduled = true; return; }
     void snapshot(view);
@@ -1441,13 +1660,15 @@ function onEvent(event: Wire): void {
       if (recovering !== "transport") recovering = status.online && engine.online === false ? "engine" : false;
       engine = status;
       if (!status.online && recovering === "transport") {
-        bootSeq++;
-        wakeReconnectSnapshot?.();
+        cancelBootstrap();
+        bootError = "";
       }
       if (!status.online && current) {
         invalidateHistoryOnConnectionChange(current);
         current.liveMessageKeys.clear();
         current.liveKey = "";
+        current.replyStreaming = false;
+        current.activitySettled = undefined;
         current.tools.clear();
         current.generationSpeed = undefined;
         renderLiveDetailsActivity(current);
@@ -1485,21 +1706,27 @@ function onEvent(event: Wire): void {
       scheduleSnapshot(view);
       return;
     case "agent_start":
-      view.running = true;
-      break;
     case "turn_start": {
-      const turn = str(event.turnId);
+      if (view.activitySettled) for (const [id, tool] of view.tools) if (tool.stage === "running") view.tools.delete(id);
+      view.activitySettled = false;
+      view.replyStreaming = false;
+      view.running = true;
+      const turn = type === "turn_start" && str(event.turnId);
       if (turn) view.state = { ...view.state, currentTurnId: turn };
       break;
     }
     case "agent_end":
+      view.replyStreaming = false;
       if (event.willRetry === true) break;
       view.liveKey = "";
+      view.activitySettled = true;
       scheduleSnapshot(view);
       break;
     case "agent_settled":
       view.running = false;
       view.liveKey = "";
+      view.activitySettled = true;
+      view.replyStreaming = false;
       view.state = { ...view.state, currentTurnId: undefined };
       scheduleSnapshot(view);
       void loadWorkbenchStatus(view);
@@ -1509,6 +1736,8 @@ function onEvent(event: Wire): void {
       }
       break;
     case "agent_idle":
+      view.activitySettled = true;
+      view.replyStreaming = false;
       if (view.transcriptRefresh) {
         view.running = false;
         view.liveKey = "";
@@ -1609,6 +1838,8 @@ function onEvent(event: Wire): void {
       void loadOptions(view);
       break;
     case "auto_retry_start":
+      view.activitySettled = false;
+      view.replyStreaming = false;
       view.running = true;
       break;
     case "auto_retry_end":
@@ -1620,6 +1851,7 @@ function onEvent(event: Wire): void {
       view.status = "loading";
       view.running = false;
       view.compacting = false;
+      view.activitySettled = undefined;
       view.state = {};
       view.requests.clear();
       view.queue = undefined;
@@ -1643,7 +1875,7 @@ function onEvent(event: Wire): void {
     case "session_closed":
     case "session_parked":
     case "session_released":
-      if (releases.get(view.session.id)?.status !== "pending") markInactive(view);
+      if (!sessionTransitionPending(view.session.id)) markInactive(view);
       remember({ ...view.session, active: false, running: false });
       break;
     default: return;
@@ -1654,6 +1886,7 @@ function onEvent(event: Wire): void {
 
 async function write(view: View, action: Action): Promise<Wire> {
   if (connection !== "online") throw new Error(tr("连接断开。重连后重试。", "Offline. Reconnect and try again."));
+  if (railClosePending(view.session.id)) throw new Error(tr("正在关闭会话，请稍候。", "The session is closing. Wait for it to finish."));
   if (action.action !== "resume" && (view !== current || view.status !== "ready" || !view.session.active ||
     releases.get(view.session.id)?.status === "pending")) {
     throw new Error(tr("恢复会话后再试。", "Resume the session and try again."));
@@ -1703,7 +1936,7 @@ function renderAttachments(): void {
 
 async function addImages(files: readonly File[]): Promise<void> {
   const view = current;
-  if (!view || view.status !== "ready" || view.session.archived || draftFor(view.session.id).commandMode) return;
+  if (!view || view.status !== "ready" || view.session.archived || railClosePending(view.session.id) || draftFor(view.session.id).commandMode) return;
   const draft = draftFor(view.session.id);
   const errors: string[] = [];
   const jobs: Promise<Attachment>[] = [];
@@ -1795,8 +2028,8 @@ async function sendCommand(view: View): Promise<void> {
   const parsed = parseBuiltinInput(text);
   if (parsed.kind === "malformed" || parsed.kind === "tui-only") {
     fail(parsed.kind === "malformed" ? parsed.message
-      : tr(`“/${parsed.name}”请在本机 OmO 终端重新发起。Web 没有转交输入，也没有发送给模型。`,
-        `Run /${parsed.name} in the local OmO terminal. The Web app did not forward your input or send it to the model.`));
+      : `${tr(`“/${parsed.name}”仅限本机 OmO 终端。`, `/${parsed.name} is available only in the local OmO terminal.`)} ${
+        terminalCommandReason(parsed.name)} ${tr("输入未发送。", "Input was not sent.")}`);
     renderView();
     return;
   }
@@ -1874,6 +2107,15 @@ async function runBuiltin(view: View, command: BuiltinCommand, fail: (text: stri
     case "todo":
       openDetails("todo", prompt, "todo");
       return inspector.open;
+    case "rules": {
+      openDetails("todo", prompt);
+      const rules = byId("runtime-instructions", HTMLDetailsElement);
+      rules.open = true;
+      const summary = rules.querySelector("summary");
+      summary?.focus({ preventScroll: true });
+      summary?.scrollIntoView({ block: "nearest" });
+      return inspector.open;
+    }
     case "tasks":
       openDetails("subagents", prompt);
       return inspector.open;
@@ -1960,7 +2202,8 @@ async function runBuiltin(view: View, command: BuiltinCommand, fail: (text: stri
       renderView();
       try {
         if (command.name === "copy") {
-          const { text } = await api.request(`${sessionPath(id)}/last-assistant`);
+      const { text } = await api.request(`${sessionPath(id)}/last-assistant`, undefined, view.reads.signal);
+      if (view !== current) return false;
           if (typeof text !== "string" || !text) { fail(tr("没有可复制的助手消息。", "No assistant message to copy.")); return false; }
           if (!navigator.clipboard) { fail(tr("浏览器无法访问剪贴板。", "The browser can't access the clipboard.")); return false; }
           await navigator.clipboard.writeText(text);
@@ -1981,7 +2224,7 @@ async function runBuiltin(view: View, command: BuiltinCommand, fail: (text: stri
 }
 
 function submitComposer(): void {
-  if (!current || current.status !== "ready" || !current.session.active || releases.get(current.session.id)?.status === "pending") return;
+  if (!current || current.status !== "ready" || !current.session.active || sessionTransitionPending(current.session.id)) return;
   const draft = draftFor(current.session.id);
   if (draft.commandMode || composerCommand(draft.text)) void sendCommand(current);
   else void sendPrompt();
@@ -1989,7 +2232,7 @@ function submitComposer(): void {
 
 async function runAction(view: View, action: Action, label: string, onError: (text: string, error?: unknown) => void, after?: (data: Wire) => void): Promise<boolean> {
   const id = view.session.id;
-  if (writes.has(id) || releases.get(id)?.status === "pending") return false;
+  if (writes.has(id) || sessionTransitionPending(id)) return false;
   writes.add(id);
   onError("");
   renderView();
@@ -2068,7 +2311,6 @@ async function createSession(): Promise<void> {
     nextCreationDirectory = "";
     remember(session);
     if (!follow.active) {
-      archived = session.archived;
       if (chooser.open) chooser.close();
       openSession(session.id);
     }
@@ -2259,6 +2501,15 @@ function renderCommandOptions(view: View): void {
     row.append(insert, el("p", "small muted break", [sourceLabel, description].filter(Boolean).join(" · ")));
     return [row];
   });
+  const terminalLabel = tr("仅限本机终端", "Native terminal only");
+  for (const name of terminalOnlyCommands) {
+    const invocation = `/${name}`;
+    const reason = terminalCommandReason(name);
+    if (!`${invocation} ${terminalLabel} ${reason}`.toLocaleLowerCase().includes(query)) continue;
+    const row = el("li", "stack stack--tight");
+    row.append(el("code", "path", invocation), el("p", "small muted break", `${terminalLabel} · ${reason}`));
+    nodes.push(row);
+  }
   results.replaceChildren(...nodes);
   results.hidden = !nodes.length;
   restored?.focus({ preventScroll: true });
@@ -2308,6 +2559,7 @@ let overviewDirty = false;
 let branchData: Wire | undefined;
 let memoryData: Wire | undefined;
 let nativeData: { tasks: Wire; dag: Wire; memory: Wire; taskIndex: ReturnType<typeof runtimeTaskIndex>; snapshot?: Wire } | undefined;
+const taskOutput = createTaskOutput();
 type DagScope = "current" | "history";
 type DagTarget = { readonly scope: DagScope; readonly key: string; readonly node: number; readonly taskKey: string };
 const observedDagNodes = { current: new Map<string, readonly DagTarget[]>(), history: new Map<string, readonly DagTarget[]>() };
@@ -2361,6 +2613,7 @@ function resetRuntimeHistories(): void {
 }
 
 function invalidateNativeBinding(): void {
+  taskOutput.reset();
   runtimeRequest?.abort();
   dagRequest?.abort();
   activityRequest?.abort();
@@ -2428,6 +2681,11 @@ function loadCapabilities(view: View): void {
 
 function selectDetailsView(tab: HTMLButtonElement, load = true): void {
   if (tab.getAttribute("aria-selected") === "true") return;
+  if (tab.id !== "runtime-open-subagents") {
+    taskOutput.reset();
+    const row = box("runtime-subagent").querySelector<HTMLDetailsElement>(".task-run[open]");
+    if (row) row.open = false;
+  }
   dagReveal = undefined;
   if (dagJumpError) {
     notice(box("details-error"));
@@ -2489,7 +2747,7 @@ function showDetails(view: View): void {
   const visible = () => current === view && inspector.open && overviewSelected();
   detailsQueue = createDetailsQueue(api, sessionPath(view.session.id), () => visible() && view.status === "ready",
     () => view.session.active && connection === "online" && !writes.has(view.session.id)
-      && releases.get(view.session.id)?.status !== "pending",
+      && !sessionTransitionPending(view.session.id),
     () => {
       if (window.confirm(tr("清空所有尚未发送的排队输入？", "Remove all unsent messages from the queue?"))) {
         void runAction(view, { action: "clearQueue" }, tr("清空队列", "Clear queue"),
@@ -2498,7 +2756,7 @@ function showDetails(view: View): void {
     });
   const canNavigate = () => view.session.active && connection === "online" && !view.running && !view.compacting
     && !view.requests.size && !(view.queue && view.queue > 0) && !sending.has(view.session.id)
-    && !writes.has(view.session.id) && releases.get(view.session.id)?.status !== "pending";
+    && !writes.has(view.session.id) && !sessionTransitionPending(view.session.id);
   const tree = createDetailsTree(api, sessionPath(view.session.id), visible, canNavigate, (targetId, expectedLeafId) => {
     const draft = draftFor(view.session.id);
     const warning = draft.text.trim()
@@ -2538,6 +2796,7 @@ function dockDetailsOnReady(view: View | undefined, enteringDesktop = false): vo
 function closeDetails(restoreFocus = true): void {
   if (!inspector.open) return;
   inspector.close();
+  taskOutput.reset();
   detailsRequest?.abort();
   detailsRequest = undefined;
   runtimeRequest?.abort();
@@ -2877,10 +3136,20 @@ function renderNativeDetails(view: View): void {
   const fallback = canShowSnapshot(data.tasks);
   const snapshot = fallback ? data.snapshot ?? "waiting" : undefined;
   const targets = taskDagTargets();
+  taskOutput.keep(key => data.taskIndex.has(key));
+  const active = document.activeElement;
+  const outputFocus = active instanceof HTMLElement && active.closest("#runtime-subagent .task-output") ? active : undefined;
   replaceRuntimeRuns(box("runtime-subagent"), renderRuntimePane("tasks", data.tasks, { snapshot, taskJump: key => {
     const target = targets.get(key);
     return target ? () => openLinkedDag(view, target) : undefined;
+  }, taskOutput: key => (detail, host, setModel) => {
+    taskOutput.bind(key, detail, host, setModel, async (key, cursor, request) => {
+      const signal = AbortSignal.any([request, AbortSignal.timeout(28_000)]);
+      const query = cursor ? `?${new URLSearchParams({ cursor })}` : "";
+      return api.request(`${sessionPath(view.session.id)}/native-runtime/task/${key}/output${query}`, undefined, signal);
+    });
   } }));
+  if (outputFocus?.getClientRects().length && document.activeElement === document.body) outputFocus.focus({ preventScroll: true });
   if (!fallback || data.snapshot || activityRequest) return;
   const request = activityRequest = new AbortController();
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8_000)]);
@@ -3008,7 +3277,7 @@ function listen(): void {
   btn("cli-history-button").addEventListener("click", () => openCliHistory());
   btn("cli-live-button").addEventListener("click", () => { follow.stop(); toggleNav(false); live.open(); });
   btn("web-branch-button").addEventListener("click", () => {
-    if (current && releases.get(current.session.id)?.status !== "pending") {
+    if (current && !sessionTransitionPending(current.session.id)) {
       openBranch({ kind: "web", id: current.session.id, name: current.session.name });
     }
   });
@@ -3061,10 +3330,21 @@ function listen(): void {
   btn("recent").addEventListener("click", () => { archived = false; renderSessions(); });
   btn("archived").addEventListener("click", () => { archived = true; renderSessions(); });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) return;
+    // Hidden tabs can suspend delivery. Give a resumed stream a full heartbeat window.
+    if (source) watchStream(source);
+    if (document.hidden || !navigator.onLine || recoveryBlocked || connection !== "online") return;
     void fetchSessions();
     if (current) void loadWorkbenchStatus(current);
     if (current && inspector.open) loadDetails(current, true);
+  });
+  window.addEventListener("offline", () => {
+    closeEvents();
+    cancelBootstrap();
+    markTransportLost();
+    updateConnection();
+  });
+  window.addEventListener("online", () => {
+    if (!recoveryBlocked && !source && !bootRequest && !bootstrapRetryTimer) void bootstrap(bootstrapped);
   });
   btn("new-welcome").addEventListener("click", openChooser);
   btn("new-sidebar").addEventListener("click", openChooser);
@@ -3148,6 +3428,7 @@ function listen(): void {
   });
   btn("details-refresh").addEventListener("click", () => {
     if (!current || !inspector.open) return;
+    if (nativePanel() === "tasks") taskOutput.refresh();
     loadDetails(current, true);
     if (overviewSelected()) detailsTree?.refresh();
   });
@@ -3166,13 +3447,11 @@ function listen(): void {
     if (current && !commandRequest && box("command-error").hidden) renderCommandOptions(current);
   });
   btn("retry").addEventListener("click", () => {
-    clearTimeout(eventRetryTimer);
-    eventRetryTimer = 0;
-    source?.close();
-    source = undefined;
-    if (current) invalidateHistoryOnConnectionChange(current);
-    transport = recovering === "transport" ? "lost" : "waiting";
-    if (recovering !== "transport") recovering = false;
+    closeEvents();
+    markTransportLost();
+    if (!bootstrapped) transport = "waiting";
+    recoveryBlocked = false;
+    bootstrapRetryDelay = RECOVERY_RETRY_MS;
     bootError = "";
     listError = "";
     updateConnection();
@@ -3215,10 +3494,10 @@ function listen(): void {
   });
   prompt.addEventListener("keydown", event => {
     if (completion.key(event)) return;
-    if (event.key === "Enter" && !event.isComposing && !completion.composing && (event.ctrlKey || event.metaKey)) {
-      event.preventDefault();
-      submitComposer();
-    }
+    if (event.defaultPrevented || event.key !== "Enter" || event.isComposing || event.keyCode === 229 ||
+        completion.composing || event.altKey || !(event.shiftKey || event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    if (!event.repeat) submitComposer();
   });
   prompt.addEventListener("focus", renderView);
   prompt.maxLength = 200_000;
@@ -3243,37 +3522,13 @@ function listen(): void {
     const view = current;
     if (view) void runAction(view, { action: "abort" }, tr("停止", "Stop"), text => { draftFor(view.session.id).error = text; renderView(); });
   });
-  stream.observeTrace(({ user, assistant, tool }) => {
-    setTraceTarget(traceControls.user, user);
-    setTraceTarget(traceControls.assistant, assistant);
-    setTraceTarget(traceControls.tool, tool);
-  });
-  const traceMotion = matchMedia("(prefers-reduced-motion: no-preference) and (forced-colors: none)");
-  let traceArrival: Animation | undefined;
-  traceMotion.addEventListener("change", () => traceArrival?.cancel());
-  const focusTraceTarget = (target: HTMLElement) => {
-    if (target.tagName !== "SUMMARY") target.tabIndex = -1;
-    target.focus({ preventScroll: true });
-    target.scrollIntoView({ block: "nearest", inline: "nearest" });
-    traceArrival?.cancel();
-    if (!traceMotion.matches) return;
-    const arrival = target.animate([{ backgroundColor: "var(--trace-arrival)" }, {}], {
-      duration: 460, easing: "ease-out",
-    });
-    traceArrival = arrival;
-    arrival.onfinish = arrival.oncancel = () => {
-      if (traceArrival === arrival) traceArrival = undefined;
-    };
-  };
-  for (const control of Object.values(traceControls)) control.addEventListener("click", () => {
-    const target = traceTargets.get(control);
-    if (!trace.hidden && target?.isConnected) focusTraceTarget(target);
-  });
   btn("sidebar-question").addEventListener("click", () => {
     const target = interactions.firstQuestion;
     if (!target?.isConnected) return;
     if (inspector.matches(":modal")) closeDetails(false);
-    focusTraceTarget(target);
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "nearest", inline: "nearest" });
   });
   modelSelect.addEventListener("change", () => {
     const view = current;

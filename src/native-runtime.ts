@@ -2,7 +2,8 @@ import { createHmac, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { Engine } from "./engine.ts";
 import { count, dagReply, dagStatuses, identity, projectDagRow, projectDagSnapshot,
-  projectTasks, RUNTIME_LIST_LIMIT } from "./native-runtime-projection.ts";
+  projectTasks, scopedTasks, RUNTIME_LIST_LIMIT } from "./native-runtime-projection.ts";
+import { projectTaskOutput, rememberTaskOutput, taskOutputPage } from "./native-runtime-task-output.ts";
 import type { DagScope, RuntimeTaskOwner } from "./native-runtime-projection.ts";
 import { array, entryId, WebError } from "./protocol.ts";
 import type { Action, WireObject } from "./protocol.ts";
@@ -23,6 +24,7 @@ const binding = z.object({
 export type NativeRuntimeBinding = Readonly<z.infer<typeof binding>> & RuntimeTaskOwner & {
   readonly route: string;
   readonly dagKey: (runId: string) => string;
+  readonly taskOutputPageKey: (taskKey: string, offset: number, revision: string) => string;
 };
 
 /** Use the initial native state only when it agrees with the journal Web opened. */
@@ -39,6 +41,8 @@ export function bindNativeRuntime(raw: unknown, expected: {
   const secret = randomBytes(32);
   return { ...state.data, route: expected.route,
     dagKey: runId => createHmac("sha256", secret).update(runId).digest("hex"),
+    taskOutputPageKey: (taskKey, offset, revision) =>
+      createHmac("sha256", secret).update(`task-output\0${taskKey}\0${offset}\0`).update(revision).digest("hex"),
     taskKey: taskId => createHmac("sha256", secret).update("task\0").update(taskId).digest("hex") };
 }
 
@@ -165,7 +169,7 @@ const readTaskSection = (scope: RuntimeReadScope) => readExtension(
   scope, { name: "omo.task.list", data: { parent_session_id: scope.target.sessionId } },
   raw => projectTasks(raw, scope.target));
 
-type ExtensionRead = { readonly name: "omo.task.list" | "omo.dag.list" | "omo.memory.status" | "omo.dag.snapshot";
+type ExtensionRead = { readonly name: "omo.task.list" | "omo.task.output" | "omo.dag.list" | "omo.memory.status" | "omo.dag.snapshot";
   readonly data: WireObject };
 
 async function readExtension<T>(scope: RuntimeReadScope, request: ExtensionRead,
@@ -196,6 +200,31 @@ export async function readNativeDagHistory(scope: RuntimeReadScope | RuntimeInac
   return typeof scope === "string" ? unavailable(scope) : withinBinding(scope, () => readDagSection(scope, "history"));
 }
 const notFound = { status: "not_found" } as const;
+
+export async function readNativeTaskOutput(scope: RuntimeReadScope | RuntimeInactiveReason, key: string, cursor?: string) {
+  if (typeof scope === "string") return unavailable(scope);
+  const { target } = scope;
+  const result = await withinBinding(scope, async () => {
+    const tasks = await readExtension(scope, { name: "omo.task.list", data: { parent_session_id: target.sessionId } },
+      raw => scopedTasks(raw, target));
+    if ("status" in tasks) return tasks;
+    const task = tasks.byKey.get(key);
+    if (!task) return notFound;
+    const guard = await sameBinding(scope);
+    if (guard || !scope.isCurrent()) return guard ?? ownershipChanged;
+    if (cursor) return { status: "cached" } as const;
+    // Tail gives active tasks a recent window. Both modes avoid consuming
+    // Native's progress marker, unlike its status read.
+    const mode = task.status === "pending" || task.status === "running" || task.status === "paused" ? "tail" : "full";
+    const data = { task_id: task.id, mode, ...(mode === "tail" ? { tail_lines: 12 } : {}) };
+    return readExtension(scope, { name: "omo.task.output", data },
+      raw => projectTaskOutput(raw, { parent: target.sessionId, taskId: task.id, mode }));
+  });
+  if (result.status !== "ok" && result.status !== "cached") return result;
+  if (!scope.isCurrent()) return ownershipChanged;
+  if (result.status === "ok") rememberTaskOutput(key, result);
+  return taskOutputPage(key, { cursor, sign: (offset, revision) => target.taskOutputPageKey(key, offset, revision) });
+}
 
 export async function readNativeDag(scope: RuntimeReadScope | RuntimeInactiveReason, key: string, selection: DagScope) {
   if (typeof scope === "string") return unavailable(scope);

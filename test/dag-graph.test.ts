@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { seedOpenedSessions } from "./opened-session-fixture.ts";
 
 const chrome = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable");
 const browserTest = test.skipIf(!chrome || typeof Bun.WebView !== "function");
@@ -69,12 +70,13 @@ async function withWorkbench(size: number, snapshots: (() => Promise<unknown> | 
   });
   const width = size === 400 ? 1440 : size;
   await using browser = new Bun.WebView({ backend: { type: "chrome", path: chrome ?? undefined, url: false }, width, height: 700 });
+  await seedOpenedSessions(browser, server.url, [id]);
   await browser.navigate(server.url.href);
   if (await browser.evaluate("innerWidth") !== width) await browser.resize(width, 700);
-  await visible(browser, width < 760 ? "#open-navigation" : "#session-list button");
+  await visible(browser, width < 760 ? "#open-navigation" : "#session-list .session-link");
   if (width < 760) await browser.click("#open-navigation");
-  await visible(browser, "#session-list button");
-  await browser.click("#session-list button");
+  await visible(browser, "#session-list .session-link");
+  await browser.click("#session-list .session-link");
   await visible(browser, "#messages article");
   expect(await browser.evaluate("document.activeElement.id")).toBe("conversation");
   if (width <= 1000) {
@@ -145,7 +147,7 @@ for (const size of [320, 400]) {
       expect(graph.ys[1]!).toBeLessThan(graph.ys[5]!);
       expect(graph.states[5]).toContain("已跳过");
       expect(graph.panelWidth).toBe(size);
-      expect(graph.collapsed).toBe(size !== 320);
+      expect(graph.collapsed).toBe(true);
       expect(graph.outsideOverflow).toBe(false);
       expect(graph.localOverflow).toBe(true);
       expect(graph.mapFits).toBe(true);
@@ -157,16 +159,11 @@ for (const size of [320, 400]) {
       expect(await browser.evaluate(`document.activeElement.matches(".dag-run > summary")`)).toBe(true);
       await browser.press("Tab");
       expect(await browser.evaluate(`document.activeElement.matches(".dag-graph-text > summary")`)).toBe(true);
-      if (size === 320) {
-        await browser.press("Enter");
-        expect(await browser.evaluate(`document.querySelector(".dag-graph-text").open`)).toBe(false);
-      }
       await browser.press("Enter");
       await visible(browser, ".dag-wave:last-child li");
-      expect(await browser.evaluate(`document.querySelector(".dag-wave:last-child li").innerText`))
-        .toContain("依赖：节点 1、节点 2、节点 3");
+      expect(await browser.evaluate(`document.querySelectorAll("[data-selected-node]").length`)).toBe(0);
       await browser.press("Tab");
-      expect(await browser.evaluate(`document.activeElement.matches('[data-node-detail="0"] .runtime-execution > summary')`)).toBe(true);
+      expect(await browser.evaluate(`document.activeElement.matches('.dag-wave:first-of-type li:first-child button')`)).toBe(true);
       for (let i = 0; i < 6; i++) await browser.press("Tab");
       expect(await browser.evaluate(`document.activeElement.matches(".dag-graph-map")`)).toBe(true);
       expect(await browser.evaluate(`[
@@ -180,6 +177,11 @@ for (const size of [320, 400]) {
         map.addEventListener("scroll", () => { clearTimeout(timer); resolve(true); }, { once: true });
       })`);
       expect(await browser.evaluate(`document.querySelector(".dag-graph-map").scrollLeft`)).toBeGreaterThan(0);
+      await browser.click('.dag-node-choice[data-node-select="5"]');
+      await visible(browser, '.runtime-execution[open][data-selected-node="5"] > summary');
+      expect(await browser.evaluate(`document.querySelector('[data-selected-node="5"]').innerText`))
+        .toContain("依赖：节点 1、节点 2、节点 3");
+      expect(await browser.evaluate(`document.querySelectorAll("[data-selected-node]").length`)).toBe(1);
       expect(requests).toEqual([currentDagRead]);
     });
   });

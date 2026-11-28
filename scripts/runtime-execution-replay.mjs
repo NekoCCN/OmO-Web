@@ -7,8 +7,8 @@ export async function runExecutionReplay({
   const task = "#runtime-subagent .task-run";
   const graph = `${current} .dag-run`;
   const past = `${history} .dag-run`;
-  const node = (run, id) => `${run} [data-node-detail="${id}"]`;
-  const fold = (run, id) => `${node(run, id)} > .runtime-execution`;
+  const choice = (run, id) => `${run} [data-node-select="${id}"]`;
+  const fold = (run, id) => `${run} .runtime-execution[data-selected-node="${id}"]`;
   const jump = `${task} .task-dag-jump`;
   const keyPress = (selector, key = "Enter") => page.locator(selector).press(key);
   const historyReads = () => readCount("/native-runtime/dag-history");
@@ -21,7 +21,15 @@ export async function runExecutionReplay({
   const scrollTo = selector => page.evaluate(selector =>
     document.querySelector(selector).scrollIntoView({ block: "start" }), selector);
   const closeInspector = () => click("#details-dialog [data-close]");
-  const nodeJump = (run, id) => `${node(run, id)} .node-task-jump`;
+  const nodeJump = (run, id) => `${fold(run, id)} .node-task-jump`;
+  const taskOutput = `${task}[open] .task-output`;
+  const outputCalls = () => page.evaluate(() => window.runtimeProbe.reads.filter(({ route }) => /\/task\/[a-f0-9]{64}\/output(?:\?|$)/u.test(route)).length);
+  const openNode = async (run, id) => {
+    await openIfClosed(`${run} .dag-graph-text`);
+    await keyPress(choice(run, id));
+    await visible(`${fold(run, id)}[open] > summary`);
+    assert.equal(await page.evaluate(() => document.querySelectorAll("#runtime-dag .runtime-execution").length), 1);
+  };
   const taskHeading = `${task}[open] > summary`;
   const checkReadyJump = async (run, id) => {
     await visible(`${fold(run, id)}[open] > summary`);
@@ -64,62 +72,92 @@ export async function runExecutionReplay({
     for (const mode of ["light", "dark"]) {
       await theme(mode);
       await tab("subagents");
-      await visible("#runtime-subagent", baseline ? "Task 1" : "Review shared outline");
+      await visible("#runtime-subagent", "Review shared outline");
       const historyBefore = await probeCount();
       const currentBefore = await detailReads("current");
+      const outputBefore = await outputCalls();
       await capture(`execution-task-roster-${width}-${mode}`);
+      assert.equal(await outputCalls(), outputBefore, "Showing a task roster must not fetch child content");
       if (!baseline) {
         assert.equal(await page.evaluate(jump => document.querySelectorAll(jump).length, jump), 0,
           "No previously opened graph means no reverse shortcut");
         await keyPress("#runtime-subagent li:last-child > .task-run > summary");
         await visible(`${task}[open]`, "This detail is available without opening the DAG.");
+        await visible(taskOutput, "Fixture child 4 visible answer");
+        assert.equal(await outputCalls(), outputBefore + 1);
         await capture(`execution-task-unlinked-${width}-${mode}`);
         assert.equal(await detailReads("current"), currentBefore);
         assert.equal(await probeCount(), historyBefore, "Standalone task detail must not probe either DAG scope");
       }
       await tab("dag");
-      await visible(`${graph} > summary`, baseline ? "9 nodes" : "Release readiness review");
+      await visible(`${graph} > summary`, "Release readiness review");
       await capture(`execution-dag-roster-${width}-${mode}`);
       await keyPress(`${graph} > summary`);
       await visible(`${graph} .dag-graph-map`);
-      await openIfClosed(`${graph} .dag-graph-text`);
       if (baseline) {
+        await openIfClosed(`${graph} .dag-graph-text`);
         await scrollTo(`${graph} .dag-graph-text`);
         await capture(`execution-node-${width}-${mode}`);
       } else {
         const graphNode = `${graph} .dag-graph-node[data-node="2"]`;
         await visible(graphNode, "Verify document equations");
+        assert.equal(await page.evaluate(graph => document.querySelector(`${graph} .dag-graph-text`).open, graph), false);
+        assert.equal(await page.evaluate(() => document.querySelector("#runtime-dag .runtime-execution")), null,
+          "Initial graph renders no Node detail DOM");
+        assert.equal(await outputCalls(), outputBefore + 1, "Opening a graph must not read any child body");
         await scrollTo(`${graph} .dag-graph-map`);
         await capture(`execution-topology-${width}-${mode}`);
         await click(graphNode);
         await visible(`${fold(graph, 2)}[open]`, "Verify equations and note missing citations.");
         await keyPress(`${fold(graph, 2)} > summary`);
-        await keyPress(`${fold(graph, 2)} > summary`);
+        assert(await focus(graphNode), "Closing selected details restores focus to its graph control");
+        await keyPress(graphNode);
         const nodeMeasure = await inspectFocused(`${fold(graph, 2)} > summary`, width <= 390);
         assert.match(await text(fold(graph, 2)), /configured\/node-override.*requested\/model-1.*Effective model.*Not reported/su);
+        assert.doesNotMatch(await text(fold(graph, 2)), /Reasoning|configuration.*max/u);
         await capture(`execution-node-${width}-${mode}`);
         await keyPress(nodeJump(graph, 2));
         await visible(`${task}[open]`, "Verify equations and note missing citations.");
+        await visible(taskOutput, "Equation progress read");
+        assert.match(await text(taskOutput), /Recent output.*Host truncated output.*Verified multiline continuation/su);
         assert(await focus(`${taskHeading}:focus-visible`), "Forward shortcut selects the second identically named task by key");
         const taskMeasure = await inspectFocused(taskHeading, width <= 390);
         console.log(`EXECUTION_FOCUS ${width} ${mode} ${JSON.stringify({ node: nodeMeasure, task: taskMeasure })}`);
-        assert.match(await text(`${task}[open]`), /process.*requested\/model-1.*Effective model.*Not reported/su);
+        const childFacts = await text(`${task}[open]`);
+        assert.match(childFacts, /process.*requested\/model-1.*Effective model.*observed\/equations-v1.*Reasoning.*low/su);
+        assert.equal(childFacts.match(/Effective model/gu).length, 1, "One effective model, even when only the output receipt reports it");
         assert.doesNotMatch(await text(`${task}[open]`), /Compare headings|confirmed-v2/u);
         await capture(`execution-task-linked-${width}-${mode}`);
+        if (width === 390 && mode === "dark") {
+          await scrollTo(taskOutput);
+          await capture("execution-child-output-390-dark");
+          await keyPress(`${taskOutput} .task-output-actions button:last-child`);
+          await visible(taskOutput, "Follow-up record 1");
+          assert(await focus(`${taskOutput} .task-output-actions button:last-child`));
+          await keyPress(`${taskOutput} .task-output-actions button:nth-child(2)`);
+          await visible(taskOutput, "Verified multiline continuation");
+          const earlier = await text(taskOutput);
+          await keyPress(`${taskOutput} .task-output-actions button:first-child`);
+          await visible(taskOutput, "Verified multiline continuation");
+          assert.notEqual(await text(taskOutput), earlier, "Explicit refresh reads a new progress revision");
+          assert.doesNotMatch(await text(taskOutput), /PRIVATE_DAG_DENSITY_CANARY|native diagnostic/u);
+          await capture("execution-child-refreshed-390-dark");
+        }
         await keyPress(`${task}[open] .task-dag-jump`);
         await checkReadyJump(graph, 2);
         assert.equal(await probeCount(), historyBefore, "The current shortcut must not prefetch history");
         assert.equal(await detailReads("current"), currentBefore + 2, "Only graph open and exact reverse jump read current");
-        await openIfClosed(fold(graph, 0));
+        await openNode(graph, 0);
         const recorded = await text(fold(graph, 0));
         assert.match(recorded, /Compare headings.*observed\/confirmed-v2.*Reasoning.*high.*Elapsed.*1m 2s/su);
+        await openNode(graph, 2);
         assert.doesNotMatch(await text(fold(graph, 2)), /Elapsed/u, "A last activity clock is not a completion time");
-        await openIfClosed(fold(graph, 3));
+        await openNode(graph, 3);
         assert.doesNotMatch(await text(fold(graph, 3)), /Elapsed/u, "A reversed clock pair cannot produce a duration");
-        await openIfClosed(fold(graph, 6));
+        await openNode(graph, 6);
         assert.match(await text(fold(graph, 6)), /Not reported.*No verified subagent task/su);
         assert.equal(await page.evaluate(selector => document.querySelector(selector), nodeJump(graph, 6)), null);
-        await openIfClosed(fold(graph, 7));
+        await openNode(graph, 7);
         await scrollTo(fold(graph, 7));
         await capture(`execution-node-end-${width}-${mode}`);
         assert.doesNotMatch(await text("#runtime-dag"), /PRIVATE_DAG_DENSITY_CANARY|dag_[a-f\d-]+|st_[a-f\d]{8}/u);
@@ -134,6 +172,11 @@ export async function runExecutionReplay({
   }
   if (baseline) return;
 
+  await tab("capabilities");
+  await visible("#capabilities-content", "Loaded extensions");
+  assert.doesNotMatch(await text("#capabilities-content"), /not everything installed|does not launch a terminal/u);
+  assert.match(await text("#capabilities-content"), /Native terminal unavailable in browser.*Manage session → Move to CLI/su);
+  await capture("execution-capabilities-320-dark");
   await tab("dag");
   await visible(`${graph} > summary`, "Release readiness review");
   // Leave a current snapshot open before testing a history jump, to catch accidental reopens.
@@ -143,9 +186,9 @@ export async function runExecutionReplay({
   await visible(`${past} > summary`, "Archive review");
   await toggle(past);
   await visible(`${past} .dag-graph-map`);
-  await openIfClosed(`${past} .dag-graph-text`);
-  await openIfClosed(fold(past, 0));
-  assert.match(await text(fold(past, 0)), /another\/routed\/v3.*Reasoning.*Not reported/su);
+  await openNode(past, 0);
+  assert.match(await text(fold(past, 0)), /another\/routed\/v3.*Reasoning.*medium/su);
+  assert.doesNotMatch(await text(fold(past, 0)), /configured-placeholder|max/u);
   await keyPress(nodeJump(past, 0));
   await visible(`${task}[open]`, "Check archive");
   const currentBefore = await detailReads("current");
@@ -174,8 +217,7 @@ export async function runExecutionReplay({
   await visible(`${past} > summary`, "Archive review");
   await toggle(past);
   await visible(`${past} .dag-graph-map`);
-  await openIfClosed(`${past} .dag-graph-text`);
-  await openIfClosed(fold(past, 0));
+  await openNode(past, 0);
   await keyPress(nodeJump(past, 0));
   await visible(`${task}[open]`, "Check archive");
   await arm("?scope=history", "hold");
@@ -199,7 +241,7 @@ export async function runExecutionReplay({
   assert.match(await text(`${task}[open]`), /No verified DAG node/u);
   assert.equal(await page.evaluate(jump => document.querySelectorAll(jump).length, jump), 0);
   assert.deepEqual(await otherCalls(), [], "Changing sessions from a held graph must not prefetch graph routes in the next session");
-  await scrollTo(`${task}[open] .fold-body > p:last-child`);
+  await scrollTo(`${task}[open] .fold-body > p:last-of-type`);
   await capture("execution-identity-unreported-320-dark");
 
   await closeInspector();
@@ -209,8 +251,7 @@ export async function runExecutionReplay({
   await visible(`${graph} > summary`, "Release readiness review");
   await toggle(graph);
   await visible(`${graph} .dag-graph-map`);
-  await openIfClosed(`${graph} .dag-graph-text`);
-  await openIfClosed(fold(graph, 0));
+  await openNode(graph, 0);
   await keyPress(nodeJump(graph, 0));
   await visible(`${task}[open] .task-dag-jump`);
   const beforeGap = await probeCount();
@@ -220,6 +261,42 @@ export async function runExecutionReplay({
     "A transport discontinuity revokes the former binding's links before any new read");
   assert.equal(await probeCount(), beforeGap);
   await capture("execution-binding-unverified-320-dark");
+
+  await closeInspector();
+  await open();
+  await tab("subagents");
+  await visible("#runtime-subagent", "Review shared outline");
+  const first = `#runtime-subagent li:first-child > .task-run`;
+  const second = `#runtime-subagent li:nth-child(2) > .task-run`;
+  await arm("/output", "hold");
+  await keyPress(`${first} > summary`);
+  await held("/output");
+  await visible(taskOutput, "Loading task output");
+  await capture("execution-child-held-320-dark");
+  await keyPress(`${second} > summary`);
+  await visible(taskOutput, "Equation progress read");
+  assert(await page.evaluate(() => window.runtimeProbe.cancelled["/output"]), "Increasing selection cancels the first fetch");
+  await release("/output");
+  assert.doesNotMatch(await text(taskOutput), /Fixture child 1 visible answer/u, "A late response cannot replace another task's output");
+  assert.equal(await page.evaluate(() => document.querySelectorAll("#runtime-subagent .task-output").length), 1);
+  await tab("dag");
+  assert.equal(await page.evaluate(() => document.querySelector("#runtime-subagent .task-output")), null);
+  const beforeReturn = await outputCalls();
+  await tab("subagents");
+  await visible("#runtime-subagent", "Review shared outline");
+  assert.equal(await outputCalls(), beforeReturn, "Returning to a tab does not fetch an old selection");
+  await arm("/output", "hold");
+  await keyPress(`${first} > summary`);
+  await held("/output");
+  await closeInspector();
+  await select("Other fixture");
+  await open();
+  await tab("subagents");
+  await visible("#runtime-subagent", "Other session task");
+  await release("/output");
+  assert(await page.evaluate(() => window.runtimeProbe.cancelled["/output"]), "Closing/switching cancels the selected child's read");
+  assert.equal(await page.evaluate(() => document.querySelector("#runtime-subagent .task-output")), null);
+  assert.equal(await outputCalls(), beforeReturn + 1, "The newly selected session never asks for prior child content");
   assert.deepEqual(await page.evaluate(() => window.runtimeProbe.reads.filter(({ method }) => method !== "GET")), [],
     "Inspector navigation does not dispatch commands or mutations");
 }

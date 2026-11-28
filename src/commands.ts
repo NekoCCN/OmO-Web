@@ -53,7 +53,7 @@ export function projectCommands(value: unknown): NativeCommand[] {
     const source = raw.source;
     if (!name || !isCommandSource(source)) return [];
     const invocation = invocationFor(name, source);
-    if (!invocation) return [];
+    if (!invocation || reservedCommands.has(invocation)) return [];
     return [{ name, description: str(raw.description), source, invocation }];
   });
 }

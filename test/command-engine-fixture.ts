@@ -21,7 +21,8 @@ const registry = [
   { name: "skill:pdf-tools", description: "PDF tools", source: "skill" },
   { name: "hang-start", description: "Hanging command for busy tests", source: "extension" },
   ...(process.argv.includes("--restricted-catalog")
-    ? ["reasoning", "efforts", "todo", "tasks", "dag", "task-kill", "compact", "settings", "reload"].map(name => ({
+    ? ["reasoning", "efforts", "todo", "tasks", "dag", "task-kill", "compact", "settings", "reload",
+      "rules", "history", "files", "remote", "tui", "recompile", "account"].map(name => ({
     name, description: "Native command not routed from this workbench", source: "extension",
   })) : []),
   { name: "secret", description: "Must never surface", source: "internal",

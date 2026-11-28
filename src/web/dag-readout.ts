@@ -4,6 +4,7 @@ import { MAX_DAG_NODES, dagNodeLabel, executionTimeFacts, executionTimes, readDa
 import type { DagNode } from "./dag-graph.ts";
 import { knownActivityState, timeText } from "./native-activity.ts";
 import { tr, uiLocale } from "./locale.ts";
+import type { BindTaskOutput } from "./task-output.ts";
 
 const counts = new Intl.NumberFormat(uiLocale);
 const stateLabels = [
@@ -40,7 +41,7 @@ function executionFacts(items: readonly Fact[]): HTMLElement {
 
 function modelFacts(task?: TaskExecution): readonly Fact[] {
   return [[tr("生效模型", "Effective model"), task?.effectiveModel ?? ""],
-    [tr("推理档位", "Reasoning"), task?.reasoning ?? ""]];
+    ...(task?.reasoning ? [[tr("推理档位", "Reasoning"), task.reasoning] as const] : [])];
 }
 
 export function taskExecution(row: Wire): TaskExecution {
@@ -51,7 +52,11 @@ export function taskExecution(row: Wire): TaskExecution {
     effectiveModel: provider && model ? `${provider}/${model}` : "", reasoning: provider && model ? str(effective.reasoning) : "" };
 }
 
-export function taskDetail(row: Wire, heading: readonly [string, string], link?: { readonly key: string; readonly openDag?: () => void }): HTMLDetailsElement {
+export function taskDetail(row: Wire, heading: readonly [string, string], link?: {
+  readonly key: string;
+  readonly openDag?: () => void;
+  readonly bindOutput?: BindTaskOutput;
+}): HTMLDetailsElement {
   const task = taskExecution(row);
   const agent = str(row.agent);
   const category = str(row.category);
@@ -60,16 +65,24 @@ export function taskDetail(row: Wire, heading: readonly [string, string], link?:
   const action = link?.openDag ? button(tr("打开 DAG 节点", "Open DAG node"), link.openDag, "task-dag-jump")
     : el("p", "small muted", tr("没有已核验的 DAG 节点关联。", "No verified DAG node link."));
   const description = el("p", "small break", task.description || tr("未报告任务描述。", "Task description not reported."));
-  const report = executionFacts([
+  const facts = (observed: TaskExecution) => executionFacts([
     [tr("路由", "Route"), routes.join(" · ")], [tr("执行方式", "Execution mode"), str(row.executionMode)],
-    [tr("请求模型", "Requested model"), task.configuredModel], ...modelFacts(task),
+    [tr("请求模型", "Requested model"), task.configuredModel], ...modelFacts(observed),
     [tr("创建", "Created"), timeText(row.createdAt)], [tr("更新", "Updated"), timeText(row.updatedAt)],
   ]);
-  const detail = fold("", description, ...(link?.openDag ? [action, report] : [report, action]));
+  let report = facts(task);
+  const output = link?.bindOutput ? el("div", "task-output-host") : undefined;
+  const detail = fold("", description, action, ...(output ? [output, report] : [report]));
   detail.querySelector("summary")?.append(el("strong", "", heading[0]), ` · ${heading[1]}`);
   detail.className = "task-run";
   detail.name = "native-subagent-task";
   if (link) detail.dataset.taskKey = link.key;
+  if (output) link?.bindOutput?.(detail, output, effectiveModel => {
+    const observed = taskExecution({ effectiveModel });
+    const next = facts(observed.effectiveModel ? observed : task);
+    report.replaceWith(next);
+    report = next;
+  });
   return detail;
 }
 
@@ -78,14 +91,14 @@ export function focusExecution(summary: HTMLElement, anchor = summary): void {
   anchor.scrollIntoView({ block: "start", inline: "nearest" });
 }
 
+const dagSelections = new WeakMap<HTMLElement, {
+  select: (id: number, focus: boolean, origin?: HTMLElement) => void;
+  clear: () => void;
+}>();
+
 export function revealDagNode(root: HTMLElement, id: number, focus: boolean): void {
-  const list = root.querySelector<HTMLDetailsElement>(".dag-graph-text");
-  const row = list?.querySelector<HTMLElement>(`[data-node-detail="${id}"]`);
-  const detail = row?.querySelector<HTMLDetailsElement>(".runtime-execution");
-  const summary = detail?.querySelector("summary");
-  if (!list || !row || !detail || !summary) return;
-  list.open = detail.open = true;
-  if (focus) focusExecution(summary, row);
+  const view = root.querySelector<HTMLElement>(".dag-graph-view");
+  if (view) dagSelections.get(view)?.select(id, focus);
 }
 
 function count(value: unknown): number | undefined {
@@ -141,12 +154,8 @@ function waveSection(index: number): HTMLElement {
   return section;
 }
 
-function nodeDetail(node: DagNode, lookup: ReadonlyMap<number, DagNode>, links?: DagTaskLinks): HTMLElement {
-  const line = el("li", "dag-node-detail stack stack--tight");
-  line.dataset.nodeDetail = String(node.id);
-  const heading = el("p", "small break");
-  heading.append(el("strong", "", dagNodeLabel(node)), ` · ${stateLabel(node.state)}`);
-  line.append(heading);
+function nodeDetail(node: DagNode, lookup: ReadonlyMap<number, DagNode>, links?: DagTaskLinks): HTMLDetailsElement {
+  const line = el("div", "stack stack--tight");
   const route = node.agent ? tr(`代理：${node.agent}`, `Agent: ${node.agent}`)
     : node.category ? tr(`类别：${node.category}`, `Category: ${node.category}`) : "";
   const attempt = node.attempt === undefined ? "" : tr(`尝试次数：${counts.format(node.attempt)}`, `Attempts: ${counts.format(node.attempt)}`);
@@ -177,11 +186,12 @@ function nodeDetail(node: DagNode, lookup: ReadonlyMap<number, DagNode>, links?:
   const action = task && links ? button(tr("打开子代理任务", "Open subagent task"), () => links.openTask(node.taskKey), "node-task-jump")
     : el("p", "small muted", tr("没有已核验的子代理任务关联。", "No verified subagent task link."));
   const description = el("p", "small break", task?.description || tr("未报告任务描述。", "Task description not reported."));
-  const detail = fold(tr("执行详情", "Execution details"), description, ...(task ? [action, report] : [report, action]));
+  const detail = fold(`${dagNodeLabel(node)} · ${stateLabel(node.state)}`,
+    line, description, ...(task ? [action, report] : [report, action]));
   detail.className = "runtime-execution";
-  detail.querySelector("summary")?.setAttribute("aria-label", tr(`${dagNodeLabel(node)}：执行详情`, `${dagNodeLabel(node)}: Execution details`));
-  line.append(detail);
-  return line;
+  detail.dataset.selectedNode = String(node.id);
+  detail.open = true;
+  return detail;
 }
 
 function unverifiedWaves(data: Wire, content: HTMLElement): void {
@@ -218,12 +228,44 @@ function unverifiedWaves(data: Wire, content: HTMLElement): void {
 export function dagView(data: Wire, links?: DagTaskLinks, listedName = ""): { root: HTMLElement; nodes: readonly DagNode[] } {
   const content = el("div", "dag-graph-view stack stack--tight");
   const details = el("details", "dag-graph-text");
-  const summary = el("summary", "small", tr("节点详情 · 波次与依赖", "Node details · Waves and dependencies"));
+  const summary = el("summary", "small", tr("按波次查看节点", "Nodes by wave"));
   const readout = el("div", "dag-readout stack stack--tight");
+  const selection = el("div", "dag-selected-node");
   const waves = readDagWaves(data);
   const nodes = waves?.flat() ?? [];
   if (waves) {
     const lookup = new Map(nodes.map(node => [node.id, node]));
+    const clear = () => {
+      selection.replaceChildren();
+      for (const control of content.querySelectorAll('[aria-pressed="true"]')) control.setAttribute("aria-pressed", "false");
+    };
+    const select = (id: number, focus: boolean, origin?: HTMLElement) => {
+      const node = lookup.get(id);
+      if (!node) return;
+      const graphControl = content.querySelector<HTMLElement>(`.dag-graph-node[data-node="${id}"]`);
+      for (const other of content.closest('[role="tabpanel"]')?.querySelectorAll<HTMLElement>(".dag-graph-view") ?? []) {
+        if (other !== content && other.querySelector(".runtime-execution")) dagSelections.get(other)?.clear();
+      }
+      if (selection.firstElementChild?.getAttribute("data-selected-node") === String(id)) {
+        const title = selection.querySelector("summary");
+        if (focus && title) focusExecution(title);
+        return;
+      }
+      clear();
+      graphControl?.setAttribute("aria-pressed", "true");
+      readout.querySelector(`[data-node-select="${id}"]`)?.setAttribute("aria-pressed", "true");
+      const detail = nodeDetail(node, lookup, links);
+      const title = detail.querySelector("summary");
+      title?.addEventListener("click", event => {
+        event.preventDefault();
+        clear();
+        const target = origin?.getClientRects().length ? origin : graphControl;
+        if (target) focusExecution(target);
+      });
+      selection.append(detail);
+      if (focus && title) focusExecution(title);
+    };
+    dagSelections.set(content, { select, clear });
     const runCounts = nodeStates(nodes);
     const waveCount = tr(`${counts.format(waves.length)} 个波次`, `${counts.format(waves.length)} ${waves.length === 1 ? "wave" : "waves"}`);
     content.append(el("p", "small break dag-verified-roster", [
@@ -238,11 +280,19 @@ export function dagView(data: Wire, links?: DagTaskLinks, listedName = ""): { ro
     const highlights: string[] = [];
     for (const [index, wave] of waves.entries()) {
       const section = waveSection(index);
-      const items = el("ol", "inline-list numerical");
+      const items = el("ol", "dag-wave-nodes numerical");
       const distribution = nodeStates(wave);
       const focus = stateBreakdown(state => highlightStates.has(state) ? distribution.get(state) : undefined);
       if (focus.length) highlights.push(`${waveTitle(index)}${tr("：", ": ")}${focus.join(" · ")}`);
-      items.append(...wave.map(node => nodeDetail(node, lookup, links)));
+      for (const node of wave) {
+        const item = el("li");
+        const choice = button("", () => select(node.id, true, choice), "dag-node-choice");
+        choice.dataset.nodeSelect = String(node.id);
+        choice.setAttribute("aria-pressed", "false");
+        choice.append(el("strong", "", dagNodeLabel(node)), el("span", "muted", stateLabel(node.state)));
+        item.append(choice);
+        items.append(item);
+      }
       section.append(el("p", "small muted break", stateBreakdown(state => distribution.get(state)).join(" · ")), items);
       readout.append(section);
     }
@@ -251,7 +301,7 @@ export function dagView(data: Wire, links?: DagTaskLinks, listedName = ""): { ro
       for (const caption of highlights.slice(0, 3)) preview.append(el("span", "dag-roster-counts", caption));
       if (highlights.length > 3) preview.append(el("span", "dag-roster-counts",
         tr(`另有 ${counts.format(highlights.length - 3)} 个波次，展开查看`,
-          `${counts.format(highlights.length - 3)} more highlighted waves in node details`)));
+          `${counts.format(highlights.length - 3)} more waves`)));
       summary.append(preview);
     }
   } else {
@@ -259,9 +309,9 @@ export function dagView(data: Wire, links?: DagTaskLinks, listedName = ""): { ro
       "Could not verify the full graph. Only recognized nodes are shown, without dependency lines.")));
     unverifiedWaves(data, readout);
   }
-  details.open = !waves || matchMedia("(max-width: 760px)").matches;
+  details.open = !waves;
   details.append(summary, readout);
-  content.append(details);
-  if (waves) content.append(renderDagGraph(waves, id => revealDagNode(content, id, true)));
+  content.append(details, selection);
+  if (waves) content.append(renderDagGraph(waves, id => dagSelections.get(content)?.select(id, true)));
   return { root: content, nodes };
 }

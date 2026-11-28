@@ -74,12 +74,14 @@
 }
 .dag-graph-node:hover { background: var(--hover); }
 .dag-graph-node:active { background: var(--selection-surface); }
+.dag-graph-node[aria-pressed="true"],
+.dag-node-choice[aria-pressed="true"] { background: var(--selection-surface); }
 .dag-graph-node:focus-visible { outline-offset: calc(-1 * var(--focus)); }
 .dag-graph-node span { color: var(--muted); }
 .dag-graph-node[data-state="running"] { border-color: var(--accent); }
 .dag-graph-node[data-state="failed"] { border-color: var(--error); }
 .dag-graph-node:is([data-state="skipped"], [data-state="cancelled"]) { border-style: dashed; }
-.dag-graph-text > summary { cursor: pointer; }
+.dag-graph-text > summary { cursor: pointer; min-block-size: var(--control); }
 .dag-graph-text:not([open]) > .dag-readout { display: none; }
 .dag-graph-text > .dag-readout { margin-block-start: var(--s2); }
 
@@ -93,11 +95,38 @@
 .dag-verified-roster { font-weight: 650; }
 .dag-roster-counts { color: var(--muted); }
 .dag-graph-text[open] .dag-wave-preview { display: none; }
-.dag-node-detail { scroll-margin-block-start: var(--s2); }
-.dag-node-detail + .dag-node-detail {
-  border-block-start: var(--stroke) solid var(--line);
-  padding-block-start: var(--s1);
+.dag-run[open]:has(.dag-verified-roster) > summary :is(.dag-roster-progress, .dag-roster-counts) { display: none; }
+.dag-graph-text > .dag-readout {
+  max-block-size: 14rem;
+  overflow: auto;
 }
+.dag-wave-nodes,
+.task-output-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.dag-node-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  min-block-size: var(--control);
+  inline-size: 100%;
+  padding: var(--s1) var(--s2);
+  border: 0;
+  border-radius: var(--r1);
+  background: transparent;
+  color: var(--ink);
+  text-align: start;
+  font-size: var(--small);
+  overflow-wrap: anywhere;
+}
+.dag-node-choice strong { min-inline-size: 0; }
+.dag-node-choice:hover { background: var(--hover); }
+.dag-node-choice:focus-visible { outline-offset: calc(-1 * var(--focus)); }
+.dag-selected-node:empty,
+.task-output-host:empty { display: none; }
 
 .runtime-execution > summary,
 .task-run > summary {
@@ -110,6 +139,7 @@
 }
 .runtime-execution > summary:hover,
 .task-run > summary:hover { background: var(--hover); }
+.runtime-execution > summary { background: var(--page); min-block-size: var(--control); overflow-wrap: anywhere; }
 .runtime-execution > summary:active,
 .task-run > summary:active { background: var(--selection-surface); }
 .runtime-execution > .fold-body,
@@ -117,10 +147,36 @@
 .runtime-execution .button,
 .task-run .button { justify-self: start; }
 #details-dialog:modal :is(.runtime-execution, .task-run) > summary,
-#details-dialog:modal :is(.runtime-execution, .task-run) .button { min-block-size: var(--touch); }
+#details-dialog:modal :is(.runtime-execution, .task-run) .button,
+#details-dialog:modal .dag-graph-text > summary,
+#details-dialog:modal .dag-node-choice { min-block-size: var(--touch); }
+
+.task-output {
+  border-block: var(--stroke) solid var(--line);
+  padding-block: var(--s2);
+}
+.task-output-actions { display: flex; flex-wrap: wrap; gap: var(--s1); }
+.task-output-actions button[aria-disabled="false"] { color: var(--accent); }
+.task-output-actions button[aria-disabled="true"] { color: var(--muted); opacity: .7; cursor: default; }
+.task-output-rows {
+  max-block-size: 14rem;
+  overflow: auto;
+  padding-inline: var(--s1);
+}
+.task-output-row {
+  border-block-start: var(--stroke) solid var(--line);
+  padding-block: var(--s1);
+}
+.task-output-row p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
 @media (forced-colors: active) {
   .dag-graph-edges > path { stroke: CanvasText; }
   .dag-graph-edges marker path { fill: CanvasText; }
   .dag-graph-map:focus-visible { outline-color: Highlight; }
+  .dag-graph-node[aria-pressed="true"],
+  .dag-node-choice[aria-pressed="true"] { outline: 1px dashed Highlight; outline-offset: -2px; }
 }

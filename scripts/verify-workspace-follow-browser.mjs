@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { sessionDirName } from "../src/cli-history.ts";
 import { startApp } from "../src/server.ts";
+import { openedSessionsOnFirstLoad } from "../test/opened-session-fixture.ts";
 import { terminalFixture } from "../test/terminal-socket-fixture.ts";
 
 const loader = process.env.OMO_HANDOFF_OMOWRIGHT;
@@ -78,7 +79,9 @@ try {
   browser = await omowright.connectPipe({ browserPath, storageRoot: browserRoot,
     browserArgs: ["--headless", "--no-first-run", `--user-data-dir=${browserRoot}`] });
   const page = await browser.newTab("about:blank");
-  await page.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${watchRequests})()` }, await page.resolveSessionId());
+  await page.cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `${openedSessionsOnFirstLoad(app.url, [aId, bId])} (${watchRequests})()`,
+  }, await page.resolveSessionId());
   await omowright.emulate(page, "desktop-1440");
   const wait = (selector, text = "") => page.evaluate(({ selector, text }) => new Promise((resolve, reject) => {
     const deadline = setTimeout(() => { observer.disconnect(); reject(new Error(`Not visible: ${selector} (${text})`)); }, 13_000);
@@ -99,7 +102,7 @@ try {
     select.value = value;
     select.dispatchEvent(new Event("change", { bubbles: true }));
   }, value);
-  const row = id => `#session-list button[data-session="${id}"]`;
+  const row = id => `#session-list .session-link[data-session="${id}"]`;
   const exists = selector => page.evaluate(selector => Boolean(document.querySelector(selector)?.getClientRects().length), selector);
   const choose = async (cwd, id) => {
     await page.locator("#workspace-select").selectOption(cwd);
@@ -123,6 +126,8 @@ try {
   await wait(row(aId));
   await wait(row(bId));
   assert(!await exists(row(staleId)), "All workspaces still excludes sessions from an old unapproved root");
+  const { sessions: catalog } = await (await fetch(new URL("/api/bootstrap", app.url))).json();
+  assert(!catalog.some(session => session.id === staleId), "The unapproved session must not reach the browser catalog either");
   assert.equal(await page.evaluate(() => window.workspaceProbe.reads), 0, "Follow is opt-in");
   await choose(a, aId);
   assert(!await exists(row(bId)), "B stays out of A's Web list");

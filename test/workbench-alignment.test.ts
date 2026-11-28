@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { seedOpenedSessions } from "./opened-session-fixture.ts";
 
 const chromium = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable");
 const browserTest = test.skipIf(!chromium || typeof Bun.WebView !== "function");
@@ -85,6 +86,7 @@ async function workbench(width: number, height: number, run: (browser: Bun.WebVi
     },
   });
   await using browser = new Bun.WebView({ backend: { type: "chrome", path: chromium ?? undefined, url: false }, width, height });
+  await seedOpenedSessions(browser, server.url, [session.id]);
   await browser.navigate(server.url.href);
   const viewport = await browser.evaluate<[number, number]>("([innerWidth, innerHeight])");
   if (viewport[0] !== width || viewport[1] !== height) await browser.resize(width, height);
@@ -99,7 +101,7 @@ async function workbench(width: number, height: number, run: (browser: Bun.WebVi
     watcher.observe(document.body, { subtree: true, attributes: true }); check();
   })`);
   if (width <= 760) await browser.click("#open-navigation");
-  await browser.click("#session-list button");
+  await browser.click("#session-list .session-link");
   await browser.evaluate(`new Promise((done, fail) => {
     const timer = setTimeout(() => fail(new Error("Workstation fixture did not render")), 4000);
     const watcher = new MutationObserver(check);
@@ -271,7 +273,7 @@ for (const [width, height, docked, compact] of [
       await captureAlignment(browser, `alignment-${width}x${height}`);
       const layout = await browser.evaluate<{
         titleFits: boolean; toolbarRows: number; metaRows: number; options: boolean; model: boolean;
-        titleX: number; traceX: number; ledgerX: number; editorX: number; transcript: number;
+        titleX: number; ledgerX: number; editorX: number; hasTrace: boolean; transcript: number;
         accessibleActions: boolean; touch: boolean; pageOverflow: [number, number]; overflowingShells: string[];
       }>(`(() => {
         const find = selector => document.querySelector(selector);
@@ -286,7 +288,7 @@ for (const [width, height, docked, compact] of [
           toolbarRows: rows(controls),
           metaRows: rows(["#current-todo", "#command-mode"]),
           options: shown("#compose-options-button"), model: shown("#model"),
-          titleX: rect(".session-heading").left, traceX: rect(".trace-inner").left,
+          titleX: rect(".session-heading").left, hasTrace: !!find("#session-trace"),
           ledgerX: rect("#messages .message header").left, editorX: rect(".compose-box").left,
           transcript: rect("#transcript").height,
           pageOverflow: [document.documentElement.scrollWidth - document.documentElement.clientWidth, document.documentElement.scrollHeight - innerHeight],
@@ -308,9 +310,9 @@ for (const [width, height, docked, compact] of [
       expect(layout.model).toBe(!compact);
       expect(layout.accessibleActions).toBe(true);
       if (layout.pageOverflow.some(Boolean)) throw new Error(`Page overflow ${layout.pageOverflow}: ${layout.overflowingShells.join(", ")}`);
-      expect(layout.ledgerX).toBe(layout.traceX);
-      expect(layout.editorX).toBe(layout.traceX);
-      if (width > 760) expect(layout.titleX).toBe(layout.traceX);
+      expect(layout.hasTrace).toBe(false);
+      expect(layout.ledgerX).toBe(layout.editorX);
+      if (width > 760) expect(layout.titleX).toBe(layout.ledgerX);
       else expect(layout.touch).toBe(true);
       if (width === 320) expect(layout.transcript).toBeGreaterThan(360);
       if (width === 1100) expect(layout.transcript).toBeGreaterThan(330);
@@ -553,6 +555,50 @@ browserTest("inline slash and skill discovery fills the active draft without sub
   });
 });
 
+browserTest("Shift+Enter sends once while Enter, composition, and existing shortcuts keep their behavior", async () => {
+  await workbench(1100, 640, async (browser, actions) => {
+    const value = () => browser.evaluate<string>('document.querySelector("#prompt").value');
+    const chord = async (modifiers: number) => {
+      for (const type of ["keyDown", "keyUp"]) {
+        await browser.cdp("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, modifiers });
+      }
+    };
+    const acknowledged = () => browser.evaluate(`new Promise((resolve, reject) => {
+      const deadline = performance.now() + 3500;
+      function check() {
+        if (document.querySelector("#prompt").value === "") return resolve(true);
+        if (performance.now() > deadline) return reject(Error("Sent draft was not acknowledged"));
+        requestAnimationFrame(check);
+      }
+      check();
+    })`);
+    await browser.click("#prompt");
+    await browser.type("First line");
+    await browser.press("Enter");
+    expect(await value()).toBe("First line\n");
+    await browser.type("Second line");
+    for (const synthetic of [
+      "{ shiftKey: true, isComposing: true }", "{ shiftKey: true, keyCode: 229 }",
+      "{ shiftKey: true, repeat: true }", "{ shiftKey: true, altKey: true }",
+    ]) {
+      await browser.evaluate(`document.querySelector("#prompt").dispatchEvent(new KeyboardEvent("keydown",
+        { key: "Enter", bubbles: true, cancelable: true, ...${synthetic} }))`);
+    }
+    expect(actions).toEqual([]);
+    await chord(8); // Shift
+    await acknowledged();
+    expect(actions).toEqual([expect.objectContaining({ action: "prompt", message: "First line\nSecond line" })]);
+    expect(await value()).toBe("");
+    await browser.type("Existing shortcut");
+    await chord(2); // Control
+    await acknowledged();
+    expect(actions).toEqual([
+      expect.objectContaining({ action: "prompt", message: "First line\nSecond line" }),
+      expect.objectContaining({ action: "prompt", message: "Existing shortcut" }),
+    ]);
+  });
+});
+
 browserTest("command picker browses real results by keyboard and inserts without sending", async () => {
   await workbench(320, 480, async (browser, actions) => {
     await browser.click("#command-mode");
@@ -605,12 +651,17 @@ browserTest("slash DAG opens a read-only wave view and never sends a model promp
     await browser.click("#runtime-dag .dag-graph-text > summary");
     await visible(browser, "#runtime-dag .dag-wave li");
     expect(await browser.evaluate<string[]>(`[...document.querySelectorAll(".dag-wave li")].map(node => node.textContent)`))
-      .toEqual([expect.stringContaining("节点 1"), expect.stringContaining("依赖：节点 1")]);
-    expect(await browser.evaluate(`document.querySelectorAll("#runtime-dag button:not(.dag-graph-node), #runtime-dag input").length`)).toBe(0);
+      .toEqual([expect.stringContaining("节点 1"), expect.stringContaining("节点 2")]);
+    expect(await browser.evaluate(`document.querySelectorAll("#runtime-dag [data-selected-node]").length`)).toBe(0);
+    expect(await browser.evaluate(`document.querySelectorAll(
+      "#runtime-dag button:not(.dag-graph-node, .dag-node-choice), #runtime-dag input").length`)).toBe(0);
+    await browser.click('#runtime-dag .dag-node-choice[data-node-select="1"]');
+    await visible(browser, '.runtime-execution[open][data-selected-node="1"] > summary');
+    expect(await browser.evaluate(`document.querySelector('[data-selected-node="1"]').textContent`)).toContain("依赖：节点 1");
     await browser.evaluate(`document.querySelector('.dag-graph-node[data-node="1"]').focus()`);
     await browser.press("Enter");
-    await visible(browser, '[data-node-detail="1"] .runtime-execution[open] > summary');
-    expect(await browser.evaluate(`document.activeElement.matches('[data-node-detail="1"] .runtime-execution > summary:focus-visible')`)).toBe(true);
+    await visible(browser, '.runtime-execution[open][data-selected-node="1"] > summary');
+    expect(await browser.evaluate(`document.activeElement.matches('.runtime-execution[data-selected-node="1"] > summary:focus-visible')`)).toBe(true);
     expect(actions).toEqual([]);
   });
 });

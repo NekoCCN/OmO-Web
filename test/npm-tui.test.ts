@@ -225,7 +225,7 @@ test.skipIf(!supported)("Password changes and its toggle control real HTTP autho
       view.keys("\r");
       const [, url] = await view.after(/(http:\/\/127\.0\.0\.1:\d+\/)/u, starting);
       if (!url) throw new Error("Missing HTTP listener.");
-      return (secret?: string) => fetch(url, {
+      return (secret?: string, path = "/api/bootstrap") => fetch(new URL(path, url), {
         signal: AbortSignal.timeout(2500),
         headers: secret === undefined ? {} : { Authorization: `Basic ${Buffer.from(`omo:${secret}`).toString("base64")}` },
       });
@@ -240,6 +240,10 @@ test.skipIf(!supported)("Password changes and its toggle control real HTTP autho
     const first = await startHttp();
     expect((await first()).status).toBe(401);
     expect((await first(password)).status).toBe(200);
+    const signIn = await first(undefined, "/");
+    expect(signIn.status).toBe(200);
+    expect(signIn.headers.has("WWW-Authenticate")).toBe(false);
+    expect(await signIn.text()).toContain('type="password"');
     await stopHttp();
 
     mark = view.mark();
@@ -274,8 +278,9 @@ test.skipIf(!supported)("Password changes and its toggle control real HTTP autho
     view.keys("\r");
     const [, restarted] = await view.after(/(http:\/\/127\.0\.0\.1:\d+\/)/u, mark);
     if (!restarted) throw new Error("Missing listener after restarting the launcher.");
-    expect((await fetch(restarted, { signal: AbortSignal.timeout(2000) })).status).toBe(401);
-    expect((await fetch(restarted, { signal: AbortSignal.timeout(2000),
+    const restartedApi = new URL("/api/bootstrap", restarted);
+    expect((await fetch(restartedApi, { signal: AbortSignal.timeout(2000) })).status).toBe(401);
+    expect((await fetch(restartedApi, { signal: AbortSignal.timeout(2000),
       headers: { Authorization: `Basic ${Buffer.from(`omo:${replacement}`).toString("base64")}` } })).status).toBe(200);
     expect(view.raw()).not.toContain(password);
     expect(view.raw()).not.toContain(replacement);
@@ -309,6 +314,7 @@ test.skipIf(!supported)("The launcher saves a proxy origin and the real listener
     await view.restart();
     await view.after(/> Start web/u, mark);
     view.keys("\r");
+    await view.after(/Browser URL[\r\n]+ +https:\/\/workbench\.example\.test[\r\n]+ +Local upstream/u, mark);
     const [, url] = await view.after(/(http:\/\/127\.0\.0\.1:\d+\/)/u, mark);
     if (!url) throw new Error("Missing local upstream URL.");
     const request = await fetch(url, {
@@ -321,6 +327,23 @@ test.skipIf(!supported)("The launcher saves a proxy origin and the real listener
     expect(await view.exited).toBe(0);
   }, { real: true });
 }, 15_000);
+
+test.skipIf(!supported)("The launcher wraps the exact proxy URL without substituting the listener port", async () => {
+  const origin = "https://internal-workbench-long-entry-for-terminal-checks.research-projects.example.test:8447";
+  await terminalFixture(44, 14, false, async view => {
+    await view.after(/> Start web/u);
+    const mark = view.mark();
+    view.keys("\r");
+    const [, address] = await view.after(/Browser URL([\s\S]+?)Local upstream/u, mark);
+    expect(address?.replace(/\s+/gu, "")).toBe(origin);
+    const [, upstream] = await view.after(/Local upstream[\r\n]+ +(http:\/\/127\.0\.0\.1:\d+\/)/u, mark);
+    expect(upstream).toBeDefined();
+    expect(new URL(upstream!).origin).not.toBe(origin);
+    await view.capture("44-proxy-ready");
+    view.keys("q");
+    expect(await view.exited).toBe(0);
+  }, { env: { OMO_WEB_PROXY_ORIGIN: origin, OMO_WEB_ALLOW_UNAUTHENTICATED: "1" } });
+}, 12_000);
 
 test.skipIf(!supported || process.env.OMO_WEB_TEST_TLS !== "1")(
   "TUI generates trusted HTTPS, binds only the chosen IPv4, and confirms unauthenticated wildcard access", async () => {

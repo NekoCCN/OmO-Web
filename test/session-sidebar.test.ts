@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { seedOpenedSessions } from "./opened-session-fixture.ts";
 
 const chromium = process.env.OMO_HANDOFF_CHROMIUM ?? process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable");
 const browserTest = test.skipIf(!chromium || typeof Bun.WebView !== "function");
@@ -126,11 +127,12 @@ async function sidebar(width: number, run: (fixture: {
     },
   });
   await using browser = new Bun.WebView({ backend: { type: "chrome", path: chromium ?? undefined, url: false }, width, height: 720 });
+  await seedOpenedSessions(browser, server.url, sessions.map(({ id }) => id));
   await browser.navigate(server.url.href);
   await browser.resize(width, 720);
   await wait(browser, `document.querySelector("#connection").dataset.state === "online"`);
   if (width <= 760) await browser.click("#open-navigation");
-  await browser.click('[data-session="alpha"]');
+  await browser.click('#session-list .session-link[data-session="alpha"]');
   await wait(browser, `!document.querySelector("#details-button").hidden`);
   try { await run({
     browser, events: value => send?.enqueue(`event: omo\ndata: ${JSON.stringify({ sessionId: "alpha", ...value })}\n\n`),
@@ -255,7 +257,7 @@ for (const width of [320, 1440]) browserTest(`lazy details reads each resource o
       document.querySelector("#runtime-memory-branch-content dd")?.textContent === "3"`);
     expect(detailReads).toEqual([...treeReads, todoRead, todoRead, memoryRead, "alpha/native-runtime"]);
     await browser.click("#runtime-open-dag");
-    await wait(browser, `document.querySelector("#runtime-dag-current").innerText.includes("更早的匹配未知")`);
+      await wait(browser, `document.querySelector("#runtime-dag-current").innerText.includes("最近 256 次无匹配")`);
     expect(detailReads).toEqual([...treeReads, todoRead, todoRead, memoryRead, "alpha/native-runtime"]);
   });
 });
@@ -307,7 +309,7 @@ browserTest("lazy details rejects late pages after close and session switch with
     await clickTreeControl(browser, treeSummary);
     await wait(browser, `document.querySelector("#runtime-tree [role=status]")?.textContent.includes("正在")`);
     await switchedStarted.promise;
-    await browser.evaluate(`document.querySelector('button[data-session="beta"]').focus()`);
+    await browser.evaluate(`document.querySelector('#session-list .session-link[data-session="beta"]').focus()`);
     await browser.press("Enter");
     await wait(browser, `document.querySelector("#session-title").textContent.endsWith("beta") &&
       document.querySelector("#details-dialog[open] #runtime-metrics .metric-highlights")?.getClientRects().length`);
@@ -448,7 +450,7 @@ browserTest("desktop rail and deliberate inspector close are independent across 
     await wait(browser, `document.querySelector("#connection").dataset.state === "online"`);
     expect(await chrome()).toEqual([0, 0, 1100, false, 1100]);
     await browser.click("#rail-toggle");
-    await browser.click('[data-session="beta"]');
+    await browser.click('#session-list .session-link[data-session="beta"]');
     await wait(browser, `!document.querySelector("#details-button").hidden`);
     expect(await chrome()).toEqual([256, 256, 1100, false, 1100]);
     await browser.click("#details-button");
@@ -458,7 +460,8 @@ browserTest("desktop rail and deliberate inspector close are independent across 
     await wait(browser, `!${pane}.open`);
     await browser.click("#open-navigation");
     expect(await browser.evaluate(`[document.activeElement.id,
-      document.querySelector("#open-navigation").getAttribute("aria-expanded")]`)).toEqual(["search", "true"]);
+      document.activeElement.matches("input, textarea, [contenteditable=true]"),
+      document.querySelector("#open-navigation").getAttribute("aria-expanded")]`)).toEqual(["close-navigation", false, "true"]);
     await browser.press("Escape");
     expect(await browser.evaluate(`document.activeElement.id`)).toBe("open-navigation");
     await browser.resize(1100, 720);
@@ -603,7 +606,7 @@ browserTest("session sidebar uses live readings and loads text-only project rule
     expect(await browser.evaluate(`document.querySelector("#runtime-instructions-text").textContent`)).toBe("");
     await browser.click("#runtime-instructions summary");
     await wait(browser, `window.interceptedRules === 2`);
-    await browser.click('[data-session="beta"]');
+    await browser.click('#session-list .session-link[data-session="beta"]');
     await wait(browser, `!document.querySelector("#details-button").hidden && document.querySelector("#session-title").textContent.endsWith("beta")`);
     expect(await browser.evaluate(`window.rulesSignal.aborted`)).toBe(true);
     await wait(browser, `document.querySelector("#runtime-metrics .metric-highlights")`);

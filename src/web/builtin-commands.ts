@@ -1,5 +1,5 @@
 import { tr, uiLocale } from "./locale.ts";
-import { terminalOnlyCommands } from "../command-ownership.ts";
+import { terminalCommandGroups, terminalOnlyCommands } from "../command-ownership.ts";
 
 export type BuiltinCommandName = BuiltinCommand["name"];
 
@@ -27,6 +27,7 @@ export const BUILTIN_COMMANDS: readonly BuiltinEntry[] = [
   { name: "session", invocation: "/session", label: tr("会话信息", "Session info"), description: tr("查看当前会话的信息与统计。", "View details and statistics for this session.") },
   { name: "tree", invocation: "/tree", label: tr("会话树", "Session tree"), description: tr("查看会话分支树并跳到任意点继续。", "Browse session branches and resume from any point.") },
   { name: "todo", invocation: "/todo", label: tr("本会话待办", "Session Todo"), description: tr("查看当前分支的待办。", "View the Todo list for the current branch.") },
+  { name: "rules", invocation: "/rules", label: tr("项目规则", "Project rules"), description: tr("只读查看本会话工作目录中的 AGENTS.md。", "Read AGENTS.md in this session’s working directory.") },
   { name: "tasks", invocation: "/tasks", label: tr("本会话任务", "Session tasks"), description: tr("查看当前会话的原生子代理任务。", "View native subagent tasks for this session.") },
   { name: "dag", invocation: "/dag", label: tr("本会话 DAG", "Session DAG"), description: tr("查看本会话的运行，展开读取波次和依赖。", "View workflow runs and expand them to inspect execution waves and dependencies.") },
   { name: "help", invocation: "/help", label: tr("命令帮助", "Command help"), description: tr("查看 Web 可用的命令和快捷键。", "See which commands and keyboard shortcuts are available on the web.") },
@@ -50,13 +51,33 @@ export const BUILTIN_COMMAND_NAMES: readonly BuiltinCommandName[] = BUILTIN_COMM
 
 type TuiOnlyName = (typeof terminalOnlyCommands)[number];
 
+const terminalReasons = {
+  account: tr("涉及本机 OmO 的账号或凭据。", "Uses local OmO accounts or credentials."),
+  settings: tr("涉及 Native 配置或重载，不由 Web 命令入口处理。", "Uses native configuration or reload controls not handled by Web commands."),
+  terminal: tr("依赖原生终端界面或命令上下文。", "Needs the native terminal UI or command context."),
+  history: tr("搜索跨会话历史，不限于当前会话。", "Searches history across sessions, outside the current session."),
+  transfer: tr("涉及会话导入、导出、分享或跨设备访问。", "Imports, exports, shares, or accesses sessions across devices."),
+  task: tr("会取消原生子代理任务；Web 仅提供查看。", "Cancels a native subagent task; Web only provides inspection."),
+  memory: tr("访问或更改原生长期记忆仓库或编译状态。", "Accesses or changes native long-term memory or its compilation state."),
+  runtime: tr("涉及原生运行控制或主机工具，不是会话内只读操作。", "Uses native runtime controls or host tools, not a session-local read."),
+  support: tr("需要 Native 的反馈提交界面。", "Needs the native feedback interface."),
+} satisfies Record<keyof typeof terminalCommandGroups, string>;
+
+export function terminalCommandReason(name: TuiOnlyName | "reasoning" | "efforts"): string {
+  if (name === "reasoning" || name === "efforts") return terminalReasons.settings;
+  for (const [group, commands] of Object.entries(terminalCommandGroups)) {
+    if ((commands as readonly TuiOnlyName[]).includes(name)) return terminalReasons[group as keyof typeof terminalReasons];
+  }
+  return terminalReasons.terminal;
+}
+
 export type BuiltinCommand =
   | { readonly name: "new" }
   | { readonly name: "resume" }
   | { readonly name: "sessions" }
   | { readonly name: "session" }
   | { readonly name: "tree" }
-  | { readonly name: "todo" | "tasks" | "dag" | "help" | "hotkeys" | "reasoning" | "efforts" }
+  | { readonly name: "todo" | "rules" | "tasks" | "dag" | "help" | "hotkeys" | "reasoning" | "efforts" }
   | { readonly name: "fork" }
   | { readonly name: "clone" }
   | { readonly name: "copy" }
@@ -81,7 +102,7 @@ export type BuiltinParseResult =
 export function opensReadOnlyView(text: string): boolean {
   const parsed = parseBuiltinInput(text);
   return parsed.kind === "builtin" &&
-    ["session", "tree", "todo", "tasks", "dag", "help", "hotkeys", "reasoning", "efforts", "settings", "setting"].includes(parsed.command.name);
+    ["session", "tree", "todo", "rules", "tasks", "dag", "help", "hotkeys", "reasoning", "efforts", "settings", "setting"].includes(parsed.command.name);
 }
 
 const HEAD_PATTERN = /^\/[A-Za-z][A-Za-z0-9_-]*/;
@@ -117,6 +138,7 @@ export function parseBuiltinInput(text: string): BuiltinParseResult {
     case "session":
     case "tree":
     case "todo":
+    case "rules":
     case "tasks":
     case "dag":
     case "help":

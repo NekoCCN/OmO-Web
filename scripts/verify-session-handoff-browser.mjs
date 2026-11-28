@@ -196,7 +196,11 @@ export async function openBrowserProof() {
     async reopen(origin, marker) {
       assert.equal(new URL(origin).hostname, "127.0.0.1");
       await page.goto(origin);
-      await click("#session-list button");
+      await click("#cli-history-button");
+      await ready("#cli-history-directory:not(:disabled)");
+      const cwd = await page.evaluate(() => document.querySelector("#cli-history-directory").options[1].value);
+      await page.locator("#cli-history-directory").selectOption(cwd);
+      await click("#cli-history-web-list .session-link[data-session]");
       await click("#resume:not(:disabled):not([hidden])");
       await ready("#messages article", `Reply ${marker}`);
       await capture("handoff-resumed-workbench");

@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
+import { seedOpenedSessions } from "./opened-session-fixture.ts";
 import { join } from "node:path";
 import type { Wire } from "../src/web/dom.ts";
+import { browserEvent, transcriptMessage } from "../src/protocol.ts";
+import { headers as webHeaders } from "../src/web-access.ts";
 
 const chromium = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable") ?? Bun.which("google-chrome");
 const browserTest = test.skipIf(!chromium || typeof Bun.WebView !== "function");
@@ -30,7 +33,7 @@ async function waitFor(browser: Bun.WebView, expression: string): Promise<void> 
   })`);
 }
 
-async function withWorkbench(width: number, messages: readonly Wire[], run: (browser: Bun.WebView, emit: (event: Wire) => void) => Promise<void>, locale?: "en") {
+async function withWorkbench(width: number, messages: readonly Wire[], run: (browser: Bun.WebView, emit: (event: Wire) => void) => Promise<void>, locale?: "en", strictCsp = false) {
   const bundle = await Bun.build({ entrypoints: ["src/web/app.ts"], target: "browser" });
   const script = bundle.outputs[0];
   if (!bundle.success || !script) throw new Error("Could not bundle the workbench browser fixture");
@@ -40,8 +43,15 @@ async function withWorkbench(width: number, messages: readonly Wire[], run: (bro
     routes: {
       "/": async () => {
         const html = await Bun.file("public/index.html").text();
-        const page = locale ? html.replace("<head>", `<head><script>localStorage.setItem("omo-web-language", ${JSON.stringify(locale)})</script>`) : html;
-        return new Response(page, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+        const setup = locale && `localStorage.setItem("omo-web-language", ${JSON.stringify(locale)})`;
+        const page = setup ? html.replace("<head>", `<head><script>${setup}</script>`) : html;
+        const headers = new Headers({ "Content-Type": "text/html; charset=utf-8" });
+        if (strictCsp) {
+          const policy = webHeaders["Content-Security-Policy"];
+          const hash = setup && new Bun.CryptoHasher("sha256").update(setup).digest("base64");
+          headers.set("Content-Security-Policy", hash ? policy.replace("script-src 'self'", `script-src 'self' 'sha256-${hash}'`) : policy);
+        }
+        return new Response(page, { headers });
       },
       "/icons.svg": () => new Response(Bun.file("public/icons.svg")),
       "/styles.css": () => new Response(Bun.file("public/styles.css")),
@@ -62,10 +72,11 @@ async function withWorkbench(width: number, messages: readonly Wire[], run: (bro
     },
   });
   await using browser = new Bun.WebView({ backend: { type: "chrome", path: chromium ?? undefined, url: false }, width, height: width < 760 ? 844 : 900 });
+  await seedOpenedSessions(browser, server.url, [session.id]);
   await browser.navigate(server.url.href);
   await waitFor(browser, `document.querySelector("#connection")?.dataset.state === "online"`);
   if (width < 760) await browser.click("#open-navigation");
-  await browser.click(".session-link");
+  await browser.click("#session-list .session-link");
   await waitFor(browser, `!!document.querySelector("#messages article")`);
   await run(browser, event => {
     if (!events) throw new Error("Synthetic event stream is not connected");
@@ -76,6 +87,128 @@ async function withWorkbench(width: number, messages: readonly Wire[], run: (bro
 async function capture(browser: Bun.WebView, name: string): Promise<void> {
   if (evidence) await Bun.write(join(evidence, `${name}.png`), await browser.screenshot());
 }
+
+for (const width of [390, 1440]) browserTest(`File change evidence is lazy, exact and local at ${width}px`, async () => {
+  const patch = "--- shown.txt\n+++ shown.txt\n@@ -1,2 +1,2 @@\n context\n-actual old\n+<img src=x onerror=alert(1)>\n";
+  const submittedPatch = [
+    "*** Begin Patch", "*** Update File: a.txt", "*** Move to: b.txt", "@@ near first", "-one", "+two",
+    "@@ near second", " context", "-three", "+four", "*** End of File", "*** Add File: new.txt", "+added",
+    "*** Delete File: gone.txt", "*** End Patch",
+  ].join("\r\n");
+  const receipt = { ...result("edit", "edit", false, "Native receipt text"), details: { patch, diff: "-1 actual old\n+1 fallback" } };
+  const inputs = [
+    ["edit", "edit", { path: "shown.txt", oldText: "submitted old", newText: "submitted new" }],
+    ["patch", "apply_patch", { input: submittedPatch }],
+    ["write", "write", { path: "write.txt", content: "written text" }],
+    ["delete", "delete_file", { path: "unknown.txt" }],
+    ["large", "write", { path: "large.txt", content: "large".repeat(180_000) }],
+    ["partial", "edit", { path: "partial.txt" }],
+    ["lines", "write", { path: "lines.txt", content: ["long".repeat(200),
+      ...Array.from({ length: 240 }, (_, i) => `line ${i}`)].join("\n") }],
+  ] as const;
+  await withWorkbench(width, [
+    { role: "user", content: "Inspect the change evidence." },
+    assistant(...inputs.flatMap(([id, name, args]) => [text(`Check ${id}.`), call(id, name, args)])),
+    result("patch", "apply_patch", true, "apply_patch partially failed."),
+    result("write", "write", true, "Write failed."),
+    result("delete", "delete_file", false, "Delete receipt."),
+    { ...result("partial", "edit", undefined, "Partial receipt."), truncated: true },
+  ], async (browser, emit) => {
+    const row = (i: number) => `document.querySelectorAll(".message--tool .tool-details")[${i}]`;
+    const read = (i: number) => browser.evaluate<string>(`${row(i)}.innerText`);
+    const show = async (i: number) => {
+      await browser.evaluate(`${row(i)}.querySelector("summary").focus()`);
+      await browser.press("Enter");
+      await waitFor(browser, `!!${row(i)}.querySelector(".tool-file-change")`);
+    };
+    expect(await browser.evaluate(`document.querySelectorAll(".tool-file-change, .tool-diff-line").length`)).toBe(0);
+    await browser.evaluate(`(() => {
+      window.diffRequests = [];
+      const fetch = window.fetch;
+      window.fetch = (...args) => { window.diffRequests.push(String(args[0])); return fetch(...args); };
+    })()`);
+    await show(0);
+    expect(await read(0)).toContain("Submitted excerpts");
+    expect(await read(0)).toContain("No result");
+    await browser.evaluate(`${row(0)}.querySelector(".tool-receipt > summary").click()`);
+    emit({ type: "tool_execution_end", toolCallId: "edit", toolName: "edit", result: { content: [text("Unreported status")] } });
+    await waitFor(browser, `${row(0)}.innerText.includes("Unreported status")`);
+    expect(await read(0)).toContain("No result");
+    await browser.evaluate(`${row(0)}.querySelector(".tool-receipt > summary").click()`);
+    emit(browserEvent({ type: "message_end", message: receipt })!);
+    await waitFor(browser, `${row(0)}.innerText.includes("Native result diff")`);
+    expect(await browser.evaluate(`(() => {
+      const row = ${row(0)};
+      return { lines: [...row.querySelectorAll(".tool-diff-line--remove,.tool-diff-line--add")].map(n => n.textContent),
+        focused: document.activeElement === row.querySelector("summary"),
+        injected: !!row.querySelector("img"), overflow: document.querySelector("#transcript").scrollWidth - document.querySelector("#transcript").clientWidth };
+    })()`)).toEqual({ lines: ["-actual old", "+<img src=x onerror=alert(1)>"], focused: true, injected: false, overflow: 0 });
+    expect(await read(0)).not.toContain("submitted old");
+    if (process.env.OMO_FILE_DIFF_EVIDENCE) {
+      if (width > 1000) await browser.click("#details-dialog [data-close]");
+      for (const theme of ["light", "dark"]) {
+        await browser.evaluate(`(async () => {
+          document.documentElement.dataset.theme = ${JSON.stringify(theme)};
+          ${row(0)}.querySelector(".tool-summary").scrollIntoView({block:"start",behavior:"instant"});
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        })()`);
+        await Bun.write(join(process.env.OMO_FILE_DIFF_EVIDENCE, `${width}-${theme}.png`), await browser.screenshot());
+      }
+    }
+    await browser.evaluate(`(() => {
+      ${row(0)}.querySelector(".tool-receipt > summary").click();
+      ${row(0)}.querySelector(".tool-raw-args > summary").click();
+    })()`);
+    await waitFor(browser, `${row(0)}.innerText.includes("Native receipt text") && ${row(0)}.innerText.includes("submitted old")`);
+    await show(1);
+    expect(await read(1)).toContain("Submitted patch");
+    expect(await read(1)).toContain("Move to: b.txt");
+    expect(await read(1)).toContain("Deleted contents not supplied");
+    expect(await browser.evaluate(`[...${row(1)}.querySelectorAll(".tool-diff-line--remove,.tool-diff-line--add")].map(n => n.textContent)`))
+      .toEqual(["-one", "+two", "-three", "+four", "+added"]);
+    await show(2);
+    expect(await read(2)).toContain("Submitted text");
+    expect(await read(2)).toContain("written text");
+    expect(await read(2)).toContain("Failed");
+    expect(await browser.evaluate(`${row(2)}.querySelectorAll(".tool-diff-line--add,.tool-diff-line--remove").length`)).toBe(0);
+    await show(3);
+    expect(await read(3)).toContain("Deleted contents not supplied");
+    expect(await browser.evaluate(`${row(3)}.querySelectorAll(".tool-diff-line--remove").length`)).toBe(0);
+    await show(4);
+    expect(await read(4)).toContain("too large");
+    await browser.evaluate(`${row(4)}.querySelector(".tool-raw-args > summary").click()`);
+    await waitFor(browser, `${row(4)}.innerText.includes("Raw arguments omitted")`);
+    await show(5);
+    expect(await read(5)).toContain("Incomplete result");
+    expect(await read(5)).toContain("unavailable");
+    await show(6);
+    expect(await read(6)).toContain("Preview shortened");
+    expect(await browser.evaluate(`${row(6)}.querySelectorAll(".tool-diff-line").length`)).toBeLessThan(200);
+    const localScroll = `(() => {
+      const diff = ${row(6)}.querySelector(".tool-diff");
+      const transcript = document.querySelector("#transcript");
+      return [diff.scrollWidth > diff.clientWidth, transcript.scrollWidth === transcript.clientWidth];
+    })()`;
+    expect(await browser.evaluate(localScroll)).toEqual([true, true]);
+    await browser.evaluate(`(() => {
+      for (const sheet of document.styleSheets) if (sheet.href?.endsWith("/tool-ledger.css")) sheet.disabled = true;
+    })()`);
+    expect(await read(0)).toContain("-actual old");
+    expect(await read(0)).toContain("+<img src=x onerror=alert(1)>");
+    expect(await browser.evaluate(localScroll)).toEqual([true, true]);
+    expect(await browser.evaluate("window.diffRequests")).toEqual([]);
+  }, "en", true);
+  await withWorkbench(width, [
+    { role: "user", content: "Read the saved result." },
+    assistant(call("edit", "edit", inputs[0][2])),
+    transcriptMessage(receipt)!,
+  ], async browser => {
+    await browser.click(".tool-details > summary");
+    await waitFor(browser, `document.querySelector(".tool-details").innerText.includes("Native result diff")`);
+    expect(await browser.evaluate(`[...document.querySelectorAll(".tool-diff-line--remove,.tool-diff-line--add")].map(n => n.textContent)`))
+      .toEqual(["-actual old", "+<img src=x onerror=alert(1)>"]);
+  }, "en", true);
+}, 20000);
 
 browserTest("A live tool keeps its open disclosure and keyboard focus when it succeeds", async () => {
   await withWorkbench(1440, [
@@ -231,7 +364,7 @@ browserTest("Loading the originating turn groups the same open, focused call in 
   });
 });
 
-browserTest("The tool trace focuses a visible group summary, and Tab reaches each original call after opening", async () => {
+browserTest("The transcript's keyboard order reaches a visible tool group and then each original call after opening", async () => {
   const members = [
     call("source", "read", { path: "src/web/transcript.ts" }),
     call("duplicate", "read", { path: "src/web/transcript.ts" }),
@@ -261,7 +394,9 @@ browserTest("The tool trace focuses a visible group summary, and Tab reaches eac
       open: false, paths: ["src/web/transcript.ts", "test"], states: Array(7).fill("success"), rows: Array(7).fill("LI"),
       summary: expect.not.stringMatching(/private-|third-path|example\.org|JavaScript/),
     });
-    await browser.click("#trace-jump-tool");
+    expect(await browser.evaluate(`document.querySelector("#session-trace") === null`)).toBe(true);
+    await browser.evaluate(`document.querySelector("#transcript").focus()`);
+    await browser.press("Tab");
     const groupFocused = await browser.evaluate(`document.activeElement.matches(".tool-group-summary")`);
     expect(groupFocused).toBe(true);
     await browser.press("Enter");
@@ -328,7 +463,8 @@ browserTest("Mixed execution results group by outer tool and keep their focused 
     expect(groups).toEqual([{ open: false, label: "工具调用 · 2 项成功 Ctx Execute ×1 Eval ×1",
       chips: ["Ctx Execute ×1", "Eval ×1"] }]);
     await capture(browser, "desktop-light-mixed-ledger");
-    await browser.click("#trace-jump-tool");
+    await browser.evaluate(`document.querySelector("#transcript").focus()`);
+    await browser.press("Tab");
     await browser.press("Enter");
     await browser.press("Tab");
     await browser.press("Enter");
@@ -483,6 +619,160 @@ browserTest("Todo separates the submitted list from the receipt; Memory disclosu
     }
   });
 });
+
+const densityViews = [[1440, 900], [390, 844], [320, 480]] as const;
+
+browserTest("Default tool cards keep their identifying facts and hit areas within a compact height budget", async () => {
+  const changes = ["检查发布路由", "核对导航状态", "确认移动端主题", "验证键盘操作", "记录发布结论"];
+  const tasks = [{ category: "quick", prompt: `核对发布路由和主题。${"保留完整检查说明。".repeat(18)}` },
+    { subagent_type: "delivery-worker", prompt: `在手机宽度下复查导航和键盘焦点。${"检查短窗口输入区域。".repeat(10)}` }];
+  const specimens = [
+    ["todo", { op: "append", items: changes }],
+    ["task", { tasks }],
+    ["edit", { path: "public/tool-ledger.css", oldText: "old display", newText: "new display" }],
+    ["bash", { command: "printf fixture" }],
+  ] as const;
+  type Reading = {
+    width: number; height: number; transcriptHeight: number; overflow: number[];
+    cards: { card: number; target: number; targetWidth: number; text: string; complete: boolean; hit: boolean | null; scroll: number }[];
+  };
+  const observations: (Reading & { theme: string })[] = [];
+  for (const [width, height] of densityViews) {
+    await withWorkbench(width, [
+      { role: "user", content: "检查工具记录的默认密度。" },
+      assistant(text("核对发布记录。"), ...specimens.map(([name, args]) => call(name, name, args)),
+        call("one", "read", { path: "src/one.ts" }), call("two", "read", { path: "src/two.ts" })),
+      ...specimens.map(([name]) => result(name, name, false, "first\nsecond\nthird")),
+      result("one", "read", false, "first file"), result("two", "read", false, "second file"),
+    ], async browser => {
+      await browser.cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 760 });
+      await browser.cdp("Emulation.setTouchEmulationEnabled", { enabled: width < 760 });
+      if (await browser.evaluate(`!!document.querySelector("#details-dialog[open]")`)) await browser.click("#details-dialog [data-close]");
+      const probe = `(async () => {
+        const transcript = document.querySelector("#transcript");
+        const cards = [...document.querySelectorAll("#messages .tool-details:not(.tool-group *), #messages .tool-group")]
+          .map(detail => detail.matches(".tool-group") ? detail : detail.parentElement);
+        const viewport = transcript.getBoundingClientRect();
+        transcript.scrollTop += cards[0].getBoundingClientRect().top - viewport.top - 8;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return {
+          width: innerWidth, height: innerHeight, transcriptHeight: viewport.height,
+          overflow: [document.documentElement.scrollWidth - innerWidth, transcript.scrollWidth - transcript.clientWidth],
+          cards: cards.map(card => {
+            const summary = card.querySelector("summary");
+            const box = card.getBoundingClientRect();
+            const hit = summary.getBoundingClientRect();
+            const y = Math.max(hit.top, viewport.top) + 8;
+            return {
+              card: box.height, target: hit.height, targetWidth: hit.width, text: card.innerText,
+              complete: box.top >= viewport.top && box.bottom <= viewport.bottom,
+              hit: hit.bottom <= viewport.bottom ? summary.contains(document.elementFromPoint(hit.left + hit.width / 2, y)) : null,
+              scroll: [...card.querySelectorAll("*")].filter(node => node.getClientRects().length &&
+                ["X", "Y"].some(axis => /auto|scroll/.test(getComputedStyle(node)["overflow" + axis]) &&
+                  (axis === "X" ? node.scrollWidth > node.clientWidth : node.scrollHeight > node.clientHeight))).length,
+            };
+          }),
+        };
+      })()`;
+      for (const theme of ["light", "dark"]) {
+        await browser.evaluate(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}`);
+        const reading = await browser.evaluate<Reading>(probe);
+        observations.push({ theme, ...reading });
+        await capture(browser, `density-${width}x${height}-${theme}`);
+      }
+    });
+  }
+  if (evidence) await Bun.write(join(evidence, "density-geometry.json"), JSON.stringify(observations, null, 2));
+  for (const { width, height, cards, overflow } of observations) {
+    expect(densityViews.some(([w, h]) => w === width && h === height)).toBe(true);
+    expect(overflow).toEqual([0, 0]);
+    expect(cards.map(entry => entry.text)).toEqual([
+      expect.stringMatching(/追加.*5 项[\s\S]*检查发布路由[\s\S]*核对导航状态/u),
+      expect.stringMatching(/提交 2 项任务[\s\S]*类别 quick[\s\S]*角色 delivery-worker[\s\S]*核对发布路由/u),
+      expect.stringMatching(/public\/tool-ledger\.css[\s\S]*替换前\s*1 行[\s\S]*替换后\s*1 行/u),
+      expect.stringMatching(/运行命令[\s\S]*命令\s*1 行[\s\S]*可见输出\s*3 行文本/u),
+      expect.stringMatching(/探查工具.*2 项成功[\s\S]*src\/one\.ts[\s\S]*src\/two\.ts/u),
+    ]);
+    expect(cards.every(({ target, targetWidth, hit, scroll }) => target >= (width < 760 ? 44 : 32) &&
+      targetWidth >= 44 && hit !== false && scroll === 0)).toBe(true);
+    expect(Math.max(...cards.map(entry => entry.card))).toBeLessThanOrEqual(164);
+  }
+}, 20000);
+
+browserTest("Keyboard disclosure and live settlement give bounded feedback without moving the disclosure", async () => {
+  const edit = { toolCallId: "feedback-edit", toolName: "edit",
+    args: { path: "src/sample.ts", oldText: "before display", newText: "after display" } };
+  const modes = ["normal", "reduced", "forced"] as const;
+  type Reading = { mode: typeof modes[number]; disclosure: { duration: string; focus: boolean; outline: string };
+    settlement: string[][]; closed: number[]; opened: number[]; settled: number[]; replayed: number };
+  const observations: Reading[] = [];
+  for (const mode of modes) {
+    await withWorkbench(390, [{ role: "user", content: "Review an edit in place." }], async (browser, emit) => {
+      const features = mode === "reduced" ? [{ name: "prefers-reduced-motion", value: "reduce" }]
+        : mode === "forced" ? [{ name: "forced-colors", value: "active" }] : [];
+      await browser.cdp("Emulation.setEmulatedMedia", { features });
+      const details = `document.querySelector('.tool-details[data-tool-kind="modify"]')`;
+      const summary = `${details}.querySelector("summary")`;
+      const chevron = `${summary}.querySelector(".tool-chevron")`;
+      emit({ type: "tool_execution_start", ...edit });
+      await waitFor(browser, `${details}?.dataset.state === "running"`);
+      const measure = `(() => {
+        const {x, y, width, height} = ${summary}.getBoundingClientRect();
+        return [x, y, width, height];
+      })()`;
+      await browser.evaluate(`${summary}.focus()`);
+      await browser.evaluate(`(() => { window.toolFeedback = [];
+        for (const type of ["transitionrun", "animationstart"]) ${summary}.addEventListener(type, event => {
+          window.toolFeedback.push([type, event.propertyName ?? event.animationName]);
+        }); })()`);
+      expect(await browser.evaluate(`document.getAnimations().some(a => a.effect?.target?.closest?.(".tool-details"))`)).toBe(false);
+      const closed = await browser.evaluate<number[]>(measure);
+      await capture(browser, `feedback-${mode}-01-closed`);
+      await browser.press("Enter");
+      await waitFor(browser, `${details}.open && !!${details}.querySelector(".tool-diff")`);
+      expect(await browser.evaluate(`${details}.querySelector(".tool-diff").textContent`)).toMatch(/-before display[\s\S]*\+after display/u);
+      expect(await browser.evaluate(`getComputedStyle(${details}.querySelector(".fold-body")).animationName`)).toBe("none");
+      const frame = `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`;
+      await browser.evaluate(frame);
+      const disclosure = await browser.evaluate<Reading["disclosure"]>(`({ duration: getComputedStyle(${chevron}).transitionDuration,
+        focus: document.activeElement === ${summary}, outline: getComputedStyle(${summary}).outlineStyle })`);
+      await capture(browser, `feedback-${mode}-02-open`);
+      const opened = await browser.evaluate<number[]>(measure);
+      emit({ type: "tool_execution_end", ...edit, isError: true, result: { content: [text("Edit was refused.")] } });
+      await waitFor(browser, `${details}.dataset.state === "error"`);
+      await browser.evaluate(frame);
+      const settlement = await browser.evaluate<string[][]>(`window.toolFeedback`);
+      await capture(browser, `feedback-${mode}-03-settlement`);
+      await browser.evaluate(`Promise.allSettled(document.getAnimations()
+        .filter(a => Number.isFinite(a.effect.getComputedTiming().endTime)).map(a => a.finished))`);
+      await capture(browser, `feedback-${mode}-04-settled`);
+      expect(await browser.evaluate(`${details}.open && document.activeElement === ${summary}`)).toBe(true);
+      const settled = await browser.evaluate<number[]>(measure);
+      await browser.press("Enter");
+      await waitFor(browser, `!${details}.open`);
+      await browser.press("Enter");
+      await waitFor(browser, `${details}.open`);
+      await browser.evaluate(frame);
+      const replayed = await browser.evaluate<number>(`window.toolFeedback.filter(([type]) => type === "animationstart").length`);
+      observations.push({ mode, disclosure, settlement, closed, opened, settled, replayed });
+    }, "en");
+  }
+  if (evidence) await Bun.write(join(evidence, "feedback-geometry.json"), JSON.stringify(observations, null, 2));
+  for (const { mode, disclosure, settlement, closed, opened, settled, replayed } of observations) {
+    expect(disclosure).toMatchObject({ focus: true, outline: "solid" });
+    expect(opened.slice(2)).toEqual(closed.slice(2));
+    expect(settled.slice(2)).toEqual(opened.slice(2));
+    if (mode === "normal") {
+      expect(parseFloat(disclosure.duration)).toBeGreaterThan(0);
+      expect(settlement.filter(([type]) => type === "transitionrun")).toContainEqual(["transitionrun", "transform"]);
+      expect(settlement.filter(([type]) => type === "animationstart")).toHaveLength(1);
+      expect(replayed).toBe(1);
+    } else {
+      expect(settlement).toEqual([]);
+      expect(replayed).toBe(0);
+    }
+  }
+}, 15000);
 
 browserTest("Featured cards show Todo changes and Agent prompt previews without opening source data", async () => {
   const changes = ["检查发布路由", "ghp_PrivateTodoTitle", "核对导航状态", "确认移动端主题", "验证键盘操作", "记录发布结论"];
@@ -907,11 +1197,13 @@ browserTest("Tool scenes render the connected wire as distinct workspaces withou
         details: { internal: "private-opaque-details" } })),
     ], async browser => {
       if (width === 390) {
+        await browser.evaluate(`(() => {
+          document.querySelectorAll(".tool-group, .tool-details").forEach(row => row.open = true);
+        })()`);
+        await waitFor(browser, `document.querySelector(".tool-file-change")?.innerText.includes("private-file-source")`);
         const shown = await browser.evaluate(`(() => {
           const rows = [...document.querySelectorAll(".tool-details")];
           const summaries = rows.map(row => row.querySelector("summary").innerText);
-          document.querySelectorAll(".tool-group").forEach(group => group.open = true);
-          rows.forEach(row => row.open = true);
           const [bash, ps, todo, memory, evaluate, ctx, file, agent, plugin] = rows;
           const visible = (row, token) => row.innerText.includes(token);
           const attached = (row, selector) => !!row.querySelector(selector)?.getClientRects().length;
@@ -925,7 +1217,8 @@ browserTest("Tool scenes render the connected wire as distinct workspaces withou
             memoryHidden: !visible(memory, "private-memory") && !attached(memory, ".tool-output"),
             execution: [evaluate, ctx].map(row => row.querySelector(".tool-summary").innerText),
             codeHidden: [evaluate, ctx].every(row => !visible(row, "-source") && !attached(row, ".tool-source pre")),
-            file: [file.querySelector(".tool-target")?.innerText, file.querySelector(".tool-result > p")?.innerText],
+            file: [file.querySelector(".tool-target")?.innerText, file.querySelector(".tool-diff")?.innerText,
+              attached(file, ".tool-file-receipt > summary") && !visible(file, "6 · 原生工具输出")],
             agent: agent.querySelector(".tool-summary")?.innerText,
             agentOutput: visible(agent, "7 · 原生工具输出"),
             repeatedLabels: [bash, ps, todo, memory, evaluate, ctx, file, agent].some(row => {
@@ -935,7 +1228,7 @@ browserTest("Tool scenes render the connected wire as distinct workspaces withou
                 return title && scene.innerText.includes(title);
               });
             }),
-            extraHidden: ![evaluate, ctx, file, plugin].some(row => /private-/.test(row.innerText)) &&
+            extraHidden: ![evaluate, ctx, plugin].some(row => /private-/.test(row.innerText)) &&
               !visible(agent, "private-agent-summary"),
             agentPrompt: agent.querySelector(".tool-agent-prompt")?.innerText,
             generic: !plugin.querySelector(".tool-scene") && visible(plugin, "generic-call-args") && visible(plugin, "8 · 原生工具输出"),
@@ -947,7 +1240,7 @@ browserTest("Tool scenes render the connected wire as distinct workspaces withou
           terminalOutput: [true, true], phases: [["核对主题", "核对输出"], ["记录截图"]],
           todoReceipt: true, memoryAudit: true, memoryHidden: true,
           execution: [expect.stringContaining("JavaScript"), expect.stringContaining("Python")], codeHidden: true,
-          file: ["src/界面/工具.ts", "文件变更回执"], agent: expect.stringMatching(/quick.*后台/s), agentOutput: true,
+          file: ["src/界面/工具.ts", "private-file-source", true], agent: expect.stringMatching(/quick.*后台/s), agentOutput: true,
           repeatedLabels: false, extraHidden: true, generic: true, agentPrompt: "private-agent-prompt",
         });
         for (const [selector, token] of [
@@ -955,9 +1248,11 @@ browserTest("Tool scenes render the connected wire as distinct workspaces withou
           ['[data-tool-kind="execution"] .tool-source > summary', "private-eval-source"],
           ['[data-tool-kind="context"] .tool-source > summary', "private-ctx-source"],
           ['[data-tool-kind="agent"] .tool-raw-args > summary', "private-agent-prompt"],
+          ['[data-tool-kind="modify"] .tool-file-receipt > summary', "6 · 原生工具输出"],
         ]) {
           await browser.evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`);
           await browser.press("Enter");
+          await waitFor(browser, `document.activeElement.parentElement.innerText.includes(${JSON.stringify(token)})`);
           expect(await browser.evaluate(`document.activeElement.parentElement.innerText.includes(${JSON.stringify(token)})`)).toBe(true);
           await browser.press("Enter");
         }
@@ -1018,13 +1313,13 @@ browserTest("Streaming terminal retains its viewport and finite signals respect 
     const shell = { toolCallId: "live-terminal", toolName: "bash", args: { command: "printf fixture" } };
     emit({ type: "tool_execution_start", ...shell });
     await waitFor(browser, `!!document.querySelector(".tool-details[data-state=running]")`);
-    const motion = () => browser.evaluate<string>(`getComputedStyle(document.querySelector(".tool-summary"), "::after").animationName`);
-    const entry = await motion();
-    expect(entry).not.toBe("none");
+    const motion = () => browser.evaluate<string>(`getComputedStyle(document.querySelector(".tool-state"), "::before").animationName`);
+    expect(await motion()).toBe("none");
     await browser.evaluate(`document.querySelector(".tool-summary").focus()`);
     await browser.press("Enter");
     emit({ type: "tool_execution_update", ...shell, partialResult: { content: [text(output)] } });
     await waitFor(browser, `document.querySelector(".tool-output").textContent.includes("47 stream-text")`);
+    expect(await motion()).toBe("none");
     await browser.evaluate(`(() => {
       const viewport = document.querySelector(".tool-output");
       viewport.focus();
@@ -1032,14 +1327,12 @@ browserTest("Streaming terminal retains its viewport and finite signals respect 
     })()`);
     emit({ type: "tool_execution_end", ...shell, result: { content: [text(`${output}\nfinal receipt`)] }, isError: true });
     await waitFor(browser, `document.querySelector(".tool-output").textContent.includes("final receipt")`);
-    const settlement = await motion();
-    expect(settlement).not.toBe(entry);
-    expect(settlement).not.toBe("none");
+    expect(await motion()).not.toBe("none");
     const retained = await browser.evaluate(`(() => {
       const viewport = document.querySelector(".tool-terminal .tool-output");
       return { focused: document.activeElement === viewport, scroll: [viewport?.scrollLeft, viewport?.scrollTop],
         state: viewport?.closest(".tool-details").dataset.state,
-        iterations: getComputedStyle(document.querySelector(".tool-summary"), "::after").animationIterationCount };
+        iterations: getComputedStyle(document.querySelector(".tool-state"), "::before").animationIterationCount };
     })()`);
     expect(retained).toEqual({ focused: true, scroll: [52, 96], state: "error", iterations: "1" });
     for (const feature of [{ name: "prefers-reduced-motion", value: "reduce" }, { name: "forced-colors", value: "active" }]) {

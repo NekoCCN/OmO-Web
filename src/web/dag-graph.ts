@@ -127,6 +127,7 @@ export function renderDagGraph(waves: DagWaves, openNode: (id: number) => void):
       const card = el("button", "dag-graph-node");
       card.type = "button";
       card.dataset.node = String(node.id);
+      card.setAttribute("aria-pressed", "false");
       const label = knownActivityState(node.state);
       if (label) card.dataset.state = node.state;
       card.style.left = scale(x);

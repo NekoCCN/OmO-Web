@@ -17,9 +17,10 @@ const executionTasks = childIds.map((task_id, index) => ({
     "Confirm the stored record is readable.", "This detail is available without opening the DAG."][index],
   agent_type: index === 2 ? undefined : "explore", category: index === 2 ? "quick" : undefined,
   execution_mode: index === 1 ? "process" : "in-process", model: `requested/model-${index}`,
-  effective_model: index === 0 ? { provider: "observed", model_id: "confirmed-v2", reasoning: "high" }
-    : index === 2 ? { provider: "another", model_id: "routed/v3" }
+  effective_model: index === 0 ? { provider: "observed", model_id: "confirmed-v2", reasoning: "high", reasoning_effort: "low" }
+    : index === 2 ? { provider: "another", model_id: "routed/v3", reasoning_effort: " medium ", variant: "configured-placeholder" }
     : index === 3 ? { provider: "rejected provider", model_id: "unverified-v1" } : undefined,
+  resolved_model: { provider: "resolved", model_id: "configuration", reasoning: "max" },
   prompt: privateText, response: privateText,
 }));
 const mixedStates = ["completed", "failed", "running", "paused", "skipped", "blocked", "pending", "scheduled", "completed"];
@@ -103,6 +104,31 @@ for await (const line of createInterface({ input: process.stdin })) {
           description: "The report is readable, but its identity was not supplied.",
         }] : [])];
         respond({ parent_session_id: owner, tasks });
+      } else if (request.name === "omo.task.output" && execution) {
+        const index = childIds.indexOf(request.data.task_id);
+        const expectedMode = index === 1 && target.name === "Current fixture" ? "tail" : "full";
+        if (index === -1 || request.data.mode !== expectedMode ||
+          (expectedMode === "tail" ? request.data.tail_lines !== 12 : request.data.tail_lines !== undefined)) {
+          respond({}, "fixture_unexpected_rpc");
+          break;
+        }
+        const reads = target.outputReads ??= new Map();
+        const revision = (reads.get(index) ?? 0) + 1;
+        reads.set(index, revision);
+        const progress = target.name !== "Current fixture" ? "Other session visible progress"
+          : index === 1 ? `Equation progress read ${revision}` : `Fixture child ${index + 1} visible answer`;
+        const recent = [`assistant: ${progress}\nVerified multiline continuation`, "tool: read"];
+        const previous = Array.from({ length: 8 }, (_, i) => `assistant: Follow-up record ${i + 1}`);
+        respond({
+          kind: "transcript", mode: expectedMode, source: "event-log", truncated: index === 1,
+          snapshot: { task_id: childIds[index], parent_session_id: owner,
+            status: expectedMode === "tail" ? "running" : "completed",
+            ...(expectedMode === "full" ? { final_response: progress } : {}),
+            ...(index === 1 ? { effective_model: { provider: "observed", model_id: "equations-v1", reasoning_effort: "low" } } : {}),
+            error_message: privateText, authorization: privateText },
+          transcript: [...(expectedMode === "tail" ? [...previous, ...recent.toReversed()] : [...recent, ...previous]),
+            "error: native diagnostic", `assistant: ${privateText}`].join("\n"),
+        });
       } else if (request.name === "omo.memory.status") {
         respond({ schemaVersion: 1, journal: { sessionId: owner, totalSteps: 8, reflectedSteps: 5 } });
       } else if (target.name === "Older fixture") {

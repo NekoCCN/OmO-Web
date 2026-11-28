@@ -3,6 +3,7 @@ import type { Wire } from "./dom.ts";
 import { tr } from "./locale.ts";
 import { attachmentLink } from "./tool-attachment.ts";
 import { projectToolCard, renderToolCard } from "./tool-card.ts";
+import { boundedRaw, fileChange } from "./tool-file-diff.ts";
 import { ToolGroupView } from "./tool-group-view.ts";
 import { createToolScene, toolOutputLabels } from "./tool-scenes.ts";
 import { recapTool, toolGlyphs } from "./tool-semantics.ts";
@@ -72,6 +73,10 @@ export class ToolDisplay {
   private lastName?: string;
   private lastArgs?: unknown;
   private lastOutput?: unknown;
+  private lastRawDiff = "";
+  private renderFileBody?: () => void;
+  private fileKey?: readonly unknown[];
+  private fileRawArgs: unknown;
   private group?: ToolGroupView;
   private attachment?: HTMLAnchorElement;
 
@@ -98,6 +103,14 @@ export class ToolDisplay {
     this.body.append(this.identity);
     this.details.append(summary, this.body);
     this.node.append(this.details);
+    this.details.addEventListener("toggle", () => {
+      if (this.details.open) this.renderFileBody?.();
+      else if (this.fileKey) {
+        this.scene?.file?.render();
+        this.fileKey = undefined;
+      }
+    });
+    this.rawArgs.addEventListener("toggle", () => this.renderFileBody?.());
   }
 
   get open(): boolean { return this.details.open; }
@@ -134,7 +147,12 @@ export class ToolDisplay {
     const name = str(call?.name) || trace?.name || str(result?.toolName);
     const args = call?.arguments === undefined ? trace?.args : call.arguments;
     const output = result?.content ?? trace?.output;
-    const state = toolState(call, trace, result);
+    const recap = recapTool(name, args);
+    const { kind, label, operation, target, preview, group } = recap;
+    const callId = call ? str(call.id) : trace?.id ?? str(result?.toolCallId);
+    const attributed = Boolean(callId && result?.role === "toolResult" && result.toolCallId === callId && result.toolName === name);
+    const reported = toolState(call, trace, result);
+    const state = kind === "modify" && reported === "success" && (!attributed || result?.isError !== false) ? "unknown" : reported;
     const attachment = name === "send_file" && state === "success" && result?.role === "toolResult" &&
       result.toolName === name && result.isError === false ? attachmentLink(sessionId, result.content) : undefined;
     if (attachment?.href !== this.attachment?.href || attachment?.textContent !== this.attachment?.textContent) {
@@ -143,8 +161,6 @@ export class ToolDisplay {
       if (attachment) this.node.append(attachment);
     }
     const stateLabel = state === "unknown" && result ? tr("状态未知", "Unknown status") : states[state].label;
-    const recap = recapTool(name, args);
-    const { kind, label, operation, target, preview, group } = recap;
     const kindChanged = this.details.dataset.toolKind !== kind;
     if (kindChanged) {
       this.details.dataset.toolKind = kind;
@@ -157,6 +173,12 @@ export class ToolDisplay {
       this.argsSection.remove();
       this.rawArgs.remove();
       this.scene = createToolScene(kind, this.outputSection);
+      this.scene?.file?.receipt.addEventListener("toggle", () => this.renderFileBody?.());
+      this.fileKey = undefined;
+      this.fileRawArgs = undefined;
+      this.lastOutput = undefined;
+      this.lastRawDiff = "";
+      this.output.replaceChildren();
       this.body.classList.toggle("tool-generic", !this.scene);
       if (this.scene) {
         this.rawArgs.append(this.args);
@@ -191,24 +213,62 @@ export class ToolDisplay {
     if (inputChanged) {
       this.scene?.update?.(recap);
       this.argsSection.hidden = this.rawArgs.hidden = args === undefined;
-      const code = this.args.firstElementChild;
-      const formatted = pretty(args);
-      if (code && code.textContent !== formatted) code.textContent = formatted;
+      if (kind === "modify") this.args.firstElementChild?.replaceChildren();
+      else this.showArgs(pretty(args));
+      this.fileRawArgs = undefined;
       this.lastArgs = args;
       this.lastName = name;
     }
-    if (this.lastOutput !== output) {
+    const file = this.scene?.file;
+    if (file) {
+      const evidence = object(state === "success" && attributed ? result?.fileChange : undefined);
+      const rawDiff = str(evidence.patch) || str(evidence.diff);
+      const key = [name, args, rawDiff, evidence.omitted];
+      this.renderFileBody = () => {
+        if (!this.details.open) return;
+        if (!this.fileKey || key.some((value, index) => value !== this.fileKey?.[index])) {
+          this.fileKey = key;
+          file.render(fileChange(name, args, evidence));
+        }
+        if (this.rawArgs.open && this.fileRawArgs !== args) {
+          this.showArgs(boundedRaw(args) ?? tr("原始参数过大，未显示。", "Raw arguments omitted: too large."));
+          this.fileRawArgs = args;
+        }
+        if (file.receipt.open) this.showOutput(output, state, result, boundedRaw(rawDiff) ?? "");
+      };
+      this.renderFileBody();
+    } else {
+      this.renderFileBody = undefined;
+      this.showOutput(output, state, result);
+    }
+  }
+
+  private showArgs(formatted: string): void {
+    const code = this.args.firstElementChild;
+    if (code && code.textContent !== formatted) code.textContent = formatted;
+  }
+
+  private showOutput(output: unknown, state: keyof typeof states, result?: Wire, rawDiff?: string): void {
+    if (this.lastOutput !== output || this.lastRawDiff !== (rawDiff ?? "")) {
       const content = typeof output === "string" ? [{ type: "text", text: output }] : list(output);
+      const omit = rawDiff !== undefined && (content.length > 32 || boundedRaw(output) === undefined);
       const top = this.output.scrollTop;
       const left = this.output.scrollLeft;
-      this.output.replaceChildren(...content.flatMap(value => {
+      this.output.replaceChildren(...(omit ? [el("p", "small muted", tr("原始回执过大，未显示。", "Raw receipt omitted: too large."))] : content.flatMap(value => {
         const node = this.renderOutputPart(object(value));
         if (node?.tagName === "PRE") node.removeAttribute("tabindex");
         return node ?? [];
-      }));
+      })));
+      if (rawDiff) {
+        const block = codeBlock(rawDiff);
+        block.removeAttribute("tabindex");
+        block.setAttribute("aria-label", tr("原始回执差异", "Raw result diff"));
+        this.output.append(block);
+      }
       this.output.scrollTop = top;
       this.output.scrollLeft = left;
       this.lastOutput = output;
+      this.lastRawDiff = rawDiff ?? "";
     }
     this.output.hidden = !this.output.childElementCount;
     this.outputLabel.hidden = this.output.hidden;

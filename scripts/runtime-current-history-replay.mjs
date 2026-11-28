@@ -221,7 +221,7 @@ export async function runReplay({
 
   async function ensureTerminalDAG() {
     await tab("dag");
-    await visible(liveDag, "Older matches are unknown");
+  await visible(liveDag, "No match in the last 256 runs");
     assert.doesNotMatch(await text(liveDag), /Run [12] ·/);
     await assertCollapsed(dag);
     await toggle(dag);

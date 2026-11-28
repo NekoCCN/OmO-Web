@@ -7,7 +7,7 @@ const chromium = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.whi
 const browserTest = test.skipIf(!chromium || typeof Bun.WebView !== "function");
 type Evaluate = <T>(run: (ctor: typeof Transcript) => T) => Promise<Awaited<T>>;
 
-async function withTranscript(run: (evaluate: Evaluate, browser: Bun.WebView) => Promise<void>) {
+async function withTranscript(run: (evaluate: Evaluate, browser: Bun.WebView) => Promise<void>, language?: "en") {
   const bundle = await Bun.build({ entrypoints: ["src/web/transcript.ts"], target: "browser" });
   const script = bundle.outputs[0];
   if (!bundle.success || !script) throw new Error("Could not bundle the transcript browser fixture");
@@ -16,14 +16,75 @@ async function withTranscript(run: (evaluate: Evaluate, browser: Bun.WebView) =>
     routes: {
       "/": () => new Response(Bun.file("public/index.html")),
       "/styles.css": () => new Response(Bun.file("public/styles.css")),
+      "/workbench.css": () => new Response(Bun.file("public/workbench.css")),
       "/app.js": () => new Response(script),
     },
   });
   await using browser = new Bun.WebView({ backend: { type: "chrome", path: chromium, url: false }, width: 1440, height: 900 });
+  if (language) {
+    await browser.navigate("about:blank");
+    await browser.cdp("Page.addScriptToEvaluateOnNewDocument", {
+      source: `localStorage.setItem("omo-web-language", ${JSON.stringify(language)});`,
+    });
+  }
   await browser.navigate(server.url.href);
   const evaluate: Evaluate = browserRun => browser.evaluate(`import("/app.js").then(({ Transcript }) => (${browserRun.toString()})(Transcript))`);
   await run(evaluate, browser);
 }
+
+browserTest("An off-screen live Assistant header pauses its ornament without changing the English role or restarting", async () => {
+  await withTranscript(async evaluate => {
+    const reading = await evaluate(async Transcript => {
+      const root = document.querySelector<HTMLElement>("#messages");
+      const scroller = document.querySelector<HTMLElement>("#transcript");
+      const empty = document.querySelector<HTMLElement>("#no-messages");
+      const section = document.querySelector<HTMLElement>("#active-session");
+      if (!root || !scroller || !empty || !section) throw new Error("Missing transcript markup");
+      section.hidden = false;
+      const transcript = new Transcript(root, scroller, empty);
+      const entries = Array.from({ length: 55 }, (_, index) => ({
+        key: `entry:${index}`, message: { role: "user", content: `Earlier message ${index}` },
+      }));
+      entries.push({ key: "live", message: { role: "assistant", content: "Live reply text." } });
+      transcript.render(entries, "live", new Map(), true);
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const ornament = root.querySelector(".message-writing:not([hidden])");
+      const role = ornament?.parentElement?.querySelector(".speaker");
+      const prose = ornament?.closest("article")?.querySelector(".prose");
+      if (!ornament || !role || !prose) throw new Error("Cannot find the live header");
+      const visibility = (visible: boolean) => new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          observer.disconnect();
+          reject(new Error(`The live header did not become ${visible ? "visible" : "off-screen"}`));
+        }, 2000);
+        const observer = new MutationObserver(check);
+        function check() {
+          if (ornament?.hasAttribute("data-in-view") !== visible) return;
+          clearTimeout(timer);
+          observer.disconnect();
+          resolve();
+        }
+        observer.observe(ornament, { attributes: true, attributeFilter: ["data-in-view"] });
+        check();
+      });
+      await visibility(true);
+      const animation = ornament.getAnimations({ subtree: true })[0];
+      const range = document.createRange();
+      range.selectNodeContents(role);
+      const before = { role: role.textContent, cue: ornament.textContent, fragments: range.getClientRects().length,
+        clearOfBody: ornament.getBoundingClientRect().right <= prose.getBoundingClientRect().left +
+          parseFloat(getComputedStyle(prose).paddingInlineStart) };
+      scroller.scrollTop = 0;
+      await visibility(false);
+      const paused = getComputedStyle(ornament, "::after").animationPlayState === "paused";
+      scroller.scrollTop = scroller.scrollHeight;
+      await visibility(true);
+      return { ...before, paused, resumed: ornament.getAnimations({ subtree: true })[0] === animation &&
+        getComputedStyle(ornament, "::after").animationPlayState === "running" };
+    });
+    expect(reading).toEqual({ role: "Assistant", cue: "Writing", fragments: 1, clearOfBody: true, paused: true, resumed: true });
+  }, "en");
+});
 
 browserTest("Chromium mounts only recent history and keeps the reading boundary on keyboard expansion", async () => {
   await withTranscript(async (evaluate, browser) => {

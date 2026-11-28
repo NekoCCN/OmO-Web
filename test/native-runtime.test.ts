@@ -46,6 +46,115 @@ async function create(app: Awaited<ReturnType<typeof startApp>>, cwd: string) {
   return new URL(`/api/sessions/${session.id}/native-runtime`, app.url);
 }
 
+const taskOutput = z.object({ status: z.literal("ok"), taskStatus: z.literal("completed"),
+  hostTruncated: z.literal(true), filtered: z.literal(true), coverage: z.literal("full"),
+  effectiveModel: z.object({ provider: z.string(), modelId: z.string(), reasoning: z.string() }).optional(),
+  rows: z.array(z.object({ kind: z.enum(["assistant", "tool", "final"]), text: z.string() })),
+  previous: z.string().optional(), next: z.string().optional() });
+
+async function childUrl(app: Awaited<ReturnType<typeof startApp>>, cwd: string) {
+  const summary = await create(app, cwd);
+  const { tasks: { rows: [first] } } = z.object({ tasks: z.object({ rows: z.array(z.object({ key: z.string() })) }) })
+    .parse(await (await fetch(summary)).json());
+  if (!first) throw new Error("fixture did not return a selectable child");
+  return new URL(`${summary.pathname}/task/${first.key}/output`, app.url);
+}
+
+test("task output is opt-in, bounded, fixed-mode and projects no Native metadata or ambiguous error continuation", async () => {
+  await usingApp("select-output", async ({ app, cwd, log }) => {
+    const url = await childUrl(app, cwd);
+    expect(await readFile(log, "utf8")).not.toContain("omo.task.output");
+    const bad = new URL(url);
+    bad.search = "?mode=full";
+    expect((await fetch(bad)).status).toBe(400);
+    const unauthorizedKey = new URL(url.href.replace(/[a-f0-9]{64}(?=\/output$)/u, "9".repeat(64)));
+    expect(await (await fetch(unauthorizedKey)).json()).toEqual({ status: "not_found" });
+    const { token } = z.object({ token: z.string() }).parse(await (await fetch(new URL("/api/bootstrap", app.url))).json());
+    expect((await fetch(url, { method: "POST", headers: { Origin: app.url.origin, "X-OmO-Token": token } })).status).toBe(405);
+    expect(await readFile(log, "utf8")).not.toContain("omo.task.output");
+    const response = await fetch(url);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const text = await response.text();
+    expect(Buffer.byteLength(text)).toBeLessThan(8192);
+    expect(text).not.toMatch(/PRIVATE-DO-NOT-RETURN|native-private|st_12345678|requested_model|error_message/);
+    const page = taskOutput.parse(JSON.parse(text));
+    expect(page.effectiveModel).toEqual({ provider: "fixture", modelId: "observed", reasoning: "medium" });
+    expect(page.rows.slice(0, 3)).toEqual([{ kind: "final", text: "Final fixture" },
+      { kind: "assistant", text: "First progress\nSecond progress line" }, { kind: "tool", text: "read" }]);
+    expect(page.next).toBeDefined();
+    const second = new URL(url);
+    second.searchParams.set("cursor", page.next ?? "");
+    const next = taskOutput.parse(await (await fetch(second)).json());
+    expect(next.previous).toBeDefined();
+    const back = new URL(url);
+    back.searchParams.set("cursor", next.previous ?? "");
+    expect(taskOutput.parse(await (await fetch(back)).json())).toEqual(page);
+    expect(next.rows).not.toEqual(page.rows);
+    expect((await readFile(log, "utf8")).split("\n").filter(line => line.includes("omo.task.output")).map(line => {
+      const { sessionId, data } = JSON.parse(line);
+      return { sessionId, data };
+    })).toEqual([{ sessionId: "rpc-private-route", data: { task_id: "st_12345678", mode: "full" } }]);
+  });
+});
+
+test.each(["select-output-foreign", "select-output-other-task", "select-output-release", "select-output-missing"])(
+  "task output %s discards content rather than trusting the receipt", async mode => {
+    await usingApp(mode, async ({ app, cwd }) => {
+      expect(await (await fetch(await childUrl(app, cwd))).json()).toEqual(owned);
+    });
+  });
+
+test.each([
+  ["select-output-duplicate", { status: "malformed" }],
+  ["select-output-other-list", owned],
+] as const)("task output %s refuses an unverifiable roster before asking for output", async (mode, result) => {
+  await usingApp(mode, async ({ app, cwd, log }) => {
+    expect(await (await fetch(await childUrl(app, cwd))).json()).toEqual(result);
+    expect(await readFile(log, "utf8")).not.toContain("omo.task.output");
+  });
+});
+
+test("cached child pages are refused after the workspace identity changes", async () => {
+  await usingApp("select-output", async ({ app, cwd, log }) => {
+    const url = await childUrl(app, cwd);
+    const page = taskOutput.parse(await (await fetch(url)).json());
+    expect(page.next).toBeDefined();
+    url.searchParams.set("cursor", page.next ?? "");
+    const calls = await readFile(log, "utf8");
+    await rename(cwd, `${cwd}-original`);
+    await mkdir(cwd);
+    expect((await fetch(url)).status).toBe(403);
+    expect(await readFile(log, "utf8")).toBe(calls);
+  });
+});
+
+test("a child page cursor cannot mix revisions", async () => {
+  await usingApp("select-output-changing", async ({ app, cwd }) => {
+    const url = await childUrl(app, cwd);
+    const page = taskOutput.parse(await (await fetch(url)).json());
+    const updated = taskOutput.parse(await (await fetch(url)).json());
+    expect(updated.rows[0]?.text).toBe("Final fixture 2");
+    url.searchParams.set("cursor", page.next ?? "");
+    expect(await (await fetch(url)).json()).toEqual({ status: "stale" });
+  });
+});
+
+test("a running child explicitly refreshes the bounded recent Native window", async () => {
+  await usingApp("select-output-running", async ({ app, cwd, log }) => {
+    const url = await childUrl(app, cwd);
+    for (const i of [1, 2]) {
+      expect(await (await fetch(url)).json()).toEqual({ status: "ok", taskStatus: "running", coverage: "recent",
+        hostTruncated: true, filtered: false,
+        rows: [{ kind: "assistant", text: `Recently checked item ${i}\nProgress: verification underway` },
+          { kind: "tool", text: "read" }],
+      });
+    }
+    expect((await readFile(log, "utf8")).split("\n").filter(line => line.includes("omo.task.output"))
+      .map(line => JSON.parse(line).data)).toEqual(Array(2).fill({ task_id: "st_12345678", mode: "tail", tail_lines: 12 }));
+  });
+});
+
 test("native runtime GET projects nonempty data with fixed RPCs and no native strings", async () => {
   await usingApp("current", async ({ app, cwd, log }) => {
     const url = await create(app, cwd);
