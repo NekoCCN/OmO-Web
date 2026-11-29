@@ -155,3 +155,13 @@ browserTest("browser preserves drafts and identity on timing updates and submits
     ],
   });
 });
+test("extension notifications project bounded public text without becoming dialogs", () => {
+  const frame = { type: "extension_ui_request", method: "notify", id: "native-notice",
+    message: "Usage: /mode [standard | bot | omo]", notifyType: "warning", unrelated: "not public" };
+  expect(browserEvent(frame)).toEqual({ type: "extension_ui_request", method: "notify",
+    message: frame.message, notifyType: "warning" });
+  expect(dialog(frame)).toBeUndefined();
+  expect(browserEvent({ ...frame, private: true })).toBeUndefined();
+  expect(browserEvent({ ...frame, secret: true })).toBeUndefined();
+  expect(browserEvent({ ...frame, message: "x".repeat(10_000) })?.message).toHaveLength(2000);
+});

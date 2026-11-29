@@ -108,6 +108,7 @@ type RequestChange =
   | { readonly type: "timing"; readonly ids: readonly string[]; readonly timing: Wire }
   | { readonly type: "resolve"; readonly ids: readonly string[] };
 type View = {
+  extensionNotice?: { message: string; level: string };
   session: Session; status: "inactive" | "loading" | "ready" | "failed"; error: string; state: Wire;
   reads: AbortController;
   messages: TranscriptEntry[]; liveKey: string; tools: Map<string, ToolTrace>; requests: Map<string, Wire>;
@@ -1262,6 +1263,10 @@ function renderView(): void {
   todo.title = currentTodo && pendingTodo ? tr(`${task}；另有 ${pendingTodo} 项待处理`, `${task} · ${pendingTodo} more pending`) : task;
   notice(box("compose-error"), (commandMode ? draft.commandError : draft.error) || view.optionsError ||
     (!manager.open && release?.status === "failed" ? release.error : ""));
+  const extensionNotice = box("extension-notice");
+  extensionNotice.classList.toggle("warning", view.extensionNotice?.level === "warning");
+  extensionNotice.classList.toggle("error", view.extensionNotice?.level === "error");
+  notice(extensionNotice, view.extensionNotice?.message);
   interactions.render(view.requests, online && !pending, (id, answer) => answerRequest(view, id, answer));
   renderQuestionShortcut(view.requests);
   completion.render(view.options.commands, online && !blocked && !pending);
@@ -1791,7 +1796,9 @@ function onEvent(event: Wire): void {
       break;
     }
     case "extension_ui_request":
-      receiveRequest(view, event);
+      if (event.method === "notify") {
+        view.extensionNotice = { message: str(event.message), level: str(event.notifyType) };
+      } else receiveRequest(view, event);
       break;
     case "ui_request_pending":
       receiveRequest(view, event.request);
@@ -1871,6 +1878,7 @@ function onEvent(event: Wire): void {
       scheduleSnapshot(view);
       break;
     case "session_replaced":
+      view.extensionNotice = undefined;
       resetRuntimeHistories();
       resetTranscriptBinding(view);
       view.status = "loading";
@@ -2050,6 +2058,7 @@ async function sendCommand(view: View): Promise<void> {
     if (current?.session.id === id && draft.commandMode === (textField === "commandText")) prompt.value = "";
   };
   draft.commandStatus = undefined;
+  view.extensionNotice = undefined;
   const parsed = parseBuiltinInput(text);
   if (parsed.kind === "malformed" || parsed.kind === "tui-only") {
     fail(parsed.kind === "malformed" ? parsed.message

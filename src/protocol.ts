@@ -197,8 +197,15 @@ export function browserEvent(value: WireObject): WireObject | undefined {
       return { ...pick(value, ["type", "toolName", "toolCallId", "args", "isError"]),
         ...(result.content === undefined ? {} : { result: message(result, false) }) };
     }
-    case "extension_ui_request":
+    case "extension_ui_request": {
+      if (value.method === "notify") {
+        if (value.secret === true || value.private === true || value.privateInput ||
+          typeof value.message !== "string" || !value.message.trim()) return;
+        const notifyType = value.notifyType === "warning" || value.notifyType === "error" ? value.notifyType : "info";
+        return { type: value.type, method: "notify", message: value.message.slice(0, 2000), notifyType };
+      }
       return dialog(value);
+    }
     case "question_updated": {
       if (value.secret === true || value.private === true || value.privateInput) return;
       const full = dialog(value);

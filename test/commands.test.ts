@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { startApp } from "../src/server.ts";
 import { Sessions } from "../src/sessions.ts";
 import type { Engine } from "../src/engine.ts";
+import { seedOpenedSessions } from "./opened-session-fixture.ts";
 
 const fixture = fileURLToPath(new URL("./command-engine-fixture.ts", import.meta.url));
 const cleanups: (() => Promise<void>)[] = [];
@@ -203,3 +204,73 @@ describe("Sessions.nativeSessionId", () => {
     expect(await sessions.nativeSessionId(created.id)).toBeUndefined();
   });
 });
+
+const chromium = process.env.OMO_HANDOFF_CHROMIUM;
+const planningGuide = process.env.OMO_WEB_TEST_PLANNING_GUIDE;
+
+test.skipIf(!chromium || !planningGuide)("planning-guide reports mode changes and warnings in Chromium without a Native turn", async () => {
+  if (!chromium || !planningGuide) throw new Error("Set the Chromium executable and planning-guide extension path.");
+  const root = await mkdtemp(join(tmpdir(), "omo-web-mode-test-"));
+  const profile = join(root, "agent");
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const app = await startApp({
+    dataDir: join(root, "web"), cliAgentDir: profile, workspaces: [root], port: 0,
+    engineCommand: ["env", "-i", `PATH=${process.env.PATH ?? "/usr/bin:/bin"}`, `HOME=${root}`,
+      `OMO_CODING_AGENT_DIR=${profile}`, "omo", "--mode", "rpc", "--multi-session", "--session-runtime", "in-process",
+      "--offline", "--no-approve", "--no-extensions", "--extension", planningGuide],
+  });
+  try {
+    const boot = await (await fetch(new URL("/api/bootstrap", app.url))).json();
+    const created = await fetch(new URL("/api/sessions", app.url), {
+      method: "POST", headers: { Origin: app.url.origin, "X-OmO-Token": boot.token, "Content-Type": "application/json" },
+      body: JSON.stringify({ cwd: root }),
+    });
+    expect(created.status).toBe(201);
+    const { session: { id } } = await created.json();
+    const url = app.url.href;
+    using view = new Bun.WebView({ backend: { type: "chrome", url: false, path: chromium }, width: 1440, height: 900 });
+    await seedOpenedSessions(view, url, [id]);
+    await view.navigate(url);
+    await view.evaluate(`new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => { clearInterval(timer); reject(new Error("Session row not visible")); }, 5000);
+      const timer = setInterval(() => {
+        const link = document.querySelector('#session-list .session-link[data-session="${id}"]');
+        if (link?.getClientRects().length) { clearTimeout(timeout); clearInterval(timer); link.click(); resolve(); }
+      }, 30);
+    })`);
+    await view.evaluate(`new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => { clearInterval(timer); reject(new Error("Composer not ready")); }, 5000);
+      const timer = setInterval(() => {
+        const node = document.querySelector("#prompt");
+        if (!node.disabled && node.getClientRects().length) { clearTimeout(timeout); clearInterval(timer); resolve(); }
+      }, 30);
+    })`);
+    for (const [input, text, warning] of [
+      ["/mode", "Session mode: omo", false],
+      ["/mode standard", "Session mode: standard", false],
+      ["/mode wrong", "Usage: /mode [standard | bot | omo]", true],
+      ["/mode", "Session mode: standard", false],
+    ] as const) {
+      await view.evaluate(`(() => {
+        const prompt = document.querySelector("#prompt");
+        prompt.value = ${JSON.stringify(input)};
+        prompt.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await view.click("#send-command:not(:disabled)");
+      expect(await view.evaluate(`new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          clearInterval(timer); reject(new Error("Missing Native notice: " + document.querySelector("#compose-error").textContent));
+        }, 4000);
+        const timer = setInterval(() => {
+          const node = document.querySelector("#extension-notice");
+          if (!node.hidden && node.getClientRects().length && node.textContent === ${JSON.stringify(text)}) {
+            clearTimeout(timeout); clearInterval(timer); resolve(node.classList.contains("warning"));
+          }
+        }, 30);
+      })`)).toBe(warning);
+    }
+    const snapshot = await (await fetch(new URL(`/api/sessions/${id}`, app.url))).json();
+    expect(snapshot.messages).toEqual([]);
+    expect(snapshot.state.isStreaming).toBe(false);
+  } finally { await app.stop(); }
+}, 20_000);
