@@ -15,6 +15,7 @@ import { renderCapabilities, renderLocalCompatibility } from "./capabilities.ts"
 import { canShowSnapshot, renderJournal, renderRuntimePane, runtimeTaskIndex } from "./runtime-summary.ts";
 import type { DagRuntimeOptions } from "./runtime-summary.ts";
 import { createTaskOutput } from "./task-output.ts";
+import { createTaskControls } from "./task-controls.ts";
 import { focusExecution, revealDagNode } from "./dag-readout.ts";
 import { dagNodeLabel } from "./dag-graph.ts";
 import { createBackground } from "./background.ts";
@@ -1721,9 +1722,11 @@ function onEvent(event: Wire): void {
   const view = current;
   if (!view || event.sessionId !== view.session.id) return;
   if (view.status !== "ready" && view.status !== "loading") return;
-  if (type === "extension_event" && event.name === "terminal_monitor_state") {
-    background.monitor(object(event.data));
-    return;
+  if (type === "extension_event") {
+    if (event.name === "terminal_monitor_state") { background.monitor(object(event.data)); return; }
+    if (event.name === "terminal_monitor_ended") { background.ended(object(event.data)); return; }
+    if (event.name === "terminal_background_age") { background.shell(object(event.data)); return; }
+    if (event.name === "omo.terminal.background") { background.shellRoster(object(event.data)); return; }
   }
   if (type === "generation_speed") {
     if (rememberGenerationSpeed(view, event.generationSpeed)) renderLiveDetailsActivity(view);
@@ -2601,9 +2604,11 @@ let branchData: Wire | undefined;
 let memoryData: Wire | undefined;
 let nativeData: { tasks: Wire; dag: Wire; memory: Wire; taskIndex: ReturnType<typeof runtimeTaskIndex>; snapshot?: Wire } | undefined;
 const taskOutput = createTaskOutput();
-const background = createBackground(box("runtime-background"), api, path => Boolean(current &&
+const taskControls = createTaskControls();
+const canManageTask = (path: string) => Boolean(current &&
   current.status === "ready" && current.session.active && !current.session.archived && connection === "online" &&
-  !sessionTransitionPending(current.session.id) && sessionPath(current.session.id) === path));
+  !sessionTransitionPending(current.session.id) && sessionPath(current.session.id) === path);
+const background = createBackground(box("runtime-background"), api);
 type DagScope = "current" | "history";
 type DagTarget = { readonly scope: DagScope; readonly key: string; readonly node: number; readonly taskKey: string; readonly label: string };
 const observedDagNodes = { current: new Map<string, readonly DagTarget[]>(), history: new Map<string, readonly DagTarget[]>() };
@@ -2667,6 +2672,7 @@ function resetRuntimeHistories(): void {
 function invalidateNativeBinding(): void {
   background.unavailable();
   taskOutput.reset();
+  taskControls.reset();
   runtimeRequest?.abort();
   dagRequest?.abort();
   activityRequest?.abort();
@@ -2740,6 +2746,7 @@ function selectDetailsView(tab: HTMLButtonElement, load = true): void {
   }
   if (tab.id !== "runtime-open-subagents") {
     taskOutput.reset();
+    taskControls.reset();
     const row = box("runtime-subagent").querySelector<HTMLDetailsElement>(".task-run[open]");
     if (row) row.open = false;
   }
@@ -2855,6 +2862,7 @@ function closeDetails(restoreFocus = true): void {
   inspector.close();
   background.reset();
   taskOutput.reset();
+  taskControls.reset();
   detailsRequest?.abort();
   detailsRequest = undefined;
   runtimeRequest?.abort();
@@ -3234,12 +3242,18 @@ function renderNativeDetails(view: View): void {
   const snapshot = fallback ? data.snapshot ?? "waiting" : undefined;
   const targets = taskDagTargets();
   taskOutput.keep(key => data.taskIndex.has(key));
+  taskControls.keep(key => data.taskIndex.has(key));
   const active = document.activeElement;
   const outputFocus = active instanceof HTMLElement && active.closest("#runtime-subagent .task-output") ? active : undefined;
   replaceRuntimeRuns(box("runtime-subagent"), renderRuntimePane("tasks", data.tasks, { snapshot, taskJump: key => {
     const target = targets.get(key);
     return target ? { label: target.label, open: () => openLinkedDag(view, target) } : undefined;
   }, taskOutput: key => (detail, host, actions, setModel) => {
+    const path = sessionPath(view.session.id);
+    taskControls.bind(key, detail, actions,
+      () => current === view && canManageTask(path) && nativeData?.taskIndex.has(key) === true,
+      (action, signal) => api.request(`${path}/background/actions`, action, signal, 200),
+      () => { if (current === view && nativePanel() === "tasks") loadNativeDetails(view); });
     taskOutput.bind(key, detail, host, actions, setModel, async (key, cursor, request) => {
       const signal = AbortSignal.any([request, AbortSignal.timeout(28_000)]);
       const query = cursor ? `?${new URLSearchParams({ cursor })}` : "";

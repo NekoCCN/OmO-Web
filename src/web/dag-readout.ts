@@ -1,6 +1,6 @@
 import { button, el, fold, list, num, object, str } from "./dom.ts";
 import type { Wire } from "./dom.ts";
-import { MAX_DAG_NODES, dagNodeLabel, elapsedText, executionTime, executionTimeFacts, executionTimes, readDagWaves, renderDagGraph } from "./dag-graph.ts";
+import { MAX_DAG_NODES, dagNodeLabel, elapsedText, executionText, executionTime, executionTimeFacts, executionTimes, readDagWaves, renderDagGraph } from "./dag-graph.ts";
 import type { DagNode } from "./dag-graph.ts";
 import { knownActivityState, timeText } from "./native-activity.ts";
 import { tr, uiLocale } from "./locale.ts";
@@ -22,7 +22,7 @@ export type TaskExecution = {
   readonly effectiveModel: string;
   readonly reasoning: string;
 };
-type Fact = readonly [label: string, value: string];
+type Fact = readonly [label: string, value: string | HTMLElement, direction?: "ltr"];
 export type TaskDagLink = { readonly label: string; readonly open: () => void };
 export type DagTaskLinks = {
   readonly task: (key: string) => TaskExecution | undefined;
@@ -31,17 +31,20 @@ export type DagTaskLinks = {
 
 function executionFacts(items: readonly Fact[]): HTMLElement {
   const facts = el("dl", "capability-list small numerical break");
-  for (const [label, value] of items) {
+  for (const [label, value, direction] of items) {
     const row = el("div");
-    row.append(el("dt", "", label), el("dd", value ? "" : "muted", value || tr("未报告", "Not reported")));
+    const cell = el("dd", value ? "" : "muted");
+    cell.append(typeof value === "string" && value && direction ? executionText(value, direction)
+      : value || tr("未报告", "Not reported"));
+    row.append(el("dt", "", label), cell);
     facts.append(row);
   }
   return facts;
 }
 
 function modelFacts(task?: TaskExecution): readonly Fact[] {
-  return [[tr("生效模型", "Effective model"), task?.effectiveModel ?? ""],
-    ...(task?.reasoning ? [[tr("推理档位", "Reasoning"), task.reasoning] as const] : [])];
+  return [[tr("生效模型", "Effective model"), task?.effectiveModel ?? "", "ltr"],
+    ...(task?.reasoning ? [[tr("推理档位", "Reasoning"), task.reasoning, "ltr"] as const] : [])];
 }
 
 export function taskExecution(row: Wire): TaskExecution {
@@ -58,8 +61,16 @@ export function executionState(state: string, label = stateLabel(state)): HTMLEl
   return chip;
 }
 
-function routeOf(row: Wire): string {
-  return [str(row.agent), str(row.category)].filter(Boolean).join(" · ");
+function routeMeta(agent: string, category: string, labels: boolean): HTMLElement | "" {
+  if (!agent && !category) return "";
+  const route = el("span");
+  for (const [id, label] of [[agent, tr("代理：", "Agent: ")], [category, tr("类别：", "Category: ")]] as const) {
+    if (!id) continue;
+    if (route.hasChildNodes()) route.append(" · ");
+    if (labels) route.append(label);
+    route.append(executionText(id, "ltr"));
+  }
+  return route;
 }
 
 function taskElapsed(row: Wire): string {
@@ -67,45 +78,92 @@ function taskElapsed(row: Wire): string {
 }
 
 export function taskMeta(row: Wire): HTMLElement {
-  const text = [routeOf(row), taskElapsed(row)].filter(Boolean).join(" · ");
-  const meta = el("p", "execution-meta small muted numerical", text);
-  meta.hidden = !text;
+  const route = routeMeta(str(row.agent), str(row.category), false);
+  const elapsed = taskElapsed(row);
+  const meta = el("p", "execution-meta small muted numerical");
+  if (route) meta.append(route);
+  if (elapsed) meta.append(route ? ` · ${elapsed}` : elapsed);
+  meta.hidden = !route && !elapsed;
   return meta;
 }
 
+const rosterScrolls = new WeakMap<HTMLDetailsElement, number>();
 export function taskDetail(row: Wire, heading: readonly [string, string], link?: {
   readonly key: string;
   readonly dag?: TaskDagLink;
   readonly bindOutput?: BindTaskOutput;
 }): HTMLDetailsElement {
   const task = taskExecution(row);
-  const agent = str(row.agent);
-  const category = str(row.category);
-  const routes = [agent ? tr(`代理：${agent}`, `Agent: ${agent}`) : "",
-    category ? tr(`类别：${category}`, `Category: ${category}`) : ""].filter(Boolean);
-  const action = link?.dag ? button(tr(`DAG：${link.dag.label}`, `DAG: ${link.dag.label}`), link.dag.open, "task-dag-jump")
-    : undefined;
-  const description = task.description ? el("p", "small break", task.description) : undefined;
-  const facts = (observed: TaskExecution) => executionFacts([
-    [tr("路由", "Route"), routes.join(" · ")], [tr("执行方式", "Execution mode"), str(row.executionMode)],
-    [tr("请求模型", "Requested model"), task.configuredModel], ...modelFacts(observed),
+  const action = link?.dag ? button(tr("DAG 节点", "DAG node"), link.dag.open, "task-dag-jump") : undefined;
+  if (action && link?.dag) action.setAttribute("aria-label", tr(`DAG 节点：${link.dag.label}`, `DAG node: ${link.dag.label}`));
+  const description = task.description ? el("p", "task-description break", task.description) : undefined;
+  if (description) description.dir = "auto";
+  const model = (observed: TaskExecution) => executionFacts(modelFacts(observed));
+  let report = model(task);
+  const metadata = fold(tr("执行明细", "Execution metadata"), executionFacts([
+    [tr("路由", "Route"), routeMeta(str(row.agent), str(row.category), true)],
+    [tr("执行方式", "Execution mode"), str(row.executionMode), "ltr"],
+    [tr("请求模型", "Requested model"), task.configuredModel, "ltr"],
     [tr("创建", "Created"), timeText(row.createdAt)], [tr("更新", "Updated"), timeText(row.updatedAt)],
     [tr("记录时长", "Recorded span"), taskElapsed(row)], ...(!link?.dag ? [[tr("DAG 节点", "DAG node"), tr("未核验", "Unverified")] as const] : []),
-  ]);
-  let report = facts(task);
+  ]));
+  metadata.className = "task-metadata";
   const output = link?.bindOutput ? el("div", "task-output-host") : undefined;
   const actions = el("div", "row execution-actions");
-  if (action) actions.append(action);
-  const detail = fold("", ...(description ? [description] : []), report, actions, ...(output ? [output] : []));
+  const navigation = el("div", "row row--between task-reader-navigation");
+  const back = button(tr("返回名册", "Back to agents"), closeReader, "button--quiet task-back");
+  navigation.append(back, ...(action ? [action] : []));
+  const detail = fold("", navigation, ...(description ? [description] : []), report, actions, ...(output ? [output] : []), metadata);
   const label = el("span", "execution-heading");
-  label.append(el("strong", "", heading[0]), executionState(str(row.status), heading[1]));
-  detail.querySelector("summary")?.append(label, taskMeta(row));
+  const name = el("strong");
+  name.append(executionText(heading[0]));
+  label.append(name, executionState(str(row.status), heading[1]));
+  const summary = detail.querySelector("summary")!;
+  summary.append(label, taskMeta(row));
   detail.className = "task-run";
   detail.name = "native-subagent-task";
   if (link) detail.dataset.taskKey = link.key;
+  const scroller = () => detail.closest<HTMLElement>("#details-scroll");
+  summary.addEventListener("click", event => {
+    if (detail.open) {
+      event.preventDefault();
+      closeReader();
+    } else {
+      const top = scroller()?.scrollTop;
+      if (top !== undefined) rosterScrolls.set(detail, top);
+      detail.open = true;
+      event.preventDefault();
+      focusExecution(summary);
+    }
+  });
+  detail.addEventListener("keydown", event => {
+    if (!detail.open || event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+    event.preventDefault();
+    closeReader();
+  });
+  function closeReader() {
+    detail.open = false;
+    const scroll = scroller();
+    const rosterScroll = rosterScrolls.get(detail);
+    if (scroll && rosterScroll !== undefined) scroll.scrollTop = rosterScroll;
+    summary.focus({ preventScroll: true });
+    summary.scrollIntoView({ block: "nearest" });
+  }
+  const old = link && document.querySelector<HTMLDetailsElement>(`#runtime-subagent .task-run[open][data-task-key="${link.key}"]`);
+  if (old) {
+    const rosterScroll = rosterScrolls.get(old);
+    if (rosterScroll !== undefined) rosterScrolls.set(detail, rosterScroll);
+    metadata.open = old.querySelector<HTMLDetailsElement>(".task-metadata")?.open === true;
+    const focused = document.activeElement;
+    const control = old.contains(focused) && (focused?.matches(".task-back") ? back
+      : focused?.matches(".task-metadata > summary") ? metadata.querySelector("summary") : undefined);
+    if (control) queueMicrotask(() => {
+      if (detail.open && document.activeElement === summary && control.getClientRects().length) control.focus({ preventScroll: true });
+    });
+  }
   if (output) link?.bindOutput?.(detail, output, actions, effectiveModel => {
     const observed = taskExecution({ effectiveModel });
-    const next = facts(observed.effectiveModel ? observed : task);
+    const next = model(observed.effectiveModel ? observed : task);
     report.replaceWith(next);
     report = next;
   });
@@ -121,6 +179,124 @@ const dagSelections = new WeakMap<HTMLElement, {
   select: (id: number, focus: boolean, origin?: HTMLElement) => void;
   clear: () => void;
 }>();
+
+type CanvasRun = {
+  readonly run: HTMLDetailsElement;
+  readonly opener: HTMLButtonElement;
+  readonly map: HTMLElement;
+  readonly setWide: (wide: boolean) => void;
+};
+
+function compactCanvasAnchor(map: HTMLElement): HTMLElement | undefined {
+  const selected = map.querySelector<HTMLElement>('.dag-graph-node[aria-pressed="true"]');
+  if (selected) return selected;
+  if (!map.scrollLeft && !map.scrollTop) return;
+  const { left, top } = map.getBoundingClientRect();
+  const right = left + map.clientWidth, bottom = top + map.clientHeight;
+  let partial: HTMLElement | undefined;
+  for (const card of map.querySelectorAll<HTMLElement>(".dag-graph-node")) {
+    const bounds = card.getBoundingClientRect();
+    if (bounds.left >= left && bounds.right <= right && bounds.top >= top && bounds.bottom <= bottom) return card;
+    if (!partial && bounds.right > left && bounds.left < right && bounds.bottom > top && bounds.top < bottom) partial = card;
+  }
+  return partial;
+}
+
+function frameExpandedCanvas(map: HTMLElement, anchor?: HTMLElement) {
+  let left = 0, top = 0;
+  if (anchor) {
+    const { offsetLeft, offsetTop, offsetWidth, offsetHeight } = anchor;
+    if (offsetLeft + offsetWidth > map.clientWidth) left = offsetLeft;
+    if (offsetTop + offsetHeight > map.clientHeight) top = offsetTop + offsetHeight - map.clientHeight;
+  }
+  map.scrollTo({ left, top, behavior: "instant" });
+}
+
+function canvasPresentation(inspector: HTMLDialogElement, panel: HTMLElement, back: HTMLButtonElement,
+  title: HTMLElement, scroll: HTMLElement) {
+  let active: { key: string; scope: HTMLElement; view: CanvasRun; top: number; mapLeft: number; mapTop: number } | undefined;
+  const same = (run: HTMLDetailsElement) => active?.key === run.dataset.dagKey &&
+    active?.scope === run.closest("#runtime-dag-current, #runtime-dag-history");
+  function close(restore: boolean) {
+    const previous = active;
+    if (!previous) return;
+    active = undefined;
+    const { run, opener, map, setWide } = previous.view;
+    const focus = document.activeElement;
+    inspector.removeAttribute("data-dag-wide");
+    run.removeAttribute("data-dag-wide-run");
+    back.hidden = true;
+    title.textContent = tr("运行详情", "Run details");
+    setWide(false);
+    if (inspector.open && (restore || focus === back)) {
+      const tab = inspector.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+      (opener.getClientRects().length ? opener : tab)?.focus({ preventScroll: true });
+      scroll.scrollTop = previous.top;
+      map.scrollTo(previous.mapLeft, previous.mapTop);
+    }
+  }
+  back.addEventListener("click", () => close(true));
+  inspector.addEventListener("keydown", event => {
+    if (!active || event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+    event.preventDefault();
+    close(true);
+  });
+  const reconcile = () => {
+    if (!active) return;
+    const run = active.scope.querySelector<HTMLDetailsElement>(`.dag-run[data-dag-key="${active.key}"]`);
+    if (!inspector.open || panel.hidden || run?.open !== true ||
+      active.scope.matches("details:not([open])") ||
+      run.querySelector(".dag-content > .dag-readout, .dag-graph-view:not(:has(.dag-graph-map))")) close(false);
+    else if (!run.hasAttribute("data-dag-wide-run")) run.setAttribute("data-dag-wide-run", "");
+  };
+  // The inspector replaces run rows on a scoped refresh; its tabs and scope roots stay mounted.
+  const observer = new MutationObserver(reconcile);
+  observer.observe(inspector, { attributes: true, attributeFilter: ["open"] });
+  observer.observe(panel, { subtree: true, childList: true, attributes: true, attributeFilter: ["open", "hidden"] });
+  return {
+    bind(view: CanvasRun) {
+      const { run, opener, map, setWide } = view;
+      if (active && same(run)) {
+        active.view = view;
+        run.setAttribute("data-dag-wide-run", "");
+        setWide(true);
+      }
+      opener.addEventListener("click", () => {
+        const key = run.dataset.dagKey;
+        const scope = run.closest<HTMLElement>("#runtime-dag-current, #runtime-dag-history");
+        if (!key || !scope || !inspector.open || panel.hidden || !run.open) return;
+        if (active && same(run)) return close(true);
+        close(false);
+        const anchor = compactCanvasAnchor(map);
+        active = { key, scope, view, top: scroll.scrollTop, mapLeft: map.scrollLeft, mapTop: map.scrollTop };
+        run.setAttribute("data-dag-wide-run", "");
+        inspector.setAttribute("data-dag-wide", "");
+        back.hidden = false;
+        title.textContent = tr("DAG 画布", "DAG canvas");
+        setWide(true);
+        scroll.scrollTop = 0;
+        frameExpandedCanvas(map, anchor);
+        back.focus({ preventScroll: true });
+      });
+    },
+  };
+}
+
+const canvasPresentations = new WeakMap<HTMLDialogElement, ReturnType<typeof canvasPresentation>>();
+function bindCanvas(view: CanvasRun) {
+  const panel = view.run.closest<HTMLElement>("#runtime-dag");
+  const inspector = panel?.closest<HTMLDialogElement>("dialog");
+  const back = inspector?.querySelector<HTMLButtonElement>("#dag-canvas-back");
+  const title = inspector?.querySelector<HTMLElement>("#details-title");
+  const scroll = inspector?.querySelector<HTMLElement>("#details-scroll");
+  if (!inspector || !panel || !back || !title || !scroll) { view.opener.hidden = true; return; }
+  let presentation = canvasPresentations.get(inspector);
+  if (!presentation) {
+    presentation = canvasPresentation(inspector, panel, back, title, scroll);
+    canvasPresentations.set(inspector, presentation);
+  }
+  presentation.bind(view);
+}
 
 export function revealDagNode(root: HTMLElement, id: number, focus: boolean): void {
   const view = root.querySelector<HTMLElement>(".dag-graph-view");
@@ -175,10 +351,14 @@ function waveSection(index: number): HTMLElement {
 
 function nodeDetail(node: DagNode, lookup: ReadonlyMap<number, DagNode>, links?: DagTaskLinks): HTMLDetailsElement {
   const line = el("div", "stack stack--tight");
-  const route = node.agent ? tr(`代理：${node.agent}`, `Agent: ${node.agent}`)
-    : node.category ? tr(`类别：${node.category}`, `Category: ${node.category}`) : "";
+  const route = routeMeta(node.agent, node.category, true);
   const attempt = node.attempt === undefined ? "" : tr(`尝试次数：${counts.format(node.attempt)}`, `Attempts: ${counts.format(node.attempt)}`);
-  if (route || attempt) line.append(el("p", "small muted break", [route, attempt].filter(Boolean).join(" · ")));
+  if (route || attempt) {
+    const meta = el("p", "small muted break numerical");
+    if (route) meta.append(route);
+    if (attempt) meta.append(route ? ` · ${attempt}` : attempt);
+    line.append(meta);
+  }
   const upstream = node.upstream.flatMap(id => {
     const parent = lookup.get(id);
     return parent ? [parent] : [];
@@ -186,23 +366,31 @@ function nodeDetail(node: DagNode, lookup: ReadonlyMap<number, DagNode>, links?:
   const downstream = [...lookup.values()].filter(child => child.upstream.includes(node.id));
   const dependency = (nodes: readonly DagNode[], label: string) => {
     const row = el("p", "small break");
-    row.append(el("strong", "", label), nodes.map(dagNodeLabel).join(tr("、", ", ")) || tr("无", "None"));
+    row.append(el("strong", "", label));
+    if (!nodes.length) row.append(tr("无", "None"));
+    for (const [index, related] of nodes.entries()) {
+      if (index) row.append(tr("、", ", "));
+      row.append(executionText(dagNodeLabel(related)));
+    }
     return row;
   };
   line.append(dependency(upstream, tr("依赖：", "Depends on: ")), dependency(downstream, tr("后续：", "Feeds: ")));
   const task = node.taskKey ? links?.task(node.taskKey) : undefined;
   const report = executionFacts([
-    [tr("配置模型", "Configured model"), node.configuredModel],
-    ...(task?.configuredModel ? [[tr("任务请求模型", "Task requested model"), task.configuredModel] as const] : []),
+    [tr("配置模型", "Configured model"), node.configuredModel, "ltr"],
+    ...(task?.configuredModel ? [[tr("任务请求模型", "Task requested model"), task.configuredModel, "ltr"] as const] : []),
     ...modelFacts(task), ...executionTimeFacts(node.times),
   ]);
-  const action = task && links ? button(task.title ? tr(`子代理：${task.title}`, `Agent: ${task.title}`)
-    : tr("打开子代理", "Open agent"), () => links.openTask(node.taskKey), "node-task-jump")
+  const action = task && links ? button(tr("打开子代理", "Open agent"), () => links.openTask(node.taskKey), "node-task-jump")
     : el("p", "small muted", tr("未核验子代理关联", "Agent link unverified"));
-  const detail = fold("", line,
-    ...(task?.description ? [el("p", "small break", task.description)] : []), report, action);
+  if (task?.title && links) action.setAttribute("aria-label", tr(`打开子代理：${task.title}`, `Open agent: ${task.title}`));
+  const description = task?.description ? el("p", "dag-node-description small break", task.description) : undefined;
+  if (description) description.dir = "auto";
+  const detail = fold("", line, ...(description ? [description] : []), report, action);
   const heading = el("span", "execution-heading");
-  heading.append(el("strong", "", dagNodeLabel(node)), executionState(node.state));
+  const name = el("strong");
+  name.append(executionText(dagNodeLabel(node)));
+  heading.append(name, executionState(node.state));
   detail.querySelector("summary")?.append(heading);
   detail.className = "runtime-execution";
   detail.dataset.selectedNode = String(node.id);
@@ -241,7 +429,8 @@ function unverifiedWaves(data: Wire, content: HTMLElement): void {
     tr("运行未提供可显示的波次。", "This run did not report any waves to display.")));
 }
 
-export function dagView(data: Wire, links?: DagTaskLinks, listedName = ""): { root: HTMLElement; nodes: readonly DagNode[] } {
+export function dagView(data: Wire, links: DagTaskLinks, listedName: string,
+  run: HTMLDetailsElement): { root: HTMLElement; nodes: readonly DagNode[] } {
   const content = el("div", "dag-graph-view stack stack--tight");
   const details = el("details", "dag-graph-text");
   const summary = el("summary", "small", tr("按波次查看节点", "Nodes by wave"));
@@ -254,8 +443,8 @@ export function dagView(data: Wire, links?: DagTaskLinks, listedName = ""): { ro
     const clear = () => {
       selection.replaceChildren();
       for (const control of content.querySelectorAll('[aria-pressed="true"]')) control.setAttribute("aria-pressed", "false");
-      for (const edge of content.querySelectorAll("[data-related]")) edge.removeAttribute("data-related");
-      content.querySelector(".dag-graph-map")?.removeAttribute("data-selection");
+      for (const related of graphMap.querySelectorAll(".dag-graph-node[data-related]")) related.removeAttribute("data-related");
+      highlightEdges();
     };
     const select = (id: number, focus: boolean, origin?: HTMLElement) => {
       const node = lookup.get(id);
@@ -272,9 +461,9 @@ export function dagView(data: Wire, links?: DagTaskLinks, listedName = ""): { ro
       clear();
       graphControl?.setAttribute("aria-pressed", "true");
       readout.querySelector(`[data-node-select="${id}"]`)?.setAttribute("aria-pressed", "true");
-      content.querySelector(".dag-graph-map")?.setAttribute("data-selection", "");
-      for (const edge of content.querySelectorAll(`path[data-from="${id}"], path[data-to="${id}"]`)) {
-        edge.setAttribute("data-related", "");
+      highlightEdges(id);
+      for (const relative of [...node.upstream, ...nodes.filter(child => child.upstream.includes(id)).map(child => child.id)]) {
+        content.querySelector(`.dag-graph-node[data-node="${relative}"]`)?.setAttribute("data-related", "");
       }
       const detail = nodeDetail(node, lookup, links);
       const title = detail.querySelector("summary");
@@ -285,14 +474,22 @@ export function dagView(data: Wire, links?: DagTaskLinks, listedName = ""): { ro
         if (target) focusExecution(target);
       });
       selection.append(detail);
-      if (focus && title) focusExecution(title);
+      if (focus && title) {
+        title.focus({ preventScroll: true });
+        const split = graphMap.hasAttribute("data-wide") && matchMedia("(width > 1000px)").matches;
+        title.scrollIntoView({ block: split ? "nearest" : "start", inline: "nearest" });
+      }
     };
     dagSelections.set(content, { select, clear });
     const runCounts = nodeStates(nodes);
     const waveCount = tr(`${counts.format(waves.length)} 个波次`, `${counts.format(waves.length)} ${waves.length === 1 ? "wave" : "waves"}`);
-    content.append(el("p", "small break dag-verified-roster", [
+    const header = el("div", "row row--between dag-graph-toolbar");
+    const opener = el("button", "button dag-canvas-open", tr("展开画布", "Expand canvas"));
+    opener.type = "button";
+    header.append(el("p", "small break dag-verified-roster", [
       waveCount, completedText(runCounts.get("completed") ?? 0, nodes.length),
-    ].join(" · ")));
+    ].join(" · ")), opener);
+    content.append(header);
     const name = str(data.name);
     if (name && name !== listedName) content.append(el("p", "small metric-label break", name));
     const times = executionTimeFacts(executionTimes(data));
@@ -312,13 +509,30 @@ export function dagView(data: Wire, links?: DagTaskLinks, listedName = ""): { ro
       section.append(items);
       readout.append(section);
     }
+    const { map: graphMap, setWide, highlightEdges } = renderDagGraph(waves, node => {
+      const task = node.taskKey ? links.task(node.taskKey) : undefined;
+      if (task?.effectiveModel) return { label: tr("生效", "Effective"), value: task.effectiveModel };
+      if (task?.configuredModel) return { label: tr("请求", "Requested"), value: task.configuredModel };
+      if (node.configuredModel) return { label: tr("配置", "Configured"), value: node.configuredModel };
+      return { label: tr("模型未报告", "Model unreported"), value: "" };
+    }, (id, origin) => dagSelections.get(content)?.select(id, true, origin));
+    const workspace = el("div", "dag-graph-workspace");
+    workspace.append(graphMap, selection);
+    details.append(summary, readout);
+    content.append(details, workspace);
+    bindCanvas({ run, opener, map: graphMap, setWide: wide => {
+      setWide(wide);
+      if (wide) workspace.after(details);
+      else workspace.before(details);
+    } });
   } else {
     content.append(el("p", "small muted", tr("无法验证完整拓扑", "Topology unverified")));
     unverifiedWaves(data, readout);
   }
-  details.open = !waves;
-  details.append(summary, readout);
-  content.append(details);
-  if (waves) content.append(renderDagGraph(waves, (id, origin) => dagSelections.get(content)?.select(id, true, origin)), selection);
+  if (!waves) {
+    details.open = true;
+    details.append(summary, readout);
+    content.append(details);
+  }
   return { root: content, nodes };
 }

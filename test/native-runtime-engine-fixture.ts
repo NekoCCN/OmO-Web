@@ -111,6 +111,55 @@ for await (const line of createInterface({ input: process.stdin })) {
         console.log(JSON.stringify({ type: "extension_event", name: "terminal_monitor_state",
           sessionId: route,
           data: { activeCount: 1, monitors: [{ id: "bash_1", description: "watch checks", paused: false, startedAtMs: 1_710_000_000_000 }] } }));
+      } else if (mode === "select-task-unavailable-monitor" && !monitorsSent) {
+        monitorsSent = true;
+        console.log(JSON.stringify({ type: "extension_event", name: "terminal_monitor_state",
+          sessionId: route,
+          data: { activeCount: 1, monitors: [{ id: "bash_1", description: "watch checks", paused: false, startedAtMs: 1_710_000_000_000 }] } }));
+      } else if (mode === "select-monitor-ended" && !monitorsSent) {
+        monitorsSent = true;
+        console.log(JSON.stringify({ type: "extension_event", name: "terminal_monitor_ended",
+          sessionId: route,
+          data: { id: "bash_1", description: "watch checks", startedAtMs: 1_710_000_000_000,
+            endedAtMs: 1_710_000_060_000, reason: "exit", exitCode: 0, fireCount: 3,
+            command: secret, filter: secret } }));
+      } else if (mode === "select-monitor-ended-disposed" && !monitorsSent) {
+        monitorsSent = true;
+        console.log(JSON.stringify({ type: "extension_event", name: "terminal_monitor_ended",
+          sessionId: route,
+          data: { id: "bash_1", description: "watch checks", startedAtMs: 1_710_000_000_000,
+            endedAtMs: 1_710_000_060_000, reason: "disposed", exitCode: null, fireCount: 0 } }));
+      } else if (mode === "select-background-age" && !monitorsSent) {
+        monitorsSent = true;
+        console.log(JSON.stringify({ type: "extension_event", name: "terminal_background_age",
+          sessionId: route,
+          data: { kind: "running", id: "bash_7", description: "sleep 60", command: secret,
+            startedAtMs: 1_710_000_000_000, ageMs: 600_000, ageMinutes: 10, autoReapMinutes: null,
+            stop: { tool: "kill_bash", args: { bash_id: "bash_7" } } } }));
+      } else if (mode === "select-background-age-invalid" && !monitorsSent) {
+        monitorsSent = true;
+        console.log(JSON.stringify({ type: "extension_event", name: "terminal_background_age",
+          sessionId: route,
+          data: { kind: "running", id: "bash_7", description: "sleep 60",
+            startedAtMs: 1_710_000_000_000, ageMs: 600_000, ageMinutes: 10, autoReapMinutes: null,
+            stop: { tool: "kill_bash", args: { bash_id: "bash_9" } } } }));
+      } else if (mode === "select-terminal-replace" && monitorsSent && !monitorsReplaced && taskLists === 2) {
+        monitorsReplaced = true;
+        console.log(JSON.stringify({ type: "session_replaced", sessionId: route }));
+      } else if (mode === "select-terminal-replace" && !monitorsSent) {
+        monitorsSent = true;
+        console.log(JSON.stringify({ type: "extension_event", name: "terminal_monitor_state",
+          sessionId: route,
+          data: { activeCount: 1, monitors: [{ id: "bash_1", description: "watch checks", paused: false, startedAtMs: 1_710_000_000_000 }] } }));
+        console.log(JSON.stringify({ type: "extension_event", name: "terminal_monitor_ended",
+          sessionId: route,
+          data: { id: "bash_1", description: "watch checks", startedAtMs: 1_710_000_000_000,
+            endedAtMs: 1_710_000_060_000, reason: "exit", exitCode: 0, fireCount: 1 } }));
+        console.log(JSON.stringify({ type: "extension_event", name: "terminal_background_age",
+          sessionId: route,
+          data: { kind: "running", id: "bash_7", description: "sleep 60",
+            startedAtMs: 1_710_000_000_000, ageMs: 600_000, ageMinutes: 10, autoReapMinutes: null,
+            stop: { tool: "kill_bash", args: { bash_id: "bash_7" } } } }));
       } else if (mode === "select-monitor-invalid" && !monitorsSent) {
         monitorsSent = true;
         console.log(JSON.stringify({ type: "extension_event", name: "terminal_monitor_state",
@@ -237,7 +286,9 @@ for await (const line of createInterface({ input: process.stdin })) {
           ? [row, { ...sibling, task_id: taskId }]
           : mode === "select-task-truncated" ? [row, ...Array.from({ length: 255 }, (_, i) =>
             ({ ...sibling, task_id: `st_${i.toString(16).padStart(8, "0")}` }))] : [row, sibling, unobserved];
-        reply(mode === "configured-unavailable" || mode === "select-task-unavailable" ? { kind: "unavailable", reason: secret }
+        reply(mode === "select-shell-malformed-tasks" ? { parent_session_id: durable, tasks: null }
+          : mode === "configured-unavailable" || mode === "select-task-unavailable" ||
+            mode === "select-task-unavailable-monitor" ? { kind: "unavailable", reason: secret }
           : { parent_session_id: mode === "foreign-task" || mode === "select-task-foreign" ||
               mode === "select-monitor-foreign" ||
               (mode === "select-output-other-list" && taskLists > 1) ? secret : durable,
@@ -346,6 +397,22 @@ for await (const line of createInterface({ input: process.stdin })) {
           journal: { sessionId: mode === "foreign-memory" ? secret : durable, totalSteps: 8,
             reflectedSteps: mode === "invalid-memory" ? secret : 5 },
           reflection: { lastOutcome: secret, backlogSteps: 3 }, sync: { url: secret }, nextCursor: secret });
+      } else if (cmd.name === "omo.terminal.background.get" && Object.keys(data).length === 0) {
+        if (mode === "select-shell-empty") { reply({ status: "ok", activeCount: 0, items: [] }); break; }
+        if (mode === "select-shell-invalid") { reply({ status: "ok", activeCount: 2,
+          items: [{ id: "bash_9", description: "a", startedAtMs: 1 },
+            { id: "bash_9", description: "b", startedAtMs: 2, command: secret }] }); break; }
+        if (mode === "select-shell-capped") { reply({ status: "ok", activeCount: 300,
+          items: Array.from({ length: 300 }, (_, i) => ({ id: `bash_${i}`,
+            description: `job ${i}`, startedAtMs: 1_710_000_000_000 + i, command: secret })) }); break; }
+        if (mode === "select-shell-roster" || mode === "select-shell-malformed-tasks" || mode === "select-background-age" ||
+            (mode === "select-terminal-replace" && openings <= 1)) {
+          reply({ status: "ok", activeCount: 2,
+            items: [{ id: "bash_7", description: "sleep 60", startedAtMs: 1_710_000_000_000, command: secret },
+              { id: "bash_9", description: "probe sleep", startedAtMs: 1_710_000_001_000, command: secret }] });
+          break;
+        }
+        reply({ status: "no_snapshot" });
       } else {
         reply({}, "fixture_unexpected_rpc");
       }

@@ -1,6 +1,13 @@
 .dag-graph-view,
-.dag-graph-map {
+.dag-graph-map,
+.dag-graph-workspace {
   min-inline-size: 0;
+}
+
+.dag-graph-workspace {
+  display: grid;
+  gap: var(--s2);
+  align-items: start;
 }
 
 .dag-graph-map {
@@ -10,6 +17,17 @@
   border: var(--stroke) solid var(--line);
   border-radius: var(--r1);
   background: var(--page);
+}
+
+.dag-graph-map[data-wide] { max-block-size: 48dvh; }
+.dag-graph-map[data-wide] > .dag-graph-canvas { margin-inline: 0; }
+
+@media (width > 1000px) {
+  .dag-graph-map[data-wide] { max-block-size: 68dvh; }
+  .dag-graph-workspace:has(.dag-graph-map[data-wide] + .dag-selected-node:not(:empty)) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, var(--inspector-width));
+    gap: var(--s4);
+  }
 }
 
 .dag-graph-map:focus-visible {
@@ -23,6 +41,8 @@
 }
 
 .dag-graph-edges {
+  --dag-edge-ink: var(--edge);
+  --dag-edge-selected-ink: var(--accent);
   position: absolute;
   inset: 0;
   inline-size: 100%;
@@ -32,14 +52,14 @@
 
 .dag-graph-edges > path {
   fill: none;
-  stroke: var(--edge);
+  stroke: var(--dag-edge-ink);
   stroke-width: var(--stroke);
   stroke-linejoin: round;
 }
 
-.dag-graph-edges marker path { fill: context-stroke; }
-.dag-graph-map[data-selection] .dag-graph-edges > path:not([data-related]) { stroke: var(--line); }
-.dag-graph-edges > path[data-related] { stroke: var(--accent); stroke-width: var(--focus); }
+.dag-graph-edges marker path { fill: var(--dag-edge-ink); }
+.dag-graph-edges marker[data-related] path { fill: var(--dag-edge-selected-ink); }
+.dag-graph-edges > path[data-related] { stroke: var(--dag-edge-selected-ink); stroke-width: var(--focus); }
 
 .dag-graph-wave,
 .dag-graph-node {
@@ -47,45 +67,90 @@
 }
 
 .dag-graph-wave {
-  left: var(--s3);
   background: var(--page);
   color: var(--muted);
   font-size: var(--caption);
   line-height: 1.2;
 }
 
+.dag-graph-wave-progress { display: none; white-space: nowrap; }
+.dag-graph-map[data-wide] .dag-graph-wave {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--s2);
+  padding-block: var(--s1) var(--s2);
+  border-block-end: var(--stroke) solid var(--line);
+}
+.dag-graph-map[data-wide] .dag-graph-wave-progress { display: inline; }
+.dag-graph-map[data-wide] .dag-graph-wave.dag-wave-running strong { color: var(--accent); }
+
 .dag-graph-node {
   display: grid;
   align-content: center;
-  justify-items: center;
-  gap: 0;
-  padding: var(--s1);
+  gap: var(--s1);
+  padding: var(--s2);
   border: var(--stroke) solid var(--line);
   border-radius: var(--r1);
   background: var(--surface);
   color: var(--ink);
   font-size: var(--small);
   line-height: 1.25;
+  text-align: start;
 }
 
-.dag-graph-node strong {
+.dag-graph-node strong { font-weight: 650; }
+.dag-graph-node :is(strong, .dag-graph-node-model, .dag-graph-node-route) {
   max-inline-size: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.dag-graph-node:hover { background: var(--hover); }
+.dag-graph-map[data-wide] .dag-graph-node strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (hover: hover) {
+  .dag-graph-node:hover { border-color: var(--edge); background: var(--hover); }
+}
 .dag-graph-node:active { background: var(--selection-surface); }
+.dag-graph-node[data-related] { background: var(--inset); }
 .dag-graph-node[aria-pressed="true"],
 .dag-node-choice[aria-pressed="true"] { background: var(--selection-surface); }
 .dag-graph-node[aria-pressed="true"] strong,
-.dag-node-choice[aria-pressed="true"] strong { color: var(--accent); text-decoration: underline; }
+.dag-node-choice[aria-pressed="true"] strong {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: .15em;
+}
 .dag-graph-node:focus-visible { outline-offset: calc(-1 * var(--focus)); }
-.dag-graph-node span { color: var(--muted); font-size: var(--caption); }
-.dag-graph-node[data-state="running"] span { color: var(--accent); }
-.dag-graph-node[data-state="completed"] span { color: var(--success); }
-.dag-graph-node[data-state="failed"] span { color: var(--error); }
+.dag-graph-node :is(.dag-graph-node-status, .dag-graph-node-model, .dag-graph-node-route) {
+  color: var(--muted);
+  font-size: var(--caption);
+}
+.dag-graph-map:not([data-wide]) .dag-graph-node-route { display: none; }
+.dag-graph-node-status { display: flex; align-items: center; gap: var(--s1); }
+.dag-graph-node-status::before {
+  content: "";
+  flex: none;
+  inline-size: var(--s1);
+  block-size: var(--s1);
+  border: var(--stroke) solid currentColor;
+  border-radius: var(--pill);
+}
+.dag-graph-node[data-state="running"] .dag-graph-node-status { color: var(--accent); }
+.dag-graph-node[data-state="completed"] .dag-graph-node-status { color: var(--success); }
+.dag-graph-node[data-state="failed"] .dag-graph-node-status { color: var(--error); }
+.dag-graph-node:is([data-state="running"], [data-state="completed"], [data-state="failed"]) .dag-graph-node-status::before {
+  background: currentColor;
+}
 .dag-graph-node:is([data-state="skipped"], [data-state="cancelled"]) { border-style: dashed; }
+.dag-canvas-open { font-size: var(--small); }
+#details-dialog[data-dag-wide] .dag-canvas-open { display: none; }
+#details-dialog:modal .dag-canvas-open { min-block-size: var(--touch); }
 .dag-graph-text > summary {
   cursor: pointer;
   min-block-size: var(--control);
@@ -204,6 +269,43 @@
 :is(.runtime-execution, .task-run, .dag-run) > summary:active { background: var(--selection-surface); }
 .runtime-execution > .fold-body,
 .task-run > .fold-body { padding: var(--s2); }
+.runtime-execution > summary,
+.task-run > summary { color: var(--ink); }
+:is(.runtime-execution, .task-run[open]) > summary .execution-heading strong {
+  font-weight: 650;
+  line-height: 1.4;
+  text-wrap: balance;
+}
+:is(.runtime-execution, .task-run[open]) > summary .execution-heading strong > bdi:dir(rtl) {
+  display: block;
+  text-align: start;
+  text-wrap: wrap;
+}
+.task-run[open] > summary .execution-heading strong { font-size: var(--h3); }
+#runtime-subagent .execution-roster:has(.task-run[open]) > li:not(:has(.task-run[open])) { display: none; }
+#runtime-subagent .execution-roster:has(.task-run[open]) > li { padding: 0; border: 0; }
+.task-reader-navigation { border-block-end: var(--stroke) solid var(--line); padding-block-end: var(--s2); }
+.task-reader-navigation .button,
+.task-output-actions .button { font-size: var(--small); }
+:is(.task-description, .dag-node-description) { line-height: 1.5; text-wrap: pretty; }
+.dag-selected-node .capability-list,
+.task-run .capability-list { border-block-start: var(--stroke) solid var(--line); }
+.dag-selected-node .capability-list > div,
+.task-run .capability-list > div {
+  grid-template-columns: minmax(0, 1fr) fit-content(58%);
+  align-items: start;
+  border-block-start: 0;
+}
+.dag-selected-node .capability-list dd > bdi,
+.task-run .capability-list dd > bdi {
+  display: inline-block;
+  max-inline-size: 100%;
+  text-align: start;
+}
+.task-metadata { border-block-start: var(--stroke) solid var(--line); }
+.task-metadata .fold-body,
+.task-metadata > summary { padding-inline: var(--s1); }
+#details-dialog:modal .task-metadata > summary { min-block-size: var(--touch); }
 .runtime-execution .button,
 .task-run .button { justify-self: start; }
 #details-dialog:modal :is(.runtime-execution, .task-run, .dag-run) > summary,
@@ -218,6 +320,12 @@
 .task-output-actions { display: flex; flex-wrap: wrap; gap: var(--s1); }
 .task-output-actions button[aria-disabled="false"] { color: var(--accent); }
 .task-output-actions button[aria-disabled="true"] { color: var(--muted); opacity: .7; cursor: default; }
+.task-output[data-failed] {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.task-output[data-failed] > h4 { grid-column: 1 / -1; }
+.task-output[data-failed] .task-output-actions button:not(:first-child) { display: none; }
 .task-output-rows {
   max-block-size: min(calc(var(--code-height) / 2), 40dvh);
   overflow: auto;
@@ -234,9 +342,11 @@
 }
 
 @media (forced-colors: active) {
-  .dag-graph-map .dag-graph-edges > path { stroke: CanvasText; }
-  .dag-graph-map .dag-graph-edges > path[data-related] { stroke: Highlight; }
-  .dag-graph-edges marker path { fill: CanvasText; }
+  .dag-graph-edges {
+    forced-color-adjust: none;
+    --dag-edge-ink: CanvasText;
+    --dag-edge-selected-ink: Highlight;
+  }
   .dag-graph-map:focus-visible { outline-color: Highlight; }
   .dag-graph-node[aria-pressed="true"],
   .dag-node-choice[aria-pressed="true"] { outline: var(--stroke) dashed Highlight; outline-offset: calc(-1 * var(--focus)); }

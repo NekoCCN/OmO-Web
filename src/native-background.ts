@@ -3,7 +3,9 @@ import { projectTasks, scopedTasks } from "./native-runtime-projection.ts";
 import { readExtension, sameBinding, withinBinding } from "./native-runtime.ts";
 import type { RuntimeInactiveReason, RuntimeReadScope } from "./native-runtime.ts";
 import { WebError } from "./protocol.ts";
-import type { MonitorSnapshot, WireObject } from "./protocol.ts";
+import { TERMINAL_LOG_LIMIT } from "./protocol.ts";
+import type { BackgroundAge, MonitorEnded, MonitorSnapshot, ShellSnapshot, WireObject } from "./protocol.ts";
+import { shellSnapshot } from "./protocol.ts";
 
 /**
  * Bounded, session-owned background backend.
@@ -14,9 +16,16 @@ import type { MonitorSnapshot, WireObject } from "./protocol.ts";
  * `withinBinding` re-checks `get_state` (session id, cwd, session file,
  * archived) before and after the extension request.
  *
- * Native has no session-scoped monitor list/management RPC (verified against
- * the installed omo-task handler). Monitors are reported unavailable here,
- * never fabricated, and no guessed monitor endpoint is ever dispatched.
+ * Shell roster is the bundled observer's fixed read
+ * `omo.terminal.background.get` (contract §8.4): the terminal builtin emits
+ * `wake_source_state` only in-process, the read-only observer forwards it
+ * and serves the cached roster on demand. The read is own-binding
+ * validated inside its own `withinBinding`, independent of the subagent
+ * roster read: a failed task list never suppresses a provable Shell
+ * roster, and a failed binding never carries one. Age reminders ride
+ * along as observations. No control RPC exists; this stays read-only.
+ * Subagent task reads/actions stay available here for the Agents panel;
+ * the Background UI itself shows only Shell and Monitor.
  */
 
 const TASK_KEY = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -40,9 +49,31 @@ export type MonitorView = { readonly status: "ok"; readonly activeCount: number;
   readonly monitors: MonitorSnapshot["monitors"]; readonly truncated: boolean } |
   { readonly status: "unavailable"; readonly reason: "no_snapshot" };
 
+export type EndedView = { readonly status: "ok"; readonly ended: readonly MonitorEnded[] } |
+  { readonly status: "unavailable"; readonly reason: "no_snapshot" };
+
+export type ShellView = { readonly status: "ok"; readonly activeCount: number;
+  readonly sessions: ShellSnapshot["sessions"]; readonly truncated: boolean;
+  readonly age: readonly BackgroundAge[] } |
+  { readonly status: "unavailable"; readonly reason: "no_snapshot" };
+
 export type BackgroundView = {
   readonly tasks: TasksView;
   readonly monitors: MonitorView;
+  readonly ended: EndedView;
+  readonly shell: ShellView;
+};
+
+// Lazily read per-binding terminal caches after the binding-verified
+// task roster returns: the snapshot/log events roll in async, so reading
+// them at call time would always miss the first event of a connection.
+// The getters are bound to the exact live object captured in sessions.ts,
+// so a replacement object can never leak its own caches here.
+export type BackgroundCaches = {
+  readonly monitors?: () => MonitorSnapshot | undefined;
+  readonly ended?: () => readonly MonitorEnded[] | undefined;
+  readonly shell?: () => readonly BackgroundAge[] | undefined;
+  readonly shellRoster?: () => ShellSnapshot | undefined;
 };
 
 // Monitor roster is a change-only extension-event snapshot, not an RPC: the
@@ -50,31 +81,59 @@ export type BackgroundView = {
 // current snapshot on subscribe. `undefined` (no snapshot received on this
 // live binding) is therefore distinct from a confirmed empty roster.
 const MONITORS_NO_SNAPSHOT = { status: "unavailable", reason: "no_snapshot" } as const;
+const ENDED_NO_SNAPSHOT = { status: "unavailable", reason: "no_snapshot" } as const;
+const SHELL_NO_SNAPSHOT = { status: "unavailable", reason: "no_snapshot" } as const;
+
+function readEnded(caches: BackgroundCaches | undefined): EndedView {
+  const rows = caches?.ended?.();
+  return rows === undefined ? ENDED_NO_SNAPSHOT : { status: "ok", ended: rows.slice(-TERMINAL_LOG_LIMIT) };
+}
+
+function readShell(caches: BackgroundCaches | undefined,
+  roster: ShellSnapshot | undefined): ShellView {
+  if (roster === undefined) return SHELL_NO_SNAPSHOT;
+  return { status: "ok", activeCount: roster.activeCount, sessions: roster.sessions,
+    truncated: roster.truncated, age: (caches?.shell?.() ?? []).slice(-TERMINAL_LOG_LIMIT) };
+}
+
+function projectRoster(raw: WireObject): { readonly roster: ShellSnapshot | undefined } | BackgroundFailure {
+  if (raw.status === "no_snapshot") return { roster: undefined };
+  if (raw.status === "ok") {
+    const roster = shellSnapshot(raw);
+    return roster === undefined ? { status: "malformed" } : { roster };
+  }
+  return { status: "malformed" };
+}
 
 export async function readBackground(scope: RuntimeReadScope | RuntimeInactiveReason,
-  monitors?: () => MonitorSnapshot | undefined): Promise<BackgroundView> {
+  caches?: BackgroundCaches): Promise<BackgroundView> {
   if (typeof scope === "string") {
-    return { tasks: { status: "unavailable", reason: scope }, monitors: MONITORS_NO_SNAPSHOT };
+    return { tasks: { status: "unavailable", reason: scope }, monitors: MONITORS_NO_SNAPSHOT,
+      ended: ENDED_NO_SNAPSHOT, shell: SHELL_NO_SNAPSHOT };
   }
-  const tasks = await withinBinding(scope, () => readExtension(
-    scope, { name: "omo.task.list", data: { parent_session_id: scope.target.sessionId } },
-    raw => projectTasks(raw, scope.target)));
-  // A failed binding must never carry a monitor roster: those monitors
-  // belong to a different live object than the one that failed
-  // verification (ownership_changed/malformed/unavailable). Never fall
-  // through to the mutable cache on failure.
-  if (tasks.status !== "ok" && tasks.status !== "empty") {
-    return { tasks, monitors: MONITORS_NO_SNAPSHOT };
+  const result = await withinBinding(scope, async () => {
+    const [tasks, shell] = await Promise.all([
+      readExtension(scope, { name: "omo.task.list", data: { parent_session_id: scope.target.sessionId } },
+        raw => projectTasks(raw, scope.target)),
+      readExtension(scope, { name: "omo.terminal.background.get", data: {} }, projectRoster),
+    ]);
+    return { tasks, shell };
+  });
+  const tasks = "status" in result ? result : result.tasks;
+  // Only the verified binding can grant access to live caches. A malformed
+  // task list is not a malformed binding; an explicit foreign owner is.
+  if ("status" in result || tasks.status === "ownership_changed") {
+    return { tasks, monitors: MONITORS_NO_SNAPSHOT, ended: ENDED_NO_SNAPSHOT, shell: SHELL_NO_SNAPSHOT };
   }
-  // Read the cache only after the binding-verified roster returned: the
-  // snapshot event rolls in async, so reading it at call time would always
-  // miss the first event of a connection.
-  const snapshot = monitors?.();
+  const snapshot = caches?.monitors?.();
   const view: MonitorView = snapshot === undefined ? MONITORS_NO_SNAPSHOT : {
     status: "ok", activeCount: snapshot.activeCount, monitors: snapshot.monitors,
     truncated: snapshot.truncated,
   };
-  return { tasks, monitors: view };
+  const roster = result.shell;
+  const shell = "status" in roster && roster.status !== "unavailable" ? SHELL_NO_SNAPSHOT
+    : readShell(caches, ("roster" in roster ? roster.roster : undefined) ?? caches?.shellRoster?.());
+  return { tasks, monitors: view, ended: readEnded(caches), shell };
 }
 
 const sessionChanged = () => new WebError(409, "session_changed", "会话连接已切换，请重新读取。");

@@ -256,12 +256,15 @@
     </main>
     <dialog id="details-dialog" aria-labelledby="details-title">
       <header class="row row--between details-toolbar">
-        <h2 id="details-title" data-en="Run details">运行详情</h2>
         <div class="row">
-          <button type="button" class="button button--quiet" id="details-refresh">
+          <button type="button" class="button button--quiet" id="dag-canvas-back" data-en="Back" hidden>返回</button>
+          <h2 id="details-title" data-en="Run details">运行详情</h2>
+        </div>
+        <div class="row details-toolbar-actions">
+          <button type="button" class="button button--quiet" id="details-refresh" title="刷新" data-en-title="Refresh">
             <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#refresh"/></svg><span data-en="Refresh">刷新</span>
           </button>
-          <button type="button" class="button button--quiet" data-close>
+          <button type="button" class="button button--quiet" data-close title="关闭" data-en-title="Close">
             <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#close"/></svg><span data-en="Close">关闭</span>
           </button>
         </div>

@@ -301,11 +301,13 @@ button.workspace-entry { color: var(--accent); }
 }
 
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  #details-dialog[open] :is(.details-toolbar, .runtime-index, [role="tabpanel"]:not([hidden])) {
+  #details-dialog[open] :is(.details-toolbar, .runtime-index, [role="tabpanel"]:not([hidden], #runtime-dag, #runtime-subagent)) {
     animation: hud-panel-arrival var(--hud-panel-enter);
   }
   #details-dialog[open] .runtime-index { animation-delay: var(--hud-panel-step); }
-  #details-dialog[open] [role="tabpanel"]:not([hidden]) { animation-delay: calc(var(--hud-panel-step) * 2); }
+  #details-dialog[open] [role="tabpanel"]:not([hidden], #runtime-dag, #runtime-subagent) {
+    animation-delay: calc(var(--hud-panel-step) * 2);
+  }
   #details-dialog[open] .details-toolbar,
   #activity-row[data-pending="true"]:not([hidden]) { position: relative; }
   #details-dialog[open] .details-toolbar::after,
@@ -324,7 +326,7 @@ button.workspace-entry { color: var(--accent); }
     --hud-sweep-glint: color-mix(in srgb, var(--warning), transparent 80%);
   }
   .message details[open]:not(.tool-details:not(.tool-group *)) > :is(.fold-body, .tool-group-body),
-  .runtime-panel details[open]:has(> summary:focus) > :is(.fold-body, .dag-content) {
+  .runtime-panel details[open]:not(:where(#runtime-dag *, #runtime-subagent *)):has(> summary:focus) > .fold-body {
     animation: disclosure-enter var(--motion-disclosure);
   }
   @keyframes hud-panel-arrival {
@@ -467,6 +469,55 @@ button.workspace-entry { color: var(--accent); }
   border-inline-start: var(--stroke) solid var(--line);
   border-radius: 0;
   box-shadow: none;
+}
+
+#details-dialog[open][data-dag-wide] {
+  position: fixed;
+  inset: 0;
+  inline-size: 100%;
+  max-inline-size: none;
+  block-size: 100dvh;
+  max-block-size: none;
+  margin: 0;
+  border-radius: 0;
+  z-index: 3;
+}
+
+@media (width > 1000px) {
+  .workspace:has(> #details-dialog[open][data-dag-wide]) > :is(.sidebar, main) { visibility: hidden; }
+  #details-dialog[data-dag-wide] .runtime-index { grid-template-columns: repeat(6, max-content); }
+  #details-dialog[data-dag-wide] .runtime-index .button { padding-inline: var(--s3); }
+}
+
+@media (width <= 480px) {
+  #details-dialog[data-dag-wide] .details-toolbar-actions .button { padding-inline: var(--s2); }
+  #details-dialog[data-dag-wide] .details-toolbar-actions .button > span {
+    position: absolute;
+    inline-size: var(--stroke);
+    block-size: var(--stroke);
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  #details-dialog[data-dag-wide] .details-toolbar-actions .button > .icon {
+    inline-size: var(--s4);
+    block-size: var(--s4);
+  }
+}
+
+#runtime-dag:has(.dag-run[data-dag-wide-run]) .dag-run:not([data-dag-wide-run]),
+#runtime-dag:has(.dag-run[data-dag-wide-run]) > :is(#runtime-dag-current, #runtime-dag-history):not(:has(.dag-run[data-dag-wide-run])) {
+  display: none;
+}
+#runtime-dag:has(.dag-run[data-dag-wide-run]) .execution-section > h3 { display: none; }
+#runtime-dag:has(.dag-run[data-dag-wide-run]) .execution-section { padding: 0; border: 0; background: none; }
+#runtime-dag .dag-run[data-dag-wide-run] { border: 0; background: transparent; }
+#runtime-dag .dag-run[data-dag-wide-run] > summary:not(:hover, :active) { background: transparent; }
+#runtime-dag .dag-run[data-dag-wide-run] > .dag-content { padding-inline: 0; }
+#runtime-dag .dag-run[data-dag-wide-run] .dag-verified-roster {
+  color: var(--muted);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
 }
 
 @media (width > 760px) {

@@ -142,7 +142,7 @@ function rows(kind: Pane, data: readonly Wire[], options: PaneOptions & { readon
         body.replaceChildren(loading);
         void dag.read(key, run.signal).then(data => {
           if (!live()) return;
-          const view = data.status === "ok" ? dagView(data, dag.links, label) : undefined;
+          const view = data.status === "ok" ? dagView(data, dag.links, label, details) : undefined;
           body.replaceChildren(view?.root ?? dagLoadError(data));
           loaded = data.status === "ok";
           dag.settled(key, view?.nodes ?? [], body);

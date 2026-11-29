@@ -654,7 +654,10 @@ browserTest("slash DAG opens a read-only wave view and never sends a model promp
       .toEqual([expect.stringContaining("节点 1"), expect.stringContaining("节点 2")]);
     expect(await browser.evaluate(`document.querySelectorAll("#runtime-dag [data-selected-node]").length`)).toBe(0);
     expect(await browser.evaluate(`document.querySelectorAll(
-      "#runtime-dag button:not(.dag-graph-node, .dag-node-choice), #runtime-dag input").length`)).toBe(0);
+       "#runtime-dag button:not(.dag-graph-node, .dag-node-choice, .dag-canvas-open), #runtime-dag input").length`)).toBe(0);
+    await browser.click("#runtime-dag .dag-canvas-open");
+    await visible(browser, "#details-dialog[data-dag-wide] #dag-canvas-back");
+    await browser.click("#dag-canvas-back");
     await browser.click('#runtime-dag .dag-node-choice[data-node-select="1"]');
     await visible(browser, '.runtime-execution[open][data-selected-node="1"] > summary');
     expect(await browser.evaluate(`document.querySelector('[data-selected-node="1"]').textContent`)).toContain("依赖：节点 1");

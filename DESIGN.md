@@ -34,6 +34,8 @@ Layout: 专属工具卡 - 摘要、变更与披露顺序阅读 -> 单列 stack�
 
 Layout: 概览读数与完整披露 -> supporting-pane ([StyleGallery](https://raw.githubusercontent.com/changeroa/StyleGallery/main/patterns/split-sidebar/supporting-pane.md)); scroll owner: `#details-scroll`；anti-patterns: 在主区增加统计工具栏、给概览卡另开滚动区、为了展示摘要而去掉原始读数。概览用紧凑的 2×2 卡显示上下文已用、最新原生缓存命中率、工具调用与估算费用；数字不脱离标签。未报告值为破折号，已测量的零保留为零。原生 `<details>` 展开 token、设置、缓存与内存，不再触发请求。
 
+Layout: 执行检查器保留窄栏 DAG 预览；展开后以横向波次、连线和节点为主，桌面在右侧检查选中节点，手机在图下方。`#details-scroll` 滚动正文，图有独立滚动边界；跨波连线走独立通道，扇入箭头不共用端点。返回恢复预览、选中项和入口焦点。子代理先看名册，进入单个任务后优先显示描述和输出入口，执行明细在下方披露。Background 只显示当前会话的 Shell 与 Monitor；仅在 Native 确认空时显示为空，未报告不冒充空。
+
 Layout: 窄栏目录身份与绝对路径 -> 原会话标题内的披露 + 原生居中弹窗；scroll owner: `#session-path-dialog`（仅内容过长时）；anti-patterns: 只留相同目录前缀或依赖鼠标提示、在标题下加一条新工具栏。窄栏显示能区分当前工作区的路径尾，点击标题区域查看所选绝对路径，可复制；触点覆盖现有标题高，不改变会话、目录或草稿。宽栏保留普通路径行，CLI 跟随保留原有只读路径显示。
 
 Layout: 已打开的会话 - 可折叠的精确目录标题、完整路径、缩进的会话行 -> supporting-pane（沿用工作台左栏）；scroll owner: `.session-rail`，矮屏手机由整个 `#navigation` 滚动；anti-patterns: 把全量目录当标签栏、嵌套滚动、悬停才出现关闭。目录标题用「目录」共用的文件夹图标、中性内嵌面和披露箭头；路径沿用等宽角注。行内打开与关闭是两个独立按钮；选中面与对勾只标打开按钮，手机上关闭触点为 44×44px。

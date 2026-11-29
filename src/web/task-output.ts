@@ -33,7 +33,7 @@ export function createTaskOutput() {
       const opener = button("", () => {
         if (selected?.host === host) reset();
         else openOutput();
-      }, "task-output-open");
+      }, "button--primary task-output-open");
       host.id = `task-output-${key}`;
       opener.setAttribute("aria-controls", host.id);
       actions.append(opener);
@@ -60,6 +60,8 @@ export function createTaskOutput() {
         rows.setAttribute("aria-label", tr("子代理可见输出", "Visible subagent output"));
         rows.hidden = true;
         const actions = el("div", "task-output-actions");
+        actions.setAttribute("role", "group");
+        actions.setAttribute("aria-label", tr("输出操作", "Output actions"));
         let next: string | undefined;
         let previous: string | undefined;
         let pending: AbortController | undefined;
@@ -74,10 +76,11 @@ export function createTaskOutput() {
           more.setAttribute("aria-disabled", String(Boolean(pending) || !next));
         };
         actions.append(refresh, back, more);
-        root.append(el("h4", "", tr("输出", "Output")), status, rows, actions);
+        root.append(el("h4", "", tr("可见输出", "Visible output")), status, rows, actions);
         function load(cursor?: string) {
-          pending?.abort();
           const request = pending = new AbortController();
+          root.removeAttribute("data-failed");
+          status.classList.remove("notice", "error");
           status.textContent = tr("读取中…", "Loading…");
           rows.replaceChildren();
           rows.hidden = true;
@@ -85,8 +88,15 @@ export function createTaskOutput() {
           controls();
           const live = () => selected?.root === root && pending === request && !request.signal.aborted &&
             root.isConnected && !root.closest("[hidden]") && root.closest("details")?.open === true;
-          const fail = (message = tr("无法读取任务输出。可刷新重试。", "Could not read task output. Refresh to retry.")) => {
+          const fail = (message = tr("无法读取任务输出。", "Could not read task output.")) => {
+            const focus = document.activeElement;
+            root.setAttribute("data-failed", "");
+            status.classList.add("notice", "error");
             status.textContent = message;
+            if (focus === back || focus === more) refresh.focus({ preventScroll: true });
+            if (focus === selected?.opener || root.contains(focus)) {
+              root.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+            }
           };
           void read(key, cursor, request.signal).then(data => {
             if (!live()) return;
@@ -126,7 +136,7 @@ export function createTaskOutput() {
             if (pending === request) { pending = undefined; controls(); }
           });
         }
-        selected = { key, host, root, opener, setModel, cancel: () => pending?.abort(), refresh: () => load() };
+        selected = { key, host, root, opener, setModel, cancel: () => pending?.abort(), refresh: () => { if (!pending) load(); } };
         host.append(root);
         syncOpener(opener, true);
         load();

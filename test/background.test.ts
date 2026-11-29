@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { startApp } from "../src/server.ts";
 import { projectOutcome } from "../src/native-background.ts";
-import { monitorState } from "../src/protocol.ts";
+import { backgroundAge, monitorEnded, monitorState, shellSnapshot } from "../src/protocol.ts";
 
 const keys = z.object({ session: z.object({ id: z.string() }) });
 const taskRow = z.object({
@@ -25,6 +25,20 @@ const backgroundView = z.object({
     z.object({ status: z.literal("ok"), activeCount: z.number(), truncated: z.boolean(),
       monitors: z.array(z.object({ id: z.string(), description: z.string(), paused: z.boolean(),
         startedAtMs: z.number() })) }),
+  ]),
+  ended: z.union([
+    z.object({ status: z.literal("unavailable"), reason: z.literal("no_snapshot") }),
+    z.object({ status: z.literal("ok"), ended: z.array(z.object({
+      id: z.string(), description: z.string(), startedAtMs: z.number(), endedAtMs: z.number(),
+      reason: z.string(), exitCode: z.number().nullable(), fireCount: z.number() })) }),
+  ]),
+  shell: z.union([
+    z.object({ status: z.literal("unavailable"), reason: z.literal("no_snapshot") }),
+    z.object({ status: z.literal("ok"), activeCount: z.number(), truncated: z.boolean(),
+      sessions: z.array(z.object({ id: z.string(), startedAtMs: z.number() }).loose()),
+      age: z.array(z.object({
+        kind: z.string(), id: z.string(), startedAtMs: z.number(), ageMinutes: z.number(),
+        autoReapMinutes: z.number().nullable(), stopBashId: z.string() }).loose()) }),
   ]),
 });
 
@@ -314,6 +328,15 @@ test("failed binding never carries a monitor roster", async () => {
   });
 });
 
+test("a malformed subagent roster does not hide a verified Shell roster", async () => {
+  await usingApp("select-shell-malformed-tasks", async ({ app, cwd }) => {
+    const { base } = await createSession(app, cwd);
+    const view = backgroundView.parse(await (await fetch(base)).json());
+    expect(view.tasks).toEqual({ status: "malformed" });
+    expect(view.shell.status).toBe("ok");
+  });
+});
+
 test("invalid and duplicate monitor rows are rejected atomically, never as empty", async () => {
   await usingApp("select-monitor-invalid", async ({ app, cwd }) => {
     const { base } = await createSession(app, cwd);
@@ -433,4 +456,202 @@ test("monitorState validates atomically and bounds output", () => {
   expect(capped?.monitors.length).toBe(256);
   expect(capped?.truncated).toBe(true);
   expect(capped?.activeCount).toBe(300);
+});
+
+test("monitor snapshot cannot depend on the subagent roster", async () => {
+  await usingApp("select-task-unavailable-monitor", async ({ app, cwd, log }) => {
+    const { base } = await createSession(app, cwd);
+    const text = await (await fetch(base)).text();
+    const view = backgroundView.parse(JSON.parse(text));
+    expect(view.tasks).toEqual({ status: "unavailable", reason: "native_unavailable" });
+    expect(view.monitors).toEqual({
+      status: "ok", activeCount: 1, truncated: false,
+      monitors: [{ id: "bash_1", description: "watch checks", paused: false, startedAtMs: 1_710_000_000_000 }],
+    });
+    expect(view.ended).toEqual({ status: "unavailable", reason: "no_snapshot" });
+    expect(view.shell).toEqual({ status: "unavailable", reason: "no_snapshot" });
+    expect(text).not.toContain("watch checksPRIVATE");
+    const logText = await readFile(log, "utf8");
+    expect(logText).toContain("omo.terminal.background.get");
+    expect(logText).not.toContain("terminal.list");
+  });
+});
+
+test("ended log is served from the session event without leaking command or filter", async () => {
+  await usingApp("select-monitor-ended", async ({ app, cwd }) => {
+    const { base } = await createSession(app, cwd);
+    const text = await (await fetch(base)).text();
+    expect(text).not.toMatch(/PRIVATE-DO-NOT-RETURN/);
+    const view = backgroundView.parse(JSON.parse(text));
+    expect(view.ended).toEqual({
+      status: "ok",
+      ended: [{ id: "bash_1", description: "watch checks", startedAtMs: 1_710_000_000_000,
+        endedAtMs: 1_710_000_060_000, reason: "exit", exitCode: 0, fireCount: 3 }],
+    });
+    // Absence of a roster snapshot stays no_snapshot, never an empty log.
+    expect(view.monitors).toEqual({ status: "unavailable", reason: "no_snapshot" });
+    expect(view.shell).toEqual({ status: "unavailable", reason: "no_snapshot" });
+  });
+});
+
+test("disposed ended rows are dropped, never shown as a user-visible end", async () => {
+  await usingApp("select-monitor-ended-disposed", async ({ app, cwd }) => {
+    const { base } = await createSession(app, cwd);
+    const view = backgroundView.parse(await (await fetch(base)).json());
+    expect(view.ended).toEqual({ status: "unavailable", reason: "no_snapshot" });
+  });
+});
+
+test("age reminders are served as Shell observations without the raw command", async () => {
+  await usingApp("select-background-age", async ({ app, cwd }) => {
+    const { base } = await createSession(app, cwd);
+    const text = await (await fetch(base)).text();
+    expect(text).not.toMatch(/PRIVATE-DO-NOT-RETURN/);
+    const view = backgroundView.parse(JSON.parse(text));
+    expect(view.shell).toEqual({
+      status: "ok", activeCount: 2, truncated: false,
+      sessions: [
+        { id: "bash_7", description: "sleep 60", startedAtMs: 1_710_000_000_000 },
+        { id: "bash_9", description: "probe sleep", startedAtMs: 1_710_000_001_000 }],
+      age: [{ kind: "running", id: "bash_7", description: "sleep 60", startedAtMs: 1_710_000_000_000,
+        ageMinutes: 10, autoReapMinutes: null, stopBashId: "bash_7" }],
+    });
+    expect(view.monitors).toEqual({ status: "unavailable", reason: "no_snapshot" });
+    expect(view.ended).toEqual({ status: "unavailable", reason: "no_snapshot" });
+  });
+});
+
+test("age reminders with a mismatched stop id are dropped atomically", async () => {
+  await usingApp("select-background-age-invalid", async ({ app, cwd }) => {
+    const { base } = await createSession(app, cwd);
+    const view = backgroundView.parse(await (await fetch(base)).json());
+    expect(view.shell).toEqual({ status: "unavailable", reason: "no_snapshot" });
+  });
+});
+
+test("terminal caches do not survive a session replacement", async () => {
+  await usingApp("select-terminal-replace", async ({ app, cwd }) => {
+    const { base } = await createSession(app, cwd);
+    const first = backgroundView.parse(await (await fetch(base)).json());
+    expect(first.monitors.status).toBe("ok");
+    expect(first.ended.status).toBe("ok");
+    expect(first.shell.status).toBe("ok");
+    const second = backgroundView.parse(await (await fetch(base)).json());
+    expect(second.monitors).toEqual({ status: "unavailable", reason: "no_snapshot" });
+    expect(second.ended).toEqual({ status: "unavailable", reason: "no_snapshot" });
+    expect(second.shell).toEqual({ status: "unavailable", reason: "no_snapshot" });
+  });
+});
+
+test("monitorEnded validates strictly and strips unknown fields", () => {
+  expect(monitorEnded({ id: "bash_1", description: "watch", startedAtMs: 1,
+    endedAtMs: 2, reason: "killed", exitCode: null, fireCount: 0, command: "SECRET", filter: "SECRET" }))
+    .toEqual({ id: "bash_1", description: "watch", startedAtMs: 1, endedAtMs: 2,
+      reason: "killed", exitCode: null, fireCount: 0 });
+  expect(monitorEnded({ id: "bash_1", description: "watch", startedAtMs: 1,
+    endedAtMs: 2, reason: "disposed", exitCode: null, fireCount: 0 })).toBeUndefined();
+  expect(monitorEnded({ id: "bash_1", description: "watch", startedAtMs: 1,
+    endedAtMs: 2, reason: "mystery", exitCode: null, fireCount: 0 })).toBeUndefined();
+  expect(monitorEnded({ id: "bad id!", description: "watch", startedAtMs: 1,
+    endedAtMs: 2, reason: "exit", exitCode: 0, fireCount: 0 })).toBeUndefined();
+  expect(monitorEnded({ id: "bash_1", description: "watch", startedAtMs: 1,
+    endedAtMs: -1, reason: "exit", exitCode: 0, fireCount: 0 })).toBeUndefined();
+  expect(monitorEnded({ id: "bash_1", description: "watch", startedAtMs: 1,
+    endedAtMs: 2, reason: "exit", exitCode: "0", fireCount: 0 })).toBeUndefined();
+});
+
+test("backgroundAge validates strictly and reduces the stop hint to the bash id", () => {
+  const valid = { kind: "running", id: "bash_7", description: "sleep 60", command: "SECRET",
+    startedAtMs: 1, ageMs: 600_000, ageMinutes: 10, autoReapMinutes: 30,
+    stop: { tool: "kill_bash", args: { bash_id: "bash_7" } } };
+  expect(backgroundAge(valid)).toEqual({ kind: "running", id: "bash_7", description: "sleep 60",
+    startedAtMs: 1, ageMinutes: 10, autoReapMinutes: 30, stopBashId: "bash_7" });
+  expect(backgroundAge({ ...valid, stop: { tool: "kill_bash", args: { bash_id: "bash_9" } } }))
+    .toBeUndefined();
+  expect(backgroundAge({ ...valid, stop: { tool: "bash", args: { bash_id: "bash_7" } } }))
+    .toBeUndefined();
+  expect(backgroundAge({ ...valid, id: "mon_2", stop: { tool: "kill_bash", args: { bash_id: "mon_2" } } }))
+    .toBeUndefined();
+  expect(backgroundAge({ ...valid, kind: "mystery" })).toBeUndefined();
+  expect(backgroundAge({ ...valid, ageMinutes: -1 })).toBeUndefined();
+});
+
+test("Shell roster is served immediate from the fixed observer read without the raw command", async () => {
+  await usingApp("select-shell-roster", async ({ app, cwd }) => {
+    const { base } = await createSession(app, cwd);
+    const text = await (await fetch(base)).text();
+    expect(text).not.toMatch(/PRIVATE-DO-NOT-RETURN/);
+    const view = backgroundView.parse(JSON.parse(text));
+    expect(view.shell).toEqual({
+      status: "ok", activeCount: 2, truncated: false,
+      sessions: [
+        { id: "bash_7", description: "sleep 60", startedAtMs: 1_710_000_000_000 },
+        { id: "bash_9", description: "probe sleep", startedAtMs: 1_710_000_001_000 }],
+      age: [],
+    });
+  });
+});
+
+test("confirmed empty Shell roster is distinct from no snapshot", async () => {
+  await usingApp("select-shell-empty", async ({ app, cwd }) => {
+    const { base } = await createSession(app, cwd);
+    const view = backgroundView.parse(await (await fetch(base)).json());
+    expect(view.shell).toEqual({ status: "ok", activeCount: 0, truncated: false, sessions: [], age: [] });
+    expect(view.shell).not.toEqual({ status: "unavailable", reason: "no_snapshot" });
+  });
+});
+
+test("invalid Shell roster rows are rejected atomically, never as empty or partial", async () => {
+  await usingApp("select-shell-invalid", async ({ app, cwd }) => {
+    const { base } = await createSession(app, cwd);
+    const text = await (await fetch(base)).text();
+    expect(text).not.toMatch(/PRIVATE-DO-NOT-RETURN/);
+    const view = backgroundView.parse(JSON.parse(text));
+    expect(view.shell).toEqual({ status: "unavailable", reason: "no_snapshot" });
+  });
+});
+
+test("oversize Shell rosters are capped and stripped of the raw command", async () => {
+  await usingApp("select-shell-capped", async ({ app, cwd }) => {
+    const { base } = await createSession(app, cwd);
+    const text = await (await fetch(base)).text();
+    expect(text).not.toMatch(/PRIVATE-DO-NOT-RETURN/);
+    const view = backgroundView.parse(JSON.parse(text));
+    expect(view.shell.status).toBe("ok");
+    if (view.shell.status !== "ok") return;
+    expect(view.shell.activeCount).toBe(300);
+    expect(view.shell.sessions.length).toBe(256);
+    expect(view.shell.truncated).toBe(true);
+  });
+});
+
+test("shellSnapshot validates atomically and bounds output", () => {
+  expect(shellSnapshot({ activeCount: 1,
+    items: [{ id: "bash_7", description: "sleep", startedAtMs: 1, command: "SECRET" }] }))
+    .toEqual({ activeCount: 1, truncated: false,
+      sessions: [{ id: "bash_7", description: "sleep", startedAtMs: 1 }] });
+  expect(shellSnapshot({ activeCount: 0, items: [] }))
+    .toEqual({ activeCount: 0, truncated: false, sessions: [] });
+  expect(shellSnapshot({ activeCount: 1, items: [{ id: "mon_2", startedAtMs: 1 }] })).toBeUndefined();
+  expect(shellSnapshot({ activeCount: 1, items: [{ id: "bash_7", startedAtMs: -1 }] })).toBeUndefined();
+  expect(shellSnapshot({ activeCount: 2,
+    items: [{ id: "bash_7", startedAtMs: 1 }, { id: "bash_7", startedAtMs: 2 }] })).toBeUndefined();
+  expect(shellSnapshot({ activeCount: 2, items: [{ id: "bash_7", startedAtMs: 1 }] })).toBeUndefined();
+  const large = Array.from({ length: 300 }, (_, i) =>
+    ({ id: `bash_${i}`, description: `job ${i}`, startedAtMs: 1_710_000_000_000 + i }));
+  const capped = shellSnapshot({ activeCount: 300, items: large });
+  expect(capped?.sessions.length).toBe(256);
+  expect(capped?.truncated).toBe(true);
+  expect(capped?.activeCount).toBe(300);
+});
+
+test("Shell roster cannot depend on the subagent roster", async () => {
+  await usingApp("select-task-unavailable-monitor", async ({ app, cwd }) => {
+    const { base } = await createSession(app, cwd);
+    const text = await (await fetch(base)).text();
+    const view = backgroundView.parse(JSON.parse(text));
+    expect(view.tasks).toEqual({ status: "unavailable", reason: "native_unavailable" });
+    // The observer read still ran under its own binding check.
+    expect(view.shell).toEqual({ status: "unavailable", reason: "no_snapshot" });
+  });
 });

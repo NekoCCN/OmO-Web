@@ -34,6 +34,7 @@ export type AppSettings = {
   readonly cliAgentDir?: string;
   readonly webEnv?: Readonly<NodeJS.ProcessEnv>;
   readonly sendFile?: boolean;
+  readonly terminalObserver?: boolean;
 };
 
 const MAX_REQUEST_BYTES = 12 * 1024 * 1024;
@@ -209,10 +210,19 @@ export async function startApp(settings: AppSettings) {
     if (!(await Bun.file(extension).exists())) throw new WebError(500, "missing_extension", "缺少文件发送扩展。");
     extensionPath = fileURLToPath(extension);
   }
+  let observerPath: string | undefined;
+  if (settings.terminalObserver !== false) {
+    const observer = new URL("../native/web-terminal-observer.mjs", import.meta.url);
+    if (!(await Bun.file(observer).exists())) throw new WebError(500, "missing_extension", "缺少终端观察扩展。");
+    observerPath = fileURLToPath(observer);
+  }
+  const extensions: string[] = [];
+  if (extensionPath) extensions.push("--extension", extensionPath);
+  if (observerPath) extensions.push("--extension", observerPath);
   const sendFile = extensionPath
     ? await startSendFile(settings.dataDir, input => sessions.attachmentBinding(input), attachmentQuota) : undefined;
-  const command: readonly [string, ...string[]] = extensionPath
-    ? [...settings.engineCommand, "--extension", extensionPath]
+  const command: readonly [string, ...string[]] = extensions.length
+    ? [...settings.engineCommand, ...extensions]
     : settings.engineCommand;
   const sendFileEnv = sendFile ? { OMO_WEB_SEND_FILE_BRIDGE: sendFile.url, OMO_WEB_SEND_FILE_SECRET: sendFile.secret } : {};
   const engine: Engine = new Engine(command, root, event => sessions.event(event), status => {

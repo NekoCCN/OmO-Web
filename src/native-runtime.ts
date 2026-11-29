@@ -169,7 +169,7 @@ const readTaskSection = (scope: RuntimeReadScope) => readExtension(
   scope, { name: "omo.task.list", data: { parent_session_id: scope.target.sessionId } },
   raw => projectTasks(raw, scope.target));
 
-type ExtensionRead = { readonly name: "omo.task.list" | "omo.task.output" | "omo.task.send" | "omo.task.cancel" | "omo.dag.list" | "omo.memory.status" | "omo.dag.snapshot";
+type ExtensionRead = { readonly name: "omo.task.list" | "omo.task.output" | "omo.task.send" | "omo.task.cancel" | "omo.dag.list" | "omo.memory.status" | "omo.dag.snapshot" | "omo.terminal.background.get";
   readonly data: WireObject };
 
 export async function readExtension<T>(scope: RuntimeReadScope, request: ExtensionRead,

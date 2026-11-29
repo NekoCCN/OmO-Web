@@ -76,7 +76,11 @@ async function clickInPane(browser: Bun.WebView, selector: string) {
 }
 
 async function workbench(width: number, height: number, theme: string, check: (
-  browser: Bun.WebView, requests: string[], writes: unknown[], monitorEvent: (data: object, owner?: string) => void,
+  browser: Bun.WebView, requests: string[], writes: unknown[],
+  monitorEvent: (data: object, owner?: string) => void,
+  shellEvent: (data: object, owner?: string) => void,
+  endedEvent: (data: object, owner?: string) => void,
+  shellRosterEvent: (data: object, owner?: string) => void,
 ) => Promise<void>) {
   const bundle = Bun.file("dist/app.js");
   if (!(await bundle.exists())) throw new Error("Run bun run build before the execution UI gate.");
@@ -84,6 +88,9 @@ async function workbench(width: number, height: number, theme: string, check: (
   const writes: unknown[] = [];
   let cancelled = false;
   let monitorSnapshot: object | undefined;
+  let endedSnapshot: object | undefined;
+  let shellSnapshot: object | undefined;
+  let shellRoster: object | undefined;
   let stream: ReadableStreamDefaultController<string> | undefined;
   const roster = () => ({ status: "ok", omittedCount: 0,
     rows: tasks.map(task => cancelled && task.key === taskKey ? { ...task, status: "cancelled" } : task) });
@@ -112,7 +119,10 @@ async function workbench(width: number, height: number, theme: string, check: (
       requests.push(`${request.method} ${pathname}${search}`);
       switch (`${request.method} ${pathname}`) {
         case `GET ${base}/background`: return Response.json({ tasks: roster(),
-          monitors: monitorSnapshot ? { status: "ok", ...monitorSnapshot } : { status: "unavailable", reason: "no_snapshot" } });
+          monitors: monitorSnapshot ? { status: "ok", ...monitorSnapshot } : { status: "unavailable", reason: "no_snapshot" },
+          ended: endedSnapshot ? { status: "ok", ended: [endedSnapshot] } : { status: "unavailable", reason: "no_snapshot" },
+          shell: shellRoster ? { status: "ok", ...shellRoster, age: shellSnapshot ? [shellSnapshot] : [] }
+            : { status: "unavailable", reason: "no_snapshot" } });
         case `POST ${base}/background/actions`: {
           const body = await request.json();
           writes.push([request.headers.get("X-OmO-Token"), body]);
@@ -157,6 +167,21 @@ async function workbench(width: number, height: number, theme: string, check: (
     if (!stream) throw new Error("No fixture event stream");
     stream.enqueue(`event: omo\ndata: ${JSON.stringify({ type: "extension_event", name: "terminal_monitor_state",
       sessionId: owner, data })}\n\n`);
+  }, (data, owner = session.id) => {
+    if (owner === session.id) shellSnapshot = data;
+    if (!stream) throw new Error("No fixture event stream");
+    stream.enqueue(`event: omo\ndata: ${JSON.stringify({ type: "extension_event", name: "terminal_background_age",
+      sessionId: owner, data })}\n\n`);
+  }, (data, owner = session.id) => {
+    if (owner === session.id) endedSnapshot = data;
+    if (!stream) throw new Error("No fixture event stream");
+    stream.enqueue(`event: omo\ndata: ${JSON.stringify({ type: "extension_event", name: "terminal_monitor_ended",
+      sessionId: owner, data })}\n\n`);
+  }, (data, owner = session.id) => {
+    if (owner === session.id) shellRoster = data;
+    if (!stream) throw new Error("No fixture event stream");
+    stream.enqueue(`event: omo\ndata: ${JSON.stringify({ type: "extension_event", name: "omo.terminal.background",
+      sessionId: owner, data })}\n\n`);
   });
 }
 
@@ -170,7 +195,7 @@ async function capture(browser: Bun.WebView, pane: string, width: number, theme:
 for (const [width, height] of [[390, 844], [1440, 900]] as const) {
   for (const theme of evidence ? ["light", "dark"] : ["light"]) {
     browserTest(`seeded execution views at ${width}px (${theme})`, async () => {
-      await workbench(width, height, theme, async (browser, requests, writes, monitorEvent) => {
+      await workbench(width, height, theme, async (browser, requests, writes, monitorEvent, shellEvent, endedEvent, shellRosterEvent) => {
         expect(requests.filter(path => /background|native-runtime/u.test(path))).toEqual([]);
         await clickInPane(browser, "#runtime-open-subagents");
         await wait(browser, visible(".task-run > summary"));
@@ -199,7 +224,7 @@ for (const [width, height] of [[390, 844], [1440, 900]] as const) {
         await browser.press("Enter");
         await wait(browser, text(".dag-selected-node", "fixture/node"));
         expect(await browser.evaluate(`Array.from(document.querySelectorAll(".dag-graph-edges path[data-from]"),
-          edge => [edge.dataset.from, edge.dataset.to])`)).toEqual([["0", "1"], ["0", "2"], ["1", "3"], ["2", "3"]]);
+          edge => [edge.dataset.from, edge.dataset.to]).sort()`)).toEqual([["0", "1"], ["0", "2"], ["1", "3"], ["2", "3"]]);
         expect(await browser.evaluate(text(".dag-selected-node", "Prepare build"))).toBe(true);
         expect(await browser.evaluate(`document.activeElement.matches(".dag-selected-node summary")`)).toBe(true);
         await capture(browser, "dag-node", width, theme);
@@ -216,34 +241,46 @@ for (const [width, height] of [[390, 844], [1440, 900]] as const) {
         await wait(browser, `document.activeElement.closest("[data-selected-node]")?.dataset.selectedNode === "1"`);
         expect(requests.filter(path => /\/output/u.test(path))).toHaveLength(2);
         await clickInPane(browser, "#runtime-open-background");
+        await wait(browser, text("#runtime-background h3", "Shell"));
         await wait(browser, text("#runtime-background", "Monitor status unavailable"));
+        await wait(browser, text("#runtime-background", "Not reported"));
+        shellRosterEvent({ activeCount: 1, truncated: false, sessions: [
+          { id: "bash_9", description: "Foreign shell", startedAtMs: createdAt },
+        ] }, "another-session");
+        shellRosterEvent({ activeCount: 1, truncated: false, sessions: [
+          { id: "bash_7", description: "Local build shell", startedAtMs: createdAt },
+        ] });
+        await wait(browser, text("#runtime-background", "Local build shell"));
+        expect(await browser.evaluate(text("#runtime-background", "Foreign shell"))).toBe(false);
         monitorEvent({ activeCount: 1, truncated: false, monitors: [
           { id: "foreign", description: "Foreign monitor", paused: false, startedAtMs: createdAt },
         ] }, "another-session");
         monitorEvent(monitors);
         await wait(browser, text("#runtime-background", "Release readiness"));
         expect(await browser.evaluate(text("#runtime-background", "Foreign monitor"))).toBe(false);
+        shellEvent({ kind: "running", id: "bash_999", description: "sleep 60", startedAtMs: createdAt,
+          ageMinutes: 10, autoReapMinutes: null, stopBashId: "bash_999" }, "another-session");
+        shellEvent({ kind: "running", id: "bash_7", description: "sleep 60", startedAtMs: createdAt,
+          ageMinutes: 10, autoReapMinutes: 30, stopBashId: "bash_7" });
+        await wait(browser, text("#runtime-background", "kill_bash bash_7"));
+        expect(await browser.evaluate(text("#runtime-background", "bash_999"))).toBe(false);
+        expect(await browser.evaluate(text("#runtime-background", "kill_bash bash_7"))).toBe(true);
+        expect(await browser.evaluate(`[...document.querySelectorAll("#runtime-background li strong")]
+          .filter(label => label.textContent === "bash_7").length`)).toBe(1);
+        endedEvent({ id: "old_1", description: "Old build watch", startedAtMs: createdAt,
+          endedAtMs: updatedAt, reason: "exit", exitCode: 0, fireCount: 2 }, "another-session");
+        endedEvent({ id: "old_2", description: "Drained watch", startedAtMs: createdAt,
+          endedAtMs: updatedAt, reason: "timeout", exitCode: null, fireCount: 0 });
+        await wait(browser, text("#runtime-background", "Drained watch"));
+        expect(await browser.evaluate(text("#runtime-background", "Old build watch"))).toBe(false);
         await capture(browser, "background", width, theme);
-        expect(await browser.evaluate(`document.querySelectorAll("#runtime-background button").length`)).toBe(2);
-        await clickInPane(browser, ".background-send");
-        await browser.type("Check the checksum.");
-        monitorEvent({ ...monitors, monitors: monitors.monitors.map(monitor => monitor.paused
-          ? { ...monitor, description: "Release waiting" } : monitor) });
-        await wait(browser, text("#runtime-background", "Release waiting"));
-        expect(await browser.evaluate(`document.activeElement.value`)).toBe("Check the checksum.");
-        await clickInPane(browser, ".background-message button[type=submit]");
-        await wait(browser, text("#runtime-background", "Message queued"));
-        await clickInPane(browser, ".background-cancel");
-        await clickInPane(browser, ".background-confirm");
-        await wait(browser, text("#runtime-background", "Task canceled"));
-        await wait(browser, visible('#runtime-background .execution-state[data-state="cancelled"]'));
-        expect(await browser.evaluate(`document.querySelector("#runtime-background .background-cancel") === null`)).toBe(true);
-        expect(writes).toEqual([
-          ["fixture", { action: "send", key: taskKey, message: "Check the checksum." }],
-          ["fixture", { action: "cancel", key: taskKey }],
-        ]);
+        expect(await browser.evaluate(`document.querySelectorAll("#runtime-background button").length`)).toBe(0);
+        expect(writes).toEqual([]);
         monitorEvent({ activeCount: 0, monitors: [], truncated: false });
         await wait(browser, text("#runtime-background", "No monitors"));
+        shellRosterEvent({ activeCount: 0, sessions: [], truncated: false });
+        await wait(browser, text("#runtime-background", "No background Shell"));
+        expect(await browser.evaluate(text("#runtime-background", "kill_bash bash_7"))).toBe(false);
         expect(await browser.evaluate(`document.querySelector("#details-scroll").scrollWidth ===
           document.querySelector("#details-scroll").clientWidth`)).toBe(true);
       });
@@ -251,17 +288,15 @@ for (const [width, height] of [[390, 844], [1440, 900]] as const) {
   }
 }
 
-browserTest("keyboard reaches background controls in a short 390px inspector", async () => {
+browserTest("keyboard reaches the background tab in a short 390px inspector", async () => {
   await workbench(390, 420, "light", async browser => {
     await browser.press("ArrowRight");
-    await wait(browser, visible(".background-send"));
+    await wait(browser, text("#runtime-background h3", "Shell"));
     expect(await browser.evaluate(`document.activeElement.id`)).toBe("runtime-open-background");
-    await clickInPane(browser, ".background-send");
-    expect(await browser.evaluate("document.activeElement.tagName")).toBe("TEXTAREA");
     expect(await browser.evaluate(`(() => {
-      const field = document.activeElement;
-      const { x, y, width, height } = field.getBoundingClientRect();
-      return document.elementFromPoint(x + width / 2, y + height / 2) === field;
+      const node = document.activeElement;
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
     })()`)).toBe(true);
     await capture(browser, "background-short", 390, "light");
     await browser.press("Escape");

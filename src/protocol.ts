@@ -219,6 +219,103 @@ export function monitorState(value: unknown): MonitorSnapshot | undefined {
   return { activeCount, monitors: rows, truncated: activeCount > MONITOR_SNAPSHOT_LIMIT };
 }
 
+// Monitor ended log. Native emits `terminal_monitor_ended` once per ended
+// monitor (contract §5.2(b)/§8.1.2): the payload is undocumented, so only
+// the code `.d.ts` shape crosses, validated atomically. `disposed` rows
+// are shutdown/reload bookkeeping, never a user-visible end, and are
+// dropped here rather than cached. Raw command/filter never cross.
+const monitorEndReason = z.enum(["exit", "timeout", "killed", "disposed"]);
+const monitorEndedEntry = z.object({
+  id: monitorId,
+  description: monitorDescription.refine(value => value.length > 0),
+  startedAtMs: z.number().int().nonnegative(),
+  endedAtMs: z.number().int().nonnegative(),
+  reason: monitorEndReason,
+  exitCode: z.number().int().nullable(),
+  fireCount: z.number().int().nonnegative(),
+});
+export type MonitorEnded = z.infer<typeof monitorEndedEntry>;
+export function monitorEnded(value: unknown): MonitorEnded | undefined {
+  const parsed = monitorEndedEntry.safeParse(record(value));
+  if (!parsed.success || parsed.data.reason === "disposed") return;
+  return parsed.data;
+}
+
+// Background Shell age reminders. Native emits `terminal_background_age`
+// for long-running background sessions (contract §5.2(c)). It rides along
+// with the observer-provided Shell roster: the roster is the session's
+// background sessions, the age log is their long-running observations.
+// The raw `command` text and the `stop` hint object are reduced to the
+// validated `bash_id` string, never forwarded. There is no control RPC;
+// this stays read-only.
+const backgroundAgeKind = z.enum(["running", "reaped", "reap_failed"]);
+const backgroundAgeEntry = z.object({
+  kind: backgroundAgeKind,
+  id: z.string().min(1).max(128).regex(/^bash_\d+$/u),
+  description: monitorDescription.optional(),
+  startedAtMs: z.number().int().nonnegative(),
+  ageMinutes: z.number().int().nonnegative(),
+  autoReapMinutes: z.number().int().nonnegative().nullable(),
+  reason: z.string().max(640).optional(),
+  stop: z.object({ tool: z.literal("kill_bash"),
+    args: z.object({ bash_id: z.string().regex(/^bash_\d+$/u) }) }),
+});
+export type BackgroundAge = { readonly kind: "running" | "reaped" | "reap_failed"; readonly id: string;
+  readonly description?: string; readonly startedAtMs: number; readonly ageMinutes: number;
+  readonly autoReapMinutes: number | null; readonly reason?: string; readonly stopBashId: string };
+export function backgroundAge(value: unknown): BackgroundAge | undefined {
+  const parsed = backgroundAgeEntry.safeParse(record(value));
+  if (!parsed.success || parsed.data.stop.args.bash_id !== parsed.data.id) return;
+  const { kind, id, description, startedAtMs, ageMinutes, autoReapMinutes, reason } = parsed.data;
+  return { kind, id, ...(description === undefined ? {} : { description }), startedAtMs, ageMinutes,
+    autoReapMinutes, ...(reason === undefined ? {} : { reason }), stopBashId: parsed.data.stop.args.bash_id };
+}
+
+// Background Shell roster. The terminal builtin emits `wake_source_state`
+// (source "terminal-background-sessions", items [{id,description,startedAtMs}])
+// only in-process; the bundled read-only observer forwards it as
+// `omo.terminal.background` and serves `omo.terminal.background.get`.
+// Validated atomically like the monitor roster: any invalid or duplicate
+// row invalidates the whole roster, which must never masquerade as partial
+// or empty. Only id/description/startedAtMs cross; there is no command
+// text in the source payload and none is ever forwarded.
+export const SHELL_SNAPSHOT_LIMIT = 256;
+const shellId = z.string().min(1).max(128).regex(/^bash_\d+$/u);
+const shellEntry = z.object({
+  id: shellId,
+  description: monitorDescription.optional(),
+  startedAtMs: z.number().int().nonnegative(),
+});
+export type ShellSession = { readonly id: string; readonly description?: string;
+  readonly startedAtMs: number };
+export type ShellSnapshot = { readonly activeCount: number;
+  readonly sessions: readonly ShellSession[]; readonly truncated: boolean };
+export function shellSnapshot(value: unknown): ShellSnapshot | undefined {
+  const raw = record(value);
+  const activeCount = raw.activeCount;
+  const items = raw.items ?? raw.sessions;
+  if (typeof activeCount !== "number" || !Number.isInteger(activeCount) || activeCount < 0) return;
+  if (!Array.isArray(items) || items.length !== activeCount) return;
+  const seen = new Set<string>();
+  const rows: ShellSession[] = [];
+  for (const entry of items) {
+    const parsed = shellEntry.safeParse(record(entry));
+    if (!parsed.success) return;
+    if (seen.has(parsed.data.id)) return;
+    seen.add(parsed.data.id);
+    if (rows.length < SHELL_SNAPSHOT_LIMIT) rows.push({
+      id: parsed.data.id,
+      ...(parsed.data.description === undefined ? {} : { description: parsed.data.description }),
+      startedAtMs: parsed.data.startedAtMs,
+    });
+  }
+  return { activeCount, sessions: rows, truncated: activeCount > SHELL_SNAPSHOT_LIMIT };
+}
+
+// Recent Shell/Monitor events are logs, not snapshots. Cap the per-session
+// cache so a chatty Native can never grow it without bound; oldest drop.
+export const TERMINAL_LOG_LIMIT = 64;
+
 export function browserEvent(value: WireObject): WireObject | undefined {
   switch (value.type) {
     case "message_start":
@@ -258,11 +355,27 @@ export function browserEvent(value: WireObject): WireObject | undefined {
     case "extension_ui_resolved":
       return pick(value, ["type", "id", "requestId", "toolCallId", "outcome", "deadlineAtMs", "remainingMs"]);
     case "extension_event": {
-      // Allowlist: only the terminal monitor roster. wake_source_state and
+      // Allowlist: the terminal monitor roster, its ended log, the
+      // observer-forwarded Shell roster, and Shell age reminders
+      // (contract §8.4). Other wake_source_state sources and
       // job_widget_state carry custody/display data and never cross.
-      if (value.name !== "terminal_monitor_state") return;
-      const snapshot = monitorState(value.data);
-      return snapshot && { type: value.type, name: value.name, data: snapshot };
+      if (value.name === "terminal_monitor_state") {
+        const snapshot = monitorState(value.data);
+        return snapshot && { type: value.type, name: value.name, data: snapshot };
+      }
+      if (value.name === "terminal_monitor_ended") {
+        const ended = monitorEnded(value.data);
+        return ended && { type: value.type, name: value.name, data: ended };
+      }
+      if (value.name === "terminal_background_age") {
+        const age = backgroundAge(value.data);
+        return age && { type: value.type, name: value.name, data: age };
+      }
+      if (value.name === "omo.terminal.background") {
+        const roster = shellSnapshot(value.data);
+        return roster && { type: value.type, name: value.name, data: roster };
+      }
+      return;
     }
     case "model_changed":
       return { ...pick(value, ["type", "thinkingLevel", "source"]), model: model(value.model) };

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { version } from "../package.json";
 import { webAsset, webAssetPaths } from "../src/web-assets.ts";
 
-test("release and npm packages ship the same private Native extension", async () => {
+test("release and npm packages ship the same private Native extensions", async () => {
   const root = await mkdtemp(join(tmpdir(), "omo-web-send-file-pack-"));
   try {
     await Promise.all(["scripts", "src", "native", "packaging", "dist", "node_modules/zod", "public/licenses"]
@@ -15,6 +15,7 @@ test("release and npm packages ship the same private Native extension", async ()
       cp("scripts/pack-npm.ts", join(root, "scripts/pack-npm.ts")),
       cp("src/web-assets.ts", join(root, "src/web-assets.ts")),
       cp("native/web-send-file.mjs", join(root, "native/web-send-file.mjs")),
+      cp("native/web-terminal-observer.mjs", join(root, "native/web-terminal-observer.mjs")),
       cp("packaging/npm", join(root, "packaging/npm"), { recursive: true }),
       cp("package.json", join(root, "package.json")),
     ]);
@@ -57,6 +58,15 @@ test("release and npm packages ship the same private Native extension", async ()
     expect(await Bun.file(join(npm, "native/web-send-file.mjs")).exists()).toBe(true);
     expect(await readFile(join(release, "native/web-send-file.mjs"))).toEqual(source);
     expect(await readFile(join(npm, "native/web-send-file.mjs"))).toEqual(source);
+    const observer = await readFile("native/web-terminal-observer.mjs");
+    expect(await Bun.file(join(release, "native/web-terminal-observer.mjs")).exists()).toBe(true);
+    expect(await Bun.file(join(npm, "native/web-terminal-observer.mjs")).exists()).toBe(true);
+    expect(await readFile(join(release, "native/web-terminal-observer.mjs"))).toEqual(observer);
+    expect(await readFile(join(npm, "native/web-terminal-observer.mjs"))).toEqual(observer);
+    expect(await Bun.file(join(release, "public/native/web-terminal-observer.mjs")).exists()).toBe(false);
+    expect(await Bun.file(join(npm, "public/native/web-terminal-observer.mjs")).exists()).toBe(false);
+    expect(webAsset("/native/web-terminal-observer.mjs")).toBeUndefined();
+    expect(webAsset("/public/native/web-terminal-observer.mjs")).toBeUndefined();
     expect(await Bun.file(join(release, "public/native/web-send-file.mjs")).exists()).toBe(false);
     expect(await Bun.file(join(npm, "public/native/web-send-file.mjs")).exists()).toBe(false);
     expect(webAsset("/native/web-send-file.mjs")).toBeUndefined();

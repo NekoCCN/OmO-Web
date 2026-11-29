@@ -1,28 +1,12 @@
-import { RequestError } from "./api.ts";
 import type { Api } from "./api.ts";
-import { executionTime, runtimeKey } from "./dag-graph.ts";
-import { executionState, taskMeta } from "./dag-readout.ts";
-import { button, el, field, list, notice, num, object, str } from "./dom.ts";
+import { executionTime } from "./dag-graph.ts";
+import { executionState } from "./dag-readout.ts";
+import { el, list, num, object, str } from "./dom.ts";
 import type { Wire } from "./dom.ts";
 import { tr, uiLocale } from "./locale.ts";
 import { timeText } from "./native-activity.ts";
-import { runtimeMessage, taskRosterRows } from "./runtime-summary.ts";
 
 const numbers = new Intl.NumberFormat(uiLocale);
-const mutableStatuses = new Set(["pending", "running", "paused"]);
-type Kind = "send" | "cancel";
-type TaskAction = { readonly action: "send"; readonly key: string; readonly message: string }
-  | { readonly action: "cancel"; readonly key: string };
-const receipts = new Map([
-  ["steered", tr("消息已送达", "Message delivered")], ["queued", tr("消息已排队", "Message queued")],
-  ["held", tr("消息待恢复后送达", "Message held")], ["revived", tr("任务已恢复", "Task resumed")],
-  ["cancelled", tr("任务已取消", "Task canceled")], ["cancel_pending", tr("已请求取消", "Cancel requested")],
-  ["released", tr("任务已释放", "Task released")], ["noop", tr("无变化", "No change")],
-]);
-const outcomes: Record<Kind, ReadonlySet<string>> = {
-  send: new Set(["steered", "queued", "held", "revived"]),
-  cancel: new Set(["cancelled", "cancel_pending", "released", "noop"]),
-};
 const unavailable = () => tr("不可用", "Unavailable");
 
 function section(title: string) {
@@ -43,260 +27,258 @@ function renderMonitors(target: ReturnType<typeof section>, data?: Wire): void {
   rows.replaceChildren();
   count.textContent = "";
   status.hidden = false;
-  if (!data) status.textContent = tr("读取中…", "Loading…");
-  else if (data.status !== "ok" || total === undefined || !Number.isSafeInteger(total) || total < 0 ||
+  if (!data) { status.textContent = tr("读取中…", "Loading…"); return; }
+  if (data.status !== "ok" || total === undefined || !Number.isSafeInteger(total) || total < 0 ||
       !Array.isArray(data.monitors) || entries.length > 256 || entries.length > total) {
     status.textContent = tr("监控状态不可用", "Monitor status unavailable");
-  } else if (total === 0) {
-    status.textContent = tr("无监控", "No monitors");
-  } else {
-    count.textContent = numbers.format(total);
-    status.textContent = entries.length < total || data.truncated === true
-      ? tr(`显示 ${numbers.format(entries.length)} 项 · 只读`, `${numbers.format(entries.length)} shown · Read-only`)
-      : tr("只读", "Read-only");
-    for (const entry of entries) {
-      const started = executionTime(entry.startedAtMs);
-      if (!str(entry.description) || typeof entry.paused !== "boolean" || started === undefined) continue;
-      const row = el("li", "execution-roster-row stack stack--tight");
-      const heading = el("div", "execution-heading");
-      heading.append(el("strong", "", str(entry.description)), executionState(entry.paused ? "paused" : "running"));
-      const time = el("time", "small muted numerical", timeText(started));
-      time.dateTime = new Date(started).toISOString();
-      row.append(heading, time);
-      rows.append(row);
+    return;
+  }
+  if (total === 0) { status.textContent = tr("无监控", "No monitors"); return; }
+  count.textContent = numbers.format(total);
+  status.textContent = entries.length < total || data.truncated === true
+    ? tr(`显示 ${numbers.format(entries.length)} 项 · 只读`, `${numbers.format(entries.length)} shown · Read-only`)
+    : tr("只读", "Read-only");
+  for (const entry of entries) {
+    const started = executionTime(entry.startedAtMs);
+    if (!str(entry.description) || typeof entry.paused !== "boolean" || started === undefined) continue;
+    const row = el("li", "execution-roster-row stack stack--tight");
+    const heading = el("div", "execution-heading");
+    heading.append(el("strong", "", str(entry.description)), executionState(entry.paused ? "paused" : "running"));
+    const time = el("time", "small muted numerical", timeText(started));
+    time.dateTime = new Date(started).toISOString();
+    row.append(heading, time);
+    rows.append(row);
+  }
+}
+
+const endLabels = {
+  exit: ["已退出", "Exited"], timeout: ["超时", "Timed out"], killed: ["已终止", "Stopped"],
+} as const;
+type EndReason = keyof typeof endLabels;
+
+function renderEnded(statusNode: HTMLElement, rowsNode: HTMLUListElement,
+  data: readonly Wire[] | undefined): void {
+  rowsNode.replaceChildren();
+  if (data === undefined) { statusNode.textContent = tr("结束记录未报告", "End log not reported"); return; }
+  if (data.length === 0) { statusNode.textContent = tr("无结束记录", "No ended records"); return; }
+  statusNode.textContent = tr("只读", "Read-only");
+  for (const entry of data) {
+    const started = executionTime(entry.startedAtMs);
+    const ended = executionTime(entry.endedAtMs);
+    const reason = str(entry.reason) as EndReason;
+    if (!str(entry.description) || started === undefined || ended === undefined ||
+        !Object.hasOwn(endLabels, reason)) continue;
+    const row = el("li", "execution-roster-row stack stack--tight");
+    const heading = el("div", "execution-heading");
+    heading.append(el("strong", "", str(entry.description)),
+      executionState(reason, tr(endLabels[reason][0], endLabels[reason][1])));
+    const facts = [timeText(ended)];
+    const exitCode = num(entry.exitCode);
+    const fireCount = num(entry.fireCount);
+    if (exitCode !== undefined) facts.push(tr(`退出码 ${numbers.format(exitCode)}`, `Exit code ${numbers.format(exitCode)}`));
+    if (fireCount !== undefined && fireCount > 0) facts.push(tr(`触发 ${numbers.format(fireCount)} 次`, `Fired ${numbers.format(fireCount)} times`));
+    row.append(heading, el("p", "execution-meta small muted numerical", facts.join(" · ")));
+    rowsNode.append(row);
+  }
+}
+
+const ageLabels = {
+  running: ["运行中", "Running"], reaped: ["已自动回收", "Auto-reaped"],
+  reap_failed: ["回收失败", "Reap failed"],
+} as const;
+type AgeKind = keyof typeof ageLabels;
+
+function renderShell(target: ReturnType<typeof section>, roster: Wire | undefined,
+  data: readonly Wire[] | undefined): void {
+  const { count, status, rows } = target;
+  rows.replaceChildren();
+  count.textContent = "";
+  status.hidden = false;
+  if (roster === undefined) { status.textContent = tr("未报告", "Not reported"); return; }
+  const total = num(roster.activeCount);
+  const sessions = list(roster.sessions).map(object);
+  if (total === undefined || !Number.isSafeInteger(total) || total < 0 ||
+      !Array.isArray(roster.sessions) || sessions.length > 256 || sessions.length > total) {
+    status.textContent = tr("Shell 状态不可用", "Shell status unavailable");
+    return;
+  }
+  const activity = (data ?? []).filter(entry => entry.kind !== "running" ||
+    sessions.some(row => row.id === entry.id && row.startedAtMs === entry.startedAtMs));
+  if (total === 0 && activity.length === 0) {
+    status.textContent = tr("无后台 Shell", "No background Shell"); return;
+  }
+  count.textContent = numbers.format(total);
+  status.textContent = sessions.length < total || roster.truncated === true
+    ? tr(`显示 ${numbers.format(sessions.length)} 项 · 只读`, `${numbers.format(sessions.length)} shown · Read-only`)
+    : tr("只读", "Read-only");
+  for (const entry of sessions) {
+    const started = executionTime(entry.startedAtMs);
+    if (!str(entry.id) || started === undefined) continue;
+    const row = el("li", "execution-roster-row stack stack--tight");
+    const heading = el("div", "execution-heading");
+    heading.append(el("strong", "", str(entry.id)), executionState("running"));
+    row.append(heading, el("p", "execution-meta small muted numerical", timeText(started)));
+    const description = str(entry.description);
+    if (description) row.append(el("p", "small muted", description));
+    const reminder = activity.find(item => item.kind === "running" &&
+      item.id === entry.id && item.startedAtMs === entry.startedAtMs);
+    if (reminder) appendAge(row, reminder);
+    rows.append(row);
+  }
+  for (const entry of activity) {
+    if (entry.kind === "running") continue;
+    const started = executionTime(entry.startedAtMs);
+    const kind = str(entry.kind) as AgeKind;
+    if (!str(entry.id) || !Object.hasOwn(ageLabels, kind) || started === undefined) continue;
+    const row = el("li", "execution-roster-row stack stack--tight");
+    const heading = el("div", "execution-heading");
+    heading.append(el("strong", "", str(entry.id)), executionState(kind, tr(ageLabels[kind][0], ageLabels[kind][1])));
+    row.append(heading, el("p", "execution-meta small muted numerical", timeText(started)));
+    const description = str(entry.description);
+    if (description) row.append(el("p", "small muted", description));
+    appendAge(row, entry);
+    rows.append(row);
+  }
+
+  function appendAge(row: HTMLElement, entry: Wire) {
+    const age = num(entry.ageMinutes);
+    if (age === undefined || !Number.isSafeInteger(age) || age < 0) return;
+    const autoReap = num(entry.autoReapMinutes);
+    const facts = [tr(`运行时长 ${numbers.format(age)} 分钟`, `Runtime: ${numbers.format(age)} min`)];
+    if (entry.autoReapMinutes !== null && autoReap !== undefined) {
+      facts.push(tr(`自动回收 ${numbers.format(autoReap)} 分钟`, `Auto-reap after ${numbers.format(autoReap)} minutes`));
+    }
+    row.append(el("p", "execution-meta small muted numerical", facts.join(" · ")));
+    const reason = str(entry.reason);
+    if (reason) row.append(el("p", "small muted", reason));
+    // The `stop` payload is only a tool hint (Native has no stop RPC):
+    // show the validated bash id as plain text, never as a control.
+    if (entry.kind !== "reaped" && str(entry.stopBashId)) {
+      row.append(el("p", "small muted numerical", `kill_bash ${str(entry.stopBashId)}`));
     }
   }
 }
 
-export function createBackground(host: HTMLElement, api: Api, canWrite: (path: string) => boolean) {
-  const tasks = section(tr("任务", "Tasks"));
+const ageKey = (row: Wire): string => str(row.id);
+const endedKey = (row: Wire): string => `${str(row.id)}:${str(row.endedAtMs)}`;
+function mergeByKey(server: readonly Wire[], local: readonly Wire[] | undefined,
+  keyOf: (row: Wire) => string): Wire[] {
+  const merged = new Map<string, Wire>();
+  for (const row of server) if (keyOf(row)) merged.set(keyOf(row), row);
+  for (const row of local ?? []) if (keyOf(row)) merged.set(keyOf(row), row);
+  return [...merged.values()];
+}
+function appendByKey(local: readonly Wire[] | undefined, row: Wire,
+  keyOf: (row: Wire) => string): Wire[] {
+  const next = (local ?? []).filter(item => keyOf(item) !== keyOf(row));
+  next.push(row);
+  return next.slice(-64);
+}
+
+export function createBackground(host: HTMLElement, api: Api) {
+  const shell = section(tr("Shell", "Shell"));
   const monitors = section(tr("监控", "Monitors"));
-  const feedback = el("p", "notice small");
-  feedback.setAttribute("role", "status");
-  feedback.hidden = true;
-  tasks.root.append(feedback);
-  host.append(tasks.root, monitors.root);
+  const endedStatus = el("p", "small muted");
+  endedStatus.setAttribute("role", "status");
+  const endedList = el("ul", "execution-roster");
+  monitors.root.append(el("h4", "", tr("已结束", "Ended")), endedStatus, endedList);
+  host.append(shell.root, monitors.root);
   let path = "";
   let visible = false;
+  let loaded = false;
   let read: AbortController | undefined;
-  let posting: AbortController | undefined;
-  let taskData: Wire | undefined;
   let monitorData: Wire | undefined;
+  let shellData: Wire | undefined;
+  let endedLog: Wire[] | undefined;
+  let shellLog: Wire[] | undefined;
   let eventRevision = 0;
-  let edit: { readonly key: string; readonly kind: Kind; readonly root: HTMLElement } | undefined;
-  const controls = new Map<string, { slot: HTMLElement; send: HTMLButtonElement; cancel: HTMLButtonElement }>();
-  const allowed = (row: Wire) => mutableStatuses.has(str(row.status)) && canWrite(path);
 
   function focus(control?: HTMLElement): void {
     if (visible) (control?.getClientRects().length ? control : host).focus({ preventScroll: true });
   }
-  function syncButtons(): void {
-    for (const [key, { send, cancel }] of controls) {
-      send.setAttribute("aria-disabled", String(Boolean(posting) || edit?.key === key && edit.kind === "send"));
-      cancel.setAttribute("aria-disabled", String(Boolean(posting) || edit?.key === key && edit.kind === "cancel"));
-    }
+  function sync(): void {
+    renderShell(shell, shellData, shellLog);
+    renderMonitors(monitors, monitorData);
+    renderEnded(endedStatus, endedList, endedLog);
   }
-  function dismiss(returnFocus = false): void {
-    const previous = edit;
-    previous?.root.remove();
-    edit = undefined;
-    syncButtons();
-    if (returnFocus && previous) focus(controls.get(previous.key)?.[previous.kind]);
-  }
-  function message(text?: string, error = false): void {
-    feedback.classList.toggle("error", error);
-    notice(feedback, text);
-  }
-
-  function refreshRows(): void {
-    const active = document.activeElement;
-    const focused = active instanceof HTMLElement && tasks.rows.contains(active);
-    const targetKey = focused ? active.closest<HTMLElement>("[data-background-key]")?.dataset.backgroundKey : undefined;
-    const focusKind = focused && active.matches(".background-cancel") ? "cancel" : "send";
-    const rows = taskData && taskRosterRows(taskData);
-    const { count, status } = tasks;
-    count.textContent = rows?.length ? numbers.format(rows.length) : "";
-    status.hidden = Boolean(rows);
-    status.textContent = !taskData ? tr("读取中…", "Loading…") : taskData.status === "empty"
-      ? tr("无任务", "No tasks") : runtimeMessage(taskData);
-    controls.clear();
-    tasks.rows.replaceChildren();
-    const editable = new Set<string>();
-    const seen = new Set<string>();
-    const duplicate = new Set<string>();
-    for (const row of rows ?? []) {
-      const key = runtimeKey(row.key);
-      if (seen.has(key)) duplicate.add(key);
-      seen.add(key);
-    }
-    for (const [index, row] of (rows ?? []).entries()) {
-      const key = runtimeKey(row.key);
-      const title = str(row.title) || `${tr("任务", "Task")} ${numbers.format(index + 1)}`;
-      const item = el("li", "execution-roster-row stack stack--tight");
-      item.dataset.backgroundKey = key;
-      const heading = el("div", "execution-heading");
-      heading.append(el("strong", "", title), executionState(str(row.status)));
-      item.append(heading, taskMeta(row));
-      if (key && !duplicate.has(key) && allowed(row)) {
-        editable.add(key);
-        const actions = el("div", "row execution-actions");
-        const send = button(tr("发消息", "Message"), () => openEditor(key, title, "send"), "background-send");
-        const cancel = button(tr("取消任务", "Cancel task"), () => openEditor(key, title, "cancel"), "button--danger background-cancel");
-        send.setAttribute("aria-label", tr(`发消息：${title}`, `Message: ${title}`));
-        cancel.setAttribute("aria-label", tr(`取消任务：${title}`, `Cancel task: ${title}`));
-        const slot = el("div", "background-editor-slot");
-        actions.append(send, cancel);
-        item.append(actions, slot);
-        controls.set(key, { slot, send, cancel });
-        if (edit?.key === key) slot.append(edit.root);
-      }
-      tasks.rows.append(item);
-    }
-    const omitted = num(taskData?.omittedCount);
-    if (rows && omitted) {
-      status.hidden = false;
-      status.textContent = tr(`另有 ${numbers.format(omitted)} 项未显示`, `${numbers.format(omitted)} omitted`);
-    }
-    if (edit && !editable.has(edit.key)) dismiss();
-    syncButtons();
-    if (focused && document.activeElement === document.body) {
-      focus(active.isConnected ? active : targetKey ? controls.get(targetKey)?.[focusKind] : undefined);
-    }
-  }
-
-  async function submit(action: TaskAction): Promise<void> {
-    if (!visible || posting || !canWrite(path) || !controls.has(action.key) || !edit) return;
-    const request = posting = new AbortController();
-    const target = edit;
-    const input = target.root.querySelector("textarea");
-    const buttons = [...target.root.querySelectorAll("button")];
-    if (input) input.readOnly = true;
-    for (const control of buttons) control.setAttribute("aria-disabled", "true");
-    syncButtons();
-    message(tr("提交中…", "Submitting…"));
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(28_000)]);
-    try {
-      const receipt = await api.request(`${path}/background/actions`, action, signal, 200);
-      if (posting !== request) return;
-      const kind = str(receipt.kind);
-      if (receipt.status !== "ok" || receipt.key !== action.key || receipt.action !== action.action) {
-        message(tr("未确认操作结果", "Outcome unconfirmed"), true);
-      } else if (outcomes[action.action].has(kind)) {
-        message(receipts.get(kind));
-        dismiss(target.root.contains(document.activeElement));
-      } else message(tr("操作未执行", "Action not applied"), true);
-    } catch (error) {
-      if (posting !== request) return;
-      if (error instanceof RequestError && error.code === "background_delivery_uncertain") {
-        message(tr("送达未确认，勿重复发送", "Delivery unconfirmed. Don’t resend."), true);
-        dismiss(target.root.contains(document.activeElement));
-      } else if (error instanceof RequestError && ["task_not_found", "session_changed", "session_not_open",
-        "unsupported", "background_unavailable", "engine_unavailable"].includes(error.code)) {
-        message(tr("任务不可用", "Task unavailable"), true);
-        dismiss(target.root.contains(document.activeElement));
-        taskData = { status: "unavailable" };
-        refreshRows();
-      } else {
-        message(tr("未确认操作结果", "Outcome unconfirmed"), true);
-      }
-    } finally {
-      if (posting === request) {
-        posting = undefined;
-        if (input) input.readOnly = false;
-        for (const control of buttons) control.removeAttribute("aria-disabled");
-        syncButtons();
-        if (visible) {
-          read?.abort();
-          read = undefined;
-          load(path, true);
-        }
-        else taskData = undefined;
-      }
-    }
-  }
-
-  function openEditor(key: string, title: string, kind: Kind): void {
-    const slot = controls.get(key)?.slot;
-    if (!slot || posting || !canWrite(path) || (edit?.key === key && edit.kind === kind)) return;
-    dismiss();
-    message();
-    const root = el("form", `background-editor background-${kind === "send" ? "message" : "confirmation"} stack stack--tight`);
-    const input = kind === "send" ? el("textarea") : undefined;
-    const back = button(tr("返回", "Back"), () => { if (!posting) dismiss(true); }, "button--quiet");
-    const confirm = el("button", kind === "send" ? "button button--primary" : "button button--danger background-confirm",
-      kind === "send" ? tr("发送", "Send") : tr("确认取消", "Confirm cancel"));
-    confirm.type = "submit";
-    if (input) {
-      input.rows = 2;
-      input.maxLength = 32_000;
-      input.required = true;
-      root.append(field(tr(`发给 ${title}`, `To ${title}`), input));
-    } else root.append(el("p", "small", tr(`取消「${title}」？`, `Cancel “${title}”?`)));
-    const footer = el("div", "row execution-actions");
-    footer.append(back, confirm);
-    root.append(footer);
-    root.addEventListener("submit", event => {
-      event.preventDefault();
-      if (input && !input.value.trim()) { input.focus(); return; }
-      void submit(input ? { action: "send", key, message: input.value } : { action: "cancel", key });
-    });
-    edit = { key, kind, root };
-    slot.append(root);
-    syncButtons();
-    (input ?? back).focus();
-  }
-
   function reset(): void {
     read?.abort();
-    posting?.abort();
-    read = posting = undefined;
+    read = undefined;
     visible = false;
+    loaded = false;
     path = "";
-    taskData = monitorData = undefined;
-    dismiss();
-    message();
-    refreshRows();
-    renderMonitors(monitors);
+    monitorData = undefined;
+    shellData = undefined;
+    endedLog = shellLog = undefined;
+    sync();
   }
   function load(session: string, refresh = false): void {
     if (path && path !== session) reset();
     path = session;
     visible = true;
-    if (read || (!refresh && taskData)) return;
+    if (read || (loaded && !refresh)) return;
     const request = read = new AbortController();
     const revision = eventRevision;
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]);
     void api.request(`${path}/background`, undefined, signal).then(data => {
       if (read !== request) return;
-      taskData = object(data.tasks);
-      if (revision === eventRevision) monitorData = object(data.monitors);
+      const monitorsView = object(data.monitors);
+      const endedView = object(data.ended);
+      const shellView = object(data.shell);
+      if (revision === eventRevision) {
+        monitorData = monitorsView.status === "ok" ? monitorsView : { status: "unavailable" };
+        shellData = shellView.status === "ok" ? shellView : undefined;
+        endedLog = endedView.status === "ok" ? list(endedView.ended).map(object) : undefined;
+        shellLog = shellView.status === "ok" ? list(shellView.age).map(object) : undefined;
+      } else {
+        // Events arrived during the read: server rows are the baseline,
+        // event rows that landed since win on the same key.
+        if (endedView.status === "ok") endedLog = mergeByKey(list(endedView.ended).map(object), endedLog, endedKey);
+        if (shellView.status === "ok") shellLog = mergeByKey(list(shellView.age).map(object), shellLog, ageKey);
+      }
     }, () => {
       if (read !== request) return;
-      taskData = { status: "unavailable", reason: "read_failed" };
-      if (revision === eventRevision) monitorData = { status: "unavailable" };
+      monitorData = { status: "unavailable", reason: "read_failed" };
+      if (revision === eventRevision) { endedLog = undefined; shellLog = undefined; shellData = undefined; }
     }).finally(() => {
       if (read !== request) return;
       read = undefined;
-      refreshRows();
-      renderMonitors(monitors, monitorData);
+      loaded = true;
+      sync();
     });
   }
   return {
     load,
-    leave() { visible = false; read?.abort(); read = undefined; taskData = undefined; },
+    leave() { visible = false; read?.abort(); read = undefined; loaded = false; shellData = undefined; shellLog = undefined; },
     reset,
     unavailable() {
       const focused = host.contains(document.activeElement);
       reset();
       visible = !host.hidden;
-      tasks.status.textContent = unavailable();
-      renderMonitors(monitors, { status: "unavailable" });
+      monitorData = { status: "unavailable" };
+      sync();
+      shell.status.textContent = unavailable();
       if (focused && document.activeElement === document.body) focus();
     },
     monitor(data: Wire) {
       eventRevision++;
       monitorData = { ...data, status: "ok" };
-      if (visible) renderMonitors(monitors, monitorData);
+      if (visible) sync();
+    },
+    ended(data: Wire) {
+      eventRevision++;
+      endedLog = appendByKey(endedLog, data, endedKey);
+      if (visible) sync();
+    },
+    shell(data: Wire) {
+      eventRevision++;
+      shellLog = appendByKey(shellLog, data, ageKey);
+      if (visible) sync();
+    },
+    shellRoster(data: Wire) {
+      eventRevision++;
+      shellData = { ...data, status: "ok" };
+      if (visible) sync();
     },
   };
 }

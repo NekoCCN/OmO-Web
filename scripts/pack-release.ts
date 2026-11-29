@@ -9,6 +9,7 @@ const files = [
   ...webAssetPaths.map(path => [path, path] as const),
   ["dist/server.js", "dist/server.js"],
   ["native/web-send-file.mjs", "native/web-send-file.mjs"],
+  ["native/web-terminal-observer.mjs", "native/web-terminal-observer.mjs"],
   ["public/licenses/teenyicons.txt", "public/licenses/teenyicons.txt"],
   ["node_modules/zod/LICENSE", "public/licenses/zod.txt"],
   ["node_modules/markdown-it/LICENSE", "public/licenses/markdown-it.txt"],
