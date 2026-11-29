@@ -395,7 +395,7 @@ function unavailable(): WebError {
 }
 
 function notFound(): WebError {
-  return new WebError(404, "history_not_found", "找不到这条 CLI 历史记录。");
+  return new WebError(404, "history_not_found", "找不到此 CLI 历史。");
 }
 
 function invalid(): WebError {

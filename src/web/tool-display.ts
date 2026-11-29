@@ -275,8 +275,8 @@ export class ToolDisplay {
     this.outputLabel.hidden = this.output.hidden;
     this.empty.hidden = !this.output.hidden;
     const placeholder = state === "running" ? tr("等待工具输出…", "Waiting for tool output…")
-      : state === "unknown" && !result ? tr("没有可见的工具结果。", "No tool result is available.")
-      : tr("无可显示的输出。", "No output to display.");
+      : state === "unknown" && !result ? tr("没有可见工具结果。", "No tool result available.")
+      : tr("无可显示输出。", "No output to display.");
     if (this.empty.textContent !== placeholder) this.empty.textContent = placeholder;
   }
 }

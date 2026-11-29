@@ -139,12 +139,12 @@ async function bindingState({ engine, target, isCurrent, verifyWorkspace }: Runt
   return isCurrent() ? { state: raw } : ownershipChanged;
 }
 
-async function sameBinding(scope: RuntimeReadScope): Promise<Failure | undefined> {
+export async function sameBinding(scope: RuntimeReadScope): Promise<Failure | undefined> {
   const bound = await bindingState(scope);
   return "status" in bound ? bound : undefined;
 }
 
-async function withinBinding<T>(scope: RuntimeReadScope, read: () => Promise<T>): Promise<T | Failure> {
+export async function withinBinding<T>(scope: RuntimeReadScope, read: () => Promise<T>): Promise<T | Failure> {
   const start = await sameBinding(scope);
   if (start || !scope.isCurrent()) return start ?? ownershipChanged;
   const data = await read();
@@ -169,10 +169,10 @@ const readTaskSection = (scope: RuntimeReadScope) => readExtension(
   scope, { name: "omo.task.list", data: { parent_session_id: scope.target.sessionId } },
   raw => projectTasks(raw, scope.target));
 
-type ExtensionRead = { readonly name: "omo.task.list" | "omo.task.output" | "omo.dag.list" | "omo.memory.status" | "omo.dag.snapshot";
+type ExtensionRead = { readonly name: "omo.task.list" | "omo.task.output" | "omo.task.send" | "omo.task.cancel" | "omo.dag.list" | "omo.memory.status" | "omo.dag.snapshot";
   readonly data: WireObject };
 
-async function readExtension<T>(scope: RuntimeReadScope, request: ExtensionRead,
+export async function readExtension<T>(scope: RuntimeReadScope, request: ExtensionRead,
   project: (raw: WireObject) => T): Promise<T | Failure> {
   let raw: WireObject;
   try {

@@ -78,7 +78,7 @@ function renderPart(part: Wire, kind: "markdown" | "plain" | "tool", previous?: 
     }
     case "image_placeholder":
     case "imagePlaceholder":
-      return el("p", "small muted", tr("此图片未包含在会话快照中", "This image is not included in the session snapshot."));
+      return el("p", "small muted", tr("会话快照不含此图片", "Image not included in the session snapshot."));
     default: {
       const type = str(part.type) || tr("未知类型", "Unknown type");
       return Object.keys(part).length ? el("p", "small muted", tr(`未展开的内容 · ${type}`, `Content not displayed · ${type}`)) : undefined;
@@ -183,7 +183,7 @@ function renderMessage(message: Wire, live: boolean, renderCall: (part: Wire, in
   const metadata = JSON.stringify([output, error, stop]);
   const notices = before?.metadata === metadata ? before.notices : [
     ...(output ? [codeBlock(output)] : []),
-    ...(error || stop === "error" ? [el("p", "notice error small", error || tr("生成失败", "Could not generate a response."))] : []),
+    ...(error || stop === "error" ? [el("p", "notice error small", error || tr("生成失败", "Response generation failed."))] : []),
     ...(stop === "aborted" ? [el("p", "muted small", tr("已停止生成", "Response stopped."))] : []),
     ...(stop === "length" ? [el("p", "muted small", tr("已达到输出长度限制", "Response reached the length limit."))] : []),
   ];
@@ -551,7 +551,7 @@ export class Transcript {
         if (beyond) {
           view.output.className = "plain break";
           view.output.replaceChildren(el("p", "small muted",
-            tr("正文过长，已按纯文本显示。", "This long message is displayed as plain text.")));
+            tr("正文过长，按纯文本显示。", "Long message displayed as plain text.")));
         }
         const chunks = (beyond ? content.chunks : additions).map(chunk => el("span", "", chunk));
         view.output.append(...chunks);

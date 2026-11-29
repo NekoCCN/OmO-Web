@@ -35,7 +35,7 @@ function values(pairs: readonly (readonly [string, string])[], sharedUnavailable
     else cell.textContent = value;
     result.append(el("dt", "", label), cell);
   }
-  return result.childElementCount ? result : el("p", "small muted", tr("当前没有可用数据。", "No data available."));
+  return result.childElementCount ? result : el("p", "small muted", tr("暂无数据。", "No data available."));
 }
 
 function part(title: string, ...children: Node[]): HTMLElement {
@@ -266,7 +266,7 @@ export function createDetailsQueue(api: Api, path: string, visible: () => boolea
       syncClear();
       replace(data.truncated === true
         ? tr("预览已截断，仅显示部分队列内容。", "Preview truncated. Only part of the queue is shown.")
-        : hasInputs ? "" : tr("没有可预览的待处理输入。", "No pending inputs to preview."),
+        : hasInputs ? "" : tr("没有可预览的待处理输入。", "No pending inputs."),
       ...(hasInputs ? [queueItems(data.inputs)] : []));
     }, (error: unknown) => {
       if (current()) failed(error instanceof RequestError && error.code === "queue_too_large");
@@ -290,14 +290,14 @@ function commandPanel(options: Wire, controls: Controls): HTMLElement {
   const commands = list(options.commands).map(object).filter(command => Boolean(str(command.invocation)));
   const section = part(tr("可用命令", "Available commands"));
   if (!commands.length) {
-    section.append(el("p", "muted small", tr("未读取到可用命令。", "No commands were returned.")));
+    section.append(el("p", "muted small", tr("未读取到命令。", "No commands returned.")));
     return section;
   }
   const result = el("ul", "command-list");
   for (const command of commands) {
     const syntax = str(command.invocation);
     const action = button(syntax, () => controls.insertCommand(syntax), "button--quiet path");
-    action.title = tr("插入输入框，不会立即发送", "Insert in the input box without sending");
+    action.title = tr("插入输入框，不发送", "Insert without sending");
     action.setAttribute("aria-label", tr(`插入命令：${syntax}`, `Insert command: ${syntax}`));
     action.dataset.overviewFocus = `command:${syntax}`;
     const item = el("li", "stack stack--tight");
@@ -335,7 +335,7 @@ function runtimeBranchPanel(runtime: Wire): HTMLElement {
   const section = el("section", "subpanel stack stack--tight");
   section.append(el("h3", "", tr("当前待办", "Current Todo")));
   if (runtime.status === "loading") {
-    const status = el("p", "small muted", tr("正在读取当前分支…", "Loading the active branch…"));
+    const status = el("p", "small muted", tr("正在读取当前分支…", "Loading active branch…"));
     status.setAttribute("role", "status");
     section.append(status);
     return section;
@@ -365,7 +365,7 @@ function runtimeBranchPanel(runtime: Wire): HTMLElement {
       section.append(checklist);
     }
   } else if (todo.status === "none") {
-    section.append(el("p", "small muted", tr("所选分支没有当前待办。", "No current Todo on the selected branch.")));
+    section.append(el("p", "small muted", tr("所选分支暂无待办。", "No current Todo on this branch.")));
   } else {
     const reason = runtimeInvalidReason[str(todo.reason)] ?? "";
     section.append(el("p", "small muted", [tr("当前待办不可用，数量未知。可刷新重试。",
@@ -422,7 +422,7 @@ export function renderTodoHistory(data?: Wire): HTMLElement[] {
 }
 
 function branchMemory(runtime: Wire): Node[] {
-  if (runtime.status === "loading") return [el("p", "small muted", tr("正在读取当前分支…", "Loading the active branch…"))];
+  if (runtime.status === "loading") return [el("p", "small muted", tr("正在读取当前分支…", "Loading active branch…"))];
   if (runtime.status !== "ok") return [el("p", "small muted", tr("当前分支未确认", "Current branch unverified"))];
   const memory = object(runtime.memory);
   if (str(memory.status) !== "ok") {
@@ -445,7 +445,7 @@ function branchMemory(runtime: Wire): Node[] {
   const filled = rows.filter(([, value]) => Boolean(value));
   return [
     el("p", "small muted", tr("当前分支 · 召回计数与状态", "Current branch · Recall counts and status")),
-    filled.length ? values(filled) : el("p", "small muted", tr("有记忆聚合记录，但暂无可显示的数值。", "Memory records exist, but there are no values to show.")),
+    filled.length ? values(filled) : el("p", "small muted", tr("有记忆聚合记录，但暂无可显示的数值。", "Memory records exist, but have no values to show.")),
   ];
 }
 
@@ -560,7 +560,7 @@ export function branchDialog(api: Api, enter: (session: Session, editorText: str
         return id && typeof row.text === "string" ? [[id, row.text] as const] : [];
       }));
       const previous = message.value;
-      message.replaceChildren(option(tr("选择一条用户消息", "Choose a user message"), ""), ...Array.from(messages, ([id, text], i) => {
+      message.replaceChildren(option(tr("选择用户消息", "Choose a user message"), ""), ...Array.from(messages, ([id, text], i) => {
         const label = text.trim().replace(/\s+/g, " ");
         return option(`${number.format(i + 1)} · ${label.slice(0, 100)}${label.length > 100 ? "…" : ""}`, id);
       }));
@@ -626,7 +626,7 @@ export function branchDialog(api: Api, enter: (session: Session, editorText: str
     selected = source;
     canClone = false;
     messages.clear();
-    message.replaceChildren(option(tr("选择一条用户消息", "Choose a user message"), ""));
+    message.replaceChildren(option(tr("选择用户消息", "Choose a user message"), ""));
     box("branch-source").textContent = source.name;
     box("branch-context").textContent = context[source.kind];
     modal.showModal();

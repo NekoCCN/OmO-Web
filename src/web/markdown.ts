@@ -221,7 +221,7 @@ export function prose(text: string, node: HTMLElement = el("div", "prose")): HTM
   if (!before) addCopyHandler(node);
   const fragment = document.createDocumentFragment();
   if (text.length > markdownRichLimit) {
-    fragment.append(el("p", "small muted", tr("正文过长，已按纯文本显示。", "This long message is displayed as plain text.")),
+    fragment.append(el("p", "small muted", tr("正文过长，按纯文本显示。", "Long message displayed as plain text.")),
       el("div", "plain break", text));
   } else {
     const template = el("template");

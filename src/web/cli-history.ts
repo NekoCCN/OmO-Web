@@ -182,8 +182,8 @@ export function cliHistory(api: Api, picker: Picker) {
       if (modal.open) entryControl().focus();
     }
     directoryHint.textContent = paths.length
-      ? tr("先选目录查看会话，不会直接打开。", "Choose a directory to list its sessions. This won’t open a session.")
-      : supported ? tr("还没有获准目录。可浏览或输入一个绝对路径。", "No directories are authorized. Browse or enter an absolute path.")
+      ? tr("先选目录查看会话，不会直接打开。", "Choose a directory to list sessions without opening one.")
+      : supported ? tr("还没有获准目录。可浏览或输入一个绝对路径。", "No authorized directories. Browse or enter an absolute path.")
         : tr("没有获准目录。请检查 Web 服务启动设置。", "No directories are authorized. Check the Web server startup settings.");
   }
 

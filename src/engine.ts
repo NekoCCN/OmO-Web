@@ -319,7 +319,7 @@ export class Engine {
         if (info.mode !== "multi" || info.protocolVersion !== 1) {
           throw new WebError(503, "incompatible_engine", "需要支持多会话 RPC v1 的 OmO Native。");
         }
-        await peer.request("set_client_info", { width: 96, capabilities: ["interactive_user", "question"] });
+        await peer.request("set_client_info", { width: 96, capabilities: ["interactive_user", "question", "extension_events"] });
         this.capabilities = new Set(array(info.capabilities));
         this.status = { online: true, version: typeof info.serverVersion === "string" ? info.serverVersion : undefined };
         this.onStatus(this.status);

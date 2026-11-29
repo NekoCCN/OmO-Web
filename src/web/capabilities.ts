@@ -89,7 +89,7 @@ function group(title: string, explanation: string, section: Section): HTMLElemen
       ? tr("部分条目未显示。", "Some entries omitted.")
       : tr("清单不完整，无可显示条目。", "Incomplete list, no visible entries.")));
   } else if (!section.rows.length) {
-    group.append(el("p", "small muted", tr("原生未报告任何条目。", "The native host did not report any entries.")));
+    group.append(el("p", "small muted", tr("原生未报告条目。", "The native host reported no entries.")));
   }
   return group;
 }

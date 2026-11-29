@@ -51,9 +51,9 @@ export function bindProjectRules(api: Api, activeSession: () => string | undefin
           }
           text.textContent = data.content;
           text.hidden = !data.content;
-          status.textContent = data.content ? tr("已读取 AGENTS.md 原文。", "Showing AGENTS.md as written.") : tr("AGENTS.md 是空文件。", "AGENTS.md is empty.");
+          status.textContent = data.content ? tr("已读取 AGENTS.md 原文。", "Showing original AGENTS.md.") : tr("AGENTS.md 是空文件。", "AGENTS.md is empty.");
           break;
-        case "missing": status.textContent = tr("当前工作目录没有 AGENTS.md。", "There is no AGENTS.md in the working directory."); break;
+        case "missing": status.textContent = tr("工作目录没有 AGENTS.md。", "No AGENTS.md in the working directory."); break;
         case "unsupported": status.textContent = tr("当前宿主或连接方式不支持读取项目规则。", "The current host or connection does not support reading project rules."); break;
         case "refused": status.textContent = tr("宿主拒绝读取，或无法确认文件属于当前会话。", "The host refused the read or could not verify that the file belongs to this session."); break;
         case "too_large": status.textContent = tr("AGENTS.md 超过读取上限，未显示内容。", "AGENTS.md exceeds the read limit. Its contents are not shown."); break;

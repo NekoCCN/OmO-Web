@@ -18,30 +18,30 @@ const compactLimit = MAX_COMPACT.toLocaleString(uiLocale);
 
 /** 与解析器配套的候选列表。 */
 export const BUILTIN_COMMANDS: readonly BuiltinEntry[] = [
-  { name: "new", invocation: "/new", label: tr("新会话", "New session"), description: tr("开始一个新会话。", "Start a new session.") },
-  { name: "resume", invocation: "/resume", label: tr("继续会话", "Resume session"), description: tr("从历史会话中选择一个继续。", "Choose a past session to resume.") },
+  { name: "new", invocation: "/new", label: tr("新会话", "New session"), description: tr("开始新会话。", "Start a session.") },
+  { name: "resume", invocation: "/resume", label: tr("继续会话", "Resume session"), description: tr("选择历史会话继续。", "Resume a past session.") },
   { name: "sessions", invocation: "/sessions", label: tr("会话列表", "Session list"), description: tr("列出历史会话并继续其中一个。", "Browse and resume past sessions.") },
   { name: "rename", invocation: "/rename", label: tr("重命名", "Rename"), description: tr(`重命名当前会话（名称可选，最长 ${renameLimit} 字）。`,
     `Rename the current session. The name is optional and can be up to ${renameLimit} characters.`) },
   { name: "name", invocation: "/name", label: tr("重命名（别名）", "Rename (alias)"), description: tr("与 /rename 相同：设置会话显示名。", "Alias for /rename. Set the session's display name.") },
-  { name: "session", invocation: "/session", label: tr("会话信息", "Session info"), description: tr("查看当前会话的信息与统计。", "View details and statistics for this session.") },
+  { name: "session", invocation: "/session", label: tr("会话信息", "Session info"), description: tr("查看会话信息与统计。", "View session details and statistics.") },
   { name: "tree", invocation: "/tree", label: tr("会话树", "Session tree"), description: tr("查看会话分支树并跳到任意点继续。", "Browse session branches and resume from any point.") },
   { name: "todo", invocation: "/todo", label: tr("本会话待办", "Session Todo"), description: tr("查看当前分支的待办。", "View the Todo list for the current branch.") },
   { name: "rules", invocation: "/rules", label: tr("项目规则", "Project rules"), description: tr("只读查看本会话工作目录中的 AGENTS.md。", "Read AGENTS.md in this session’s working directory.") },
   { name: "tasks", invocation: "/tasks", label: tr("本会话任务", "Session tasks"), description: tr("查看当前会话的原生子代理任务。", "View native subagent tasks for this session.") },
   { name: "dag", invocation: "/dag", label: tr("本会话 DAG", "Session DAG"), description: tr("查看本会话的运行，展开读取波次和依赖。", "View workflow runs and expand them to inspect execution waves and dependencies.") },
-  { name: "help", invocation: "/help", label: tr("命令帮助", "Command help"), description: tr("查看 Web 可用的命令和快捷键。", "See which commands and keyboard shortcuts are available on the web.") },
+  { name: "help", invocation: "/help", label: tr("命令帮助", "Command help"), description: tr("查看 Web 命令和快捷键。", "View Web commands and shortcuts.") },
   { name: "hotkeys", invocation: "/hotkeys", label: tr("快捷键", "Keyboard shortcuts"), description: tr("查看此工作台的键盘操作。", "View keyboard shortcuts for the workbench.") },
-  { name: "fork", invocation: "/fork", label: tr("分支", "Fork"), description: tr("选择一条用户消息，从该消息之前创建分支。", "Choose a user message and start a branch from just before it.") },
-  { name: "clone", invocation: "/clone", label: tr("副本", "Clone"), description: tr("复制当前会话为新会话并切换过去。", "Copy the current session and switch to the copy.") },
+  { name: "fork", invocation: "/fork", label: tr("分支", "Fork"), description: tr("从所选用户消息之前创建分支。", "Branch before a selected user message.") },
+  { name: "clone", invocation: "/clone", label: tr("副本", "Clone"), description: tr("复制当前会话并切换到副本。", "Copy the current session and switch to the copy.") },
   { name: "compact", invocation: "/compact", label: tr("压缩上下文", "Compact context"), description: tr(`手动压缩上下文（指示可选，最长 ${compactLimit} 字）。`,
     `Compact context manually. Optional instructions can be up to ${compactLimit} characters.`) },
   { name: "settings", invocation: "/settings", label: tr("会话设置", "Session settings"),
     description: tr("打开当前会话的运行设置；全局配置请在本机终端修改。", "Open this session's run settings. Change global configuration in the local terminal.") },
   { name: "setting", invocation: "/setting", label: tr("会话设置（别名）", "Session settings (alias)"),
     description: tr("与 /settings 相同。", "Alias for /settings.") },
-  { name: "model", invocation: "/model", label: tr("模型", "Model"), description: tr("切换本会话的模型（只对当前会话有效）。", "Change the model for this session only.") },
-  { name: "thinking", invocation: "/thinking", label: tr("思考档位", "Thinking level"), description: tr("设置思考档位（可选；档位按实际可选值校验）。", "Set a thinking level. If specified, it must be one of the available levels.") },
+  { name: "model", invocation: "/model", label: tr("模型", "Model"), description: tr("切换本会话模型。", "Change the model for this session only.") },
+  { name: "thinking", invocation: "/thinking", label: tr("思考档位", "Thinking level"), description: tr("设置思考档位（可选；档位按实际可选值校验）。", "Set an available thinking level.") },
   { name: "reasoning", invocation: "/reasoning", label: tr("推理状态", "Reasoning status"), description: tr("查看当前模型是否启用推理。持久设置在本机修改。", "Check whether reasoning is enabled for the current model. Change persistent settings in the native client.") },
   { name: "efforts", invocation: "/efforts", label: tr("原生推理档位", "Native reasoning levels"), description: tr("查看当前档和原生可用档位。持久设置在本机修改。", "View the current level and available native levels. Change persistent settings in the native client.") },
   { name: "fast", invocation: "/fast", label: tr("极速模式", "Fast mode"), description: tr("切换极速模式（开、关或不带参数切换；只影响当前模型）。", "Set fast mode to on or off, or omit the argument to toggle it. Applies only to the current model.") },
@@ -108,7 +108,7 @@ export function opensReadOnlyView(text: string): boolean {
 const HEAD_PATTERN = /^\/[A-Za-z][A-Za-z0-9_-]*/;
 const HAS_CONTROL = /[\0-\b\v\f\x0e-\x1f\x7f]/;
 const MODEL_REFERENCE = /^[A-Za-z0-9_./:@+-]+$/;
-const singleLineCommand = tr("命令只能是单行文本，不能包含换行或控制字符。", "Commands must be on one line and cannot contain control characters.");
+const singleLineCommand = tr("命令只能是单行文本，不能包含换行或控制字符。", "Commands must be single-line without control characters.");
 
 const malformed = (message: string): BuiltinParseResult => ({ kind: "malformed", message });
 

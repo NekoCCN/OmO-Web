@@ -14,7 +14,7 @@ const readTimeout = 8_000;
 const labels = {
   pending: tr("正在查找 CLI 会话…", "Looking for a CLI session…"),
   none: tr("未发现可跟随的 CLI 会话。", "No CLI session to follow."),
-  ambiguous: tr("有多个 CLI 会话，无法确认跟随哪一个。", "Multiple CLI sessions were found. Could not determine which one to follow."),
+  ambiguous: tr("有多个 CLI 会话，无法确认跟随哪一个。", "Multiple CLI sessions found; cannot choose one to follow."),
   unavailable: tr("无法核验 CLI 会话，暂不显示对话。", "Could not verify the CLI session. The conversation is hidden."),
 } as const;
 

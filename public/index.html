@@ -165,7 +165,7 @@
         <div class="conversation">
           <section id="welcome" class="welcome stack">
             <h2 data-en="Start a local session">在本机开始一段会话</h2>
-            <p class="muted" id="welcome-copy" data-en="Open an existing session from the sidebar, or choose a directory to start a new one.">从侧栏打开既有会话，或选个目录开始新会话。</p>
+          <p class="muted" id="welcome-copy" data-en="Open a session or choose a directory.">打开会话或选择目录。</p>
             <div><button type="button" class="button button--primary" id="new-welcome" disabled>
               <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#new-session"/></svg><span data-en="New session">新会话</span>
             </button></div>
@@ -175,7 +175,7 @@
             <p id="inactive-copy" class="muted"></p>
             <section id="handoff-receipt" class="stack stack--tight" aria-labelledby="handoff-title" hidden>
               <h2 id="handoff-title" tabindex="-1" data-en="Session released from Web">已从 Web 释放</h2>
-              <p class="muted" data-en="Run this command in your local terminal. After exiting the CLI, you can resume the same session here.">在本机终端运行以下命令。退出 CLI 后，可在这里恢复同一会话。</p>
+              <p class="muted" data-en="Run this in your local terminal. After exiting the CLI, resume this session here.">在本机终端运行以下命令。退出 CLI 后，可在这里恢复同一会话。</p>
               <pre id="handoff-command" tabindex="0" aria-label="本机启动命令" data-en-aria-label="Local launch command"><code></code></pre>
               <div class="row"><button type="button" class="button button--primary" id="handoff-copy" data-en="Copy command">复制命令</button></div>
               <p id="handoff-copy-status" class="small muted" role="status" hidden></p>
@@ -186,7 +186,7 @@
           </section>
           <section id="active-session" aria-label="会话内容" data-en-aria-label="Session content" hidden>
             <div id="no-messages" class="conversation-empty stack stack--tight">
-              <h2 data-en="No messages yet">暂无消息</h2><p class="muted" data-en="Describe what you want to do below.">在下方输入要做的事。</p>
+          <h2 data-en="No messages">暂无消息</h2>
             </div>
             <div id="messages" class="messages"></div>
             <div id="interactions" class="stack interactions"></div>
@@ -197,7 +197,7 @@
         <div class="conversation">
           <div class="cli-follow-ledger">
             <p id="cli-follow-status" class="small" role="status"></p>
-            <p id="cli-follow-empty" class="muted" data-en="No text messages to show yet." hidden>暂无可显示的文字消息。</p>
+        <p id="cli-follow-empty" class="muted" data-en="No text messages." hidden>暂无文字消息。</p>
             <div id="cli-follow-messages" class="messages"></div>
           </div>
         </div>
@@ -271,6 +271,9 @@
         <button type="button" class="button button--quiet" id="runtime-open-overview" role="tab" aria-selected="true" aria-controls="runtime-metrics">
           <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#overview"/></svg><span data-en="Overview">概览</span>
         </button>
+        <button type="button" class="button button--quiet" id="runtime-open-background" role="tab" aria-selected="false" aria-controls="runtime-background" tabindex="-1">
+          <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#terminal"/></svg><span data-en="Background">后台</span>
+        </button>
         <button type="button" class="button button--quiet" id="runtime-open-subagents" role="tab" aria-selected="false" aria-controls="runtime-subagent" tabindex="-1">
           <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#agents"/></svg><span data-en="Agents">子代理</span>
         </button>
@@ -305,7 +308,7 @@
               <details id="runtime-instructions" class="subpanel metric-breakdown">
                 <summary data-en="Project rules · AGENTS.md">项目规则 · AGENTS.md</summary>
                 <div class="fold-body stack stack--tight">
-                  <p class="small muted" data-en="Shows only the file in the current working directory, not rules from parent directories, global settings, or runtime injection.">仅显示当前工作目录的原文件，不含上级、全局或动态注入的规则。</p>
+                  <p class="small muted" data-en="Only the current working directory's file is shown; parent, global, and injected rules are excluded.">仅显示当前工作目录的原文件，不含上级、全局或动态注入的规则。</p>
                   <p id="runtime-instructions-status" class="small muted" role="status"></p>
                   <pre id="runtime-instructions-text" tabindex="0" aria-label="AGENTS.md 原文" data-en-aria-label="Original AGENTS.md text" hidden></pre>
                 </div>
@@ -314,6 +317,7 @@
           </div>
         </div>
         <div id="details-native-activity">
+          <div id="runtime-background" class="runtime-panel stack" role="tabpanel" aria-labelledby="runtime-open-background" tabindex="0" hidden></div>
           <div id="runtime-subagent" class="runtime-panel stack" role="tabpanel" aria-labelledby="runtime-open-subagents" tabindex="0" hidden></div>
           <div id="runtime-dag" class="runtime-panel stack" role="tabpanel" aria-labelledby="runtime-open-dag" tabindex="0" hidden>
             <div id="runtime-dag-current" class="runtime-panel stack"></div>
@@ -348,7 +352,7 @@
             <input id="workspace-browser-path" class="path" type="text" dir="ltr" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="workspace-browser-hint">
           </label>
           <button type="submit" id="workspace-browser-use" class="button button--primary" data-en="Use for next session">用于新会话</button>
-          <p id="workspace-browser-hint" class="small muted" data-en="You can enter a new directory. Its contents are shown only after approval.">可输入新目录，获准后才显示内容。</p>
+          <p id="workspace-browser-hint" class="small muted" data-en="Enter a new directory; contents appear after approval.">可输入新目录，获准后才显示内容。</p>
         </form>
         <section class="subpanel stack stack--tight" aria-label="已授权目录浏览" data-en-aria-label="Authorized directory browser">
           <label class="field" id="workspace-browser-root-field"><span data-en="Authorized directory">已授权目录</span><select id="workspace-browser-root" class="path" dir="ltr"></select></label>
@@ -359,7 +363,7 @@
           <p id="workspace-browser-current" class="path notice small workspace-full-path" dir="ltr" tabindex="-1" hidden></p>
           <p id="workspace-browser-status" class="small muted" role="status"></p>
           <ul id="workspace-browser-entries" class="workspace-entries" aria-label="目录与文件名" data-en-aria-label="Directory and file names" hidden></ul>
-          <p class="small muted" data-en="Only directory and file names are shown. Files are not opened.">只显示目录和文件名，不打开文件。</p>
+          <p class="small muted" data-en="Only names are shown; files are not opened.">只显示名称，不打开文件。</p>
         </section>
       </div>
       <section class="workspace-approval stack" id="workspace-browser-approval" aria-labelledby="workspace-browser-approval-title" hidden>
@@ -391,7 +395,7 @@
       <div class="row row--between"><h2 id="manage-title" data-en="Manage session">会话管理</h2><button type="button" class="button button--quiet" data-close data-en="Close" autofocus>关闭</button></div>
       <section class="stack stack--tight" aria-label="转到 CLI" data-en-aria-label="Hand off to CLI">
         <div class="row"><button type="button" class="button" id="manage-handoff" aria-describedby="manage-handoff-note manage-handoff-status" data-en="Continue in CLI" disabled>转到 CLI</button></div>
-        <p id="manage-handoff-note" class="small muted" data-en="Release this session from Web to continue in your local terminal. Unsent text and images stay on this page.">释放当前会话后，可在本机终端继续。未发送的文字和图片留在此页面。</p>
+        <p id="manage-handoff-note" class="small muted" data-en="Release this session to continue in your local terminal. Unsent text and images stay here.">释放当前会话后，可在本机终端继续。未发送的文字和图片留在此页面。</p>
         <p id="manage-handoff-status" class="small muted" role="status" tabindex="-1" hidden></p>
         <p id="manage-handoff-error" class="notice error small" role="alert" tabindex="-1" hidden></p>
       </section>
@@ -418,7 +422,7 @@
       <p id="cli-live-error" class="notice error small" role="alert" hidden></p>
       <section id="cli-live-conversation" class="stack stack--tight" aria-label="CLI 实时对话" data-en-aria-label="Live CLI conversation" hidden>
         <div id="cli-live-transcript" tabindex="0" role="region" aria-label="CLI 实时消息" data-en-aria-label="Live CLI messages">
-          <p id="cli-live-empty" class="small muted" data-en="No text messages to show yet.">暂无可显示的文字消息。</p>
+          <p id="cli-live-empty" class="small muted" data-en="No text messages.">暂无文字消息。</p>
           <div id="cli-live-messages" class="messages"></div>
         </div>
         <form id="cli-live-form" class="stack stack--tight">
@@ -445,7 +449,7 @@
           <button type="button" class="button" id="cli-history-browse" aria-haspopup="dialog" aria-controls="workspace-browser-dialog" data-en="Browse directories" hidden>浏览目录</button>
           <p id="cli-history-directory-path" class="path small muted workspace-full-path" dir="ltr" hidden></p>
         </div>
-        <p id="cli-history-directory-hint" class="small muted" data-en="Choose a directory to list its sessions. This won’t open a session.">先选目录查看会话，不会直接打开。</p>
+        <p id="cli-history-directory-hint" class="small muted" data-en="Choose a directory to list sessions without opening one.">先选目录查看会话，不会直接打开。</p>
         <div id="cli-history-results" class="stack" hidden>
           <label class="field"><span data-en="Filter by session name">按会话名称筛选</span><input id="cli-history-search" type="search" placeholder="会话名称" data-en-placeholder="Session name" autocomplete="off"></label>
           <section id="cli-history-bookmarks" class="stack stack--tight" aria-labelledby="cli-history-bookmarks-title" hidden>
@@ -481,7 +485,7 @@
         <section class="stack" aria-label="只读对话记录" data-en-aria-label="Read-only transcript">
           <p id="cli-history-record-status" class="small muted" role="status" hidden></p>
           <p id="cli-history-record-error" class="notice error small" role="alert" hidden></p>
-          <div id="cli-history-empty" class="small muted" data-en="This CLI session has no messages to display." hidden>这条 CLI 历史没有可显示的消息。</div>
+          <div id="cli-history-empty" class="small muted" data-en="This CLI session has no messages." hidden>此 CLI 历史没有消息。</div>
           <div id="cli-history-messages" class="messages"></div>
         </section>
       </section>
@@ -493,16 +497,16 @@
         <h2 id="command-title" data-en="Find commands">查找命令</h2>
         <button type="button" class="button button--quiet" data-close data-en="Close">关闭</button>
       </div>
-      <p class="small muted" data-en="Choosing a command fills the draft for this session without running it.">选择命令只填入当前会话的草稿，不会执行。</p>
+      <p class="small muted" data-en="Selection only fills the draft.">选中只填草稿。</p>
       <details id="command-shortcuts">
         <summary data-en="Keyboard shortcuts">键盘快捷键</summary>
         <dl class="details-list small">
            <dt data-en="Shift / Ctrl / ⌘ + Enter">Shift / Ctrl / ⌘ + Enter</dt><dd data-en="Send the message or run the command in the draft">发送消息或执行草稿中的命令</dd>
           <dt data-en="/ or $">/ 或 $</dt><dd data-en="Show command or skill suggestions from an empty composer">在空输入框中打开命令或技能候选</dd>
           <dt data-en="↑ / ↓">↑ / ↓</dt><dd data-en="Move through command suggestions">在命令候选中移动</dd>
-          <dt data-en="PageUp / PageDown">PageUp / PageDown</dt><dd data-en="Move through commands one page at a time">翻页浏览命令</dd>
+          <dt data-en="PageUp / PageDown">PageUp / PageDown</dt><dd data-en="Page through commands">翻页浏览命令</dd>
           <dt data-en="← / →">← / →</dt><dd data-en="Move between runtime tabs">在运行详情页签中移动</dd>
-          <dt data-en="Enter / Tab">Enter / Tab</dt><dd data-en="Put the highlighted suggestion in the draft without running it">将高亮候选填入草稿，不执行</dd>
+          <dt data-en="Enter / Tab">Enter / Tab</dt><dd data-en="Insert the highlighted suggestion without running it">将高亮候选填入草稿，不执行</dd>
           <dt data-en="Escape">Escape</dt><dd data-en="Close suggestions or the current panel">关闭候选或当前面板</dd>
         </dl>
       </details>
@@ -525,7 +529,7 @@
       <form id="branch-form" class="stack">
         <label class="field"><span data-en="Choose a user message">选择用户消息</span><select id="branch-message" aria-describedby="branch-hint" disabled></select></label>
         <p id="branch-message-preview" class="plain small muted" tabindex="0" hidden></p>
-        <p id="branch-hint" class="small muted" data-en="Branching starts before the selected message. The selected text goes into the new draft and is not sent. Copying keeps the source session’s context.">分支从所选消息之前开始，所选文字只填入新草稿，不会发送。复制保留来源会话的上下文。</p>
+        <p id="branch-hint" class="small muted" data-en="Branch: selected text becomes a draft. Copy: keep context.">分支：所选文字存为草稿。复制：保留上下文。</p>
         <div class="row">
           <button type="submit" class="button button--primary" id="branch-fork" data-en="Branch before message" disabled>从消息前分支</button>
           <button type="button" class="button" id="branch-clone" data-en="Copy session" disabled>复制会话</button>
@@ -545,6 +549,6 @@
       <p id="session-path-status" class="small muted" role="status" hidden></p>
     </div>
   </dialog>
-  <noscript data-en="Enable JavaScript to connect to the local session service.">此工作台需要 JavaScript 才能连接本机会话服务。</noscript>
+  <noscript data-en="Enable JavaScript to connect to the local session service.">启用 JavaScript 以连接本机会话服务。</noscript>
 </body>
 </html>

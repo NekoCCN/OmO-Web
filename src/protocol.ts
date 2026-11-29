@@ -182,6 +182,43 @@ export function state(value: unknown): WireObject {
     pendingQuestions: array(raw.pendingQuestions).flatMap(q => dialog(q) ?? []) };
 }
 
+// Monitor roster snapshot. Native sends a change-only, session-routed
+// `terminal_monitor_state` extension event; there is no snapshot on subscribe,
+// so absence of a cached snapshot must stay distinguishable from confirmed
+// empty. Only the documented wire shape crosses to the browser: raw command
+// and filter source in the Native payload are never forwarded.
+export const MONITOR_SNAPSHOT_LIMIT = 256;
+const monitorId = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/u);
+const monitorDescription = z.string().max(640).transform(value =>
+  value.replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 320));
+const monitorEntry = z.object({
+  id: monitorId,
+  description: monitorDescription.refine(value => value.length > 0),
+  paused: z.boolean(),
+  startedAtMs: z.number().int().nonnegative(),
+});
+export type MonitorSnapshot = { readonly activeCount: number;
+  readonly monitors: readonly (z.infer<typeof monitorEntry>)[]; readonly truncated: boolean };
+export function monitorState(value: unknown): MonitorSnapshot | undefined {
+  const raw = record(value);
+  const activeCount = raw.activeCount;
+  if (typeof activeCount !== "number" || !Number.isInteger(activeCount) || activeCount < 0) return;
+  if (!Array.isArray(raw.monitors) || raw.monitors.length !== activeCount) return;
+  const seen = new Set<string>();
+  const rows: (z.infer<typeof monitorEntry>)[] = [];
+  for (const entry of raw.monitors) {
+    const parsed = monitorEntry.safeParse(record(entry));
+    // Atomic: any invalid or duplicate row invalidates the whole snapshot.
+    // A broken roster must never masquerade as a partial or empty ok roster.
+    if (!parsed.success) return;
+    if (seen.has(parsed.data.id)) return;
+    seen.add(parsed.data.id);
+    // Bound output allocation: only the first LIMIT rows cross the wire.
+    if (rows.length < MONITOR_SNAPSHOT_LIMIT) rows.push(parsed.data);
+  }
+  return { activeCount, monitors: rows, truncated: activeCount > MONITOR_SNAPSHOT_LIMIT };
+}
+
 export function browserEvent(value: WireObject): WireObject | undefined {
   switch (value.type) {
     case "message_start":
@@ -220,6 +257,13 @@ export function browserEvent(value: WireObject): WireObject | undefined {
     case "question_resolved":
     case "extension_ui_resolved":
       return pick(value, ["type", "id", "requestId", "toolCallId", "outcome", "deadlineAtMs", "remainingMs"]);
+    case "extension_event": {
+      // Allowlist: only the terminal monitor roster. wake_source_state and
+      // job_widget_state carry custody/display data and never cross.
+      if (value.name !== "terminal_monitor_state") return;
+      const snapshot = monitorState(value.data);
+      return snapshot && { type: value.type, name: value.name, data: snapshot };
+    }
     case "model_changed":
       return { ...pick(value, ["type", "thinkingLevel", "source"]), model: model(value.model) };
     case "service_tier_changed":

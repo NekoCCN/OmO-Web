@@ -165,7 +165,7 @@ export function workspaceBrowser(
         entries.append(row);
       }
       entries.hidden = !entries.childElementCount;
-      status.textContent = data.truncated === true ? tr("目录条目太多，仅显示部分名称。", "This directory has too many entries to show them all.") : entries.hidden ? tr("没有可显示的条目。", "No entries to show.") : "";
+      status.textContent = data.truncated === true ? tr("目录条目太多，仅显示部分名称。", "This directory has too many entries to show them all.") : entries.hidden ? tr("没有条目。", "No entries.") : "";
       render();
     }, error => {
       status.textContent = "";
@@ -201,7 +201,7 @@ export function workspaceBrowser(
       setApproval({ token, path: canonical, expiresAt });
       approvalTitle.focus();
     }, error => {
-      message(isTimeout(error) ? tr("核验目录超时。路径已保留，请重试。", "Directory verification timed out. The path is still in the field. Try again.")
+      message(isTimeout(error) ? tr("核验目录超时。路径已保留，请重试。", "Directory verification timed out. The path is retained; try again.")
         : tr("无法核验目录。请检查绝对路径、目录是否仍存在及本机 Web 服务是否可用。", "Could not verify the directory. Check the absolute path, whether the directory still exists, and whether the local Web server is running."), true);
     });
   }
@@ -259,7 +259,7 @@ export function workspaceBrowser(
     setRoots();
     roots.value = start;
     input.value = start;
-    status.textContent = start ? "" : tr("没有已授权目录。可手动输入目录的绝对路径。", "No directories are authorized. Enter an absolute directory path.");
+    status.textContent = start ? "" : tr("没有已授权目录。可输入绝对路径。", "No authorized directories. Enter an absolute path.");
     resetListing();
     render();
     modal.showModal();

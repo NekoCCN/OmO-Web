@@ -16,6 +16,8 @@ import { canShowSnapshot, renderJournal, renderRuntimePane, runtimeTaskIndex } f
 import type { DagRuntimeOptions } from "./runtime-summary.ts";
 import { createTaskOutput } from "./task-output.ts";
 import { focusExecution, revealDagNode } from "./dag-readout.ts";
+import { dagNodeLabel } from "./dag-graph.ts";
+import { createBackground } from "./background.ts";
 import { cliHistory } from "./cli-history.ts";
 import { cliLive } from "./cli-live.ts";
 import { cliFollow } from "./cli-follow.ts";
@@ -251,10 +253,10 @@ const history = cliHistory(api, {
 
 function handoffReason(reason: unknown): string {
   switch (reason) {
-    case "engine_offline": return tr("本机引擎未连接。", "The local engine is offline.");
+    case "engine_offline": return tr("本机引擎未连接。", "Local engine offline.");
     case "shared_transport": return tr("切换到 CLI 需要私有本机连接。", "Switching to the CLI requires a private local connection.");
     case "missing_capability": return tr("此 OmO 版本不支持换端。", "This version of OmO does not support handoff.");
-    case "profile_mismatch": return tr("本机引擎与 CLI 会话使用不同配置。", "The local engine and the CLI session use different profiles.");
+    case "profile_mismatch": return tr("本机引擎与 CLI 会话使用不同配置。", "The local engine and CLI session use different profiles.");
     case "session_busy": return tr("等本轮结束后再换端。", "Wait for this turn to finish before switching.");
     case "dialog_pending": return tr("先处理会话中的待答事项。", "Answer the pending request before switching.");
     default: return tr("这个会话暂时无法换端。", "This session cannot be switched right now.");
@@ -381,7 +383,7 @@ function startLanguage(): void {
       notice(feedback, message);
     };
     if ([...drafts.values()].some(draft => draft.text || draft.commandText || draft.images.length || draft.reading)) {
-      refuse(tr("发送或清空草稿后，再切换语言。", "Send or clear your drafts before changing the language."));
+      refuse(tr("发送或清空草稿后切换语言。", "Send or clear your drafts before changing the language."));
       return;
     }
     if (createPending || sending.size || writes.size || current?.requests.size ||
@@ -390,7 +392,7 @@ function startLanguage(): void {
       return;
     }
     if (follow.active) {
-      refuse(tr("退出 CLI 跟随后，再切换语言。", "Stop following the CLI before changing the language."));
+      refuse(tr("退出 CLI 跟随后切换语言。", "Stop following the CLI before changing the language."));
       return;
     }
     const id = current?.session.id;
@@ -405,7 +407,7 @@ function startLanguage(): void {
     }
     if (!saveUiLocale(next)) {
       try { sessionStorage.removeItem(languageReturnKey); } catch { /* No bookmark was stored. */ }
-      refuse(tr("浏览器无法保存语言设置。", "The browser could not save your language setting."));
+      refuse(tr("浏览器无法保存语言设置。", "Could not save the language setting."));
       return;
     }
     location.reload();
@@ -485,7 +487,7 @@ function updateConnection(): void {
     connecting: tr("正在连接", "Connecting") }[connection];
   const version = str(engine.version);
   notice(box("engine-version"), version && tr(`引擎 ${version}`, `Engine ${version}`));
-  const message = bootError || (!navigator.onLine ? tr("浏览器已离线。恢复网络后会自动重连。", "Your browser is offline. Reconnecting when the network returns.")
+  const message = bootError || (!navigator.onLine ? tr("浏览器已离线。恢复网络后会自动重连。", "Browser offline. Reconnecting when the network returns.")
     : engine.online === false ? str(engine.error) || tr("Senpi 引擎未连接。检查引擎后再重连。",
     "The Senpi engine is offline. Check it and reconnect.")
     : transport === "lost" ? tr("实时连接已断开。正在重连，草稿会保留。", "Connection lost. Reconnecting; your drafts are kept.") : listError);
@@ -500,7 +502,7 @@ function updateConnection(): void {
     ? btn("workspace-browser-button").hidden
       ? tr("没有可用目录。请检查 OmO Web 的启动配置。", "No directories are available. Check your OmO Web startup settings.")
       : tr("还没有可用目录。打开侧栏的「目录」添加。", "No directories yet. Open Directories in the sidebar to add one.")
-    : tr("从侧栏打开既有会话，或选个目录开始新会话。", "Open an existing session from the sidebar, or choose a directory to start a new one.");
+    : tr("打开会话或选择目录。", "Open a session or choose a directory.");
   btn("create").disabled = !available || createPending;
   history.update();
   renderSessions();
@@ -833,7 +835,7 @@ function renderSessions(): void {
   notice(box("list-empty"), directories.some(group => group.sessions.length) ? ""
     : !bootstrapped ? bootError ? tr("暂时无法读取会话", "Couldn't load sessions") : tr("正在读取会话…", "Loading sessions…")
       : query ? tr("没有匹配的已打开会话", "No matching opened sessions")
-        : !anyOpened ? tr("还没有打开的会话。可打开既有会话，或新建会话。", "No sessions open yet. Open an existing session or start a new one.")
+        : !anyOpened ? tr("暂无打开的会话。可打开或新建会话。", "No open sessions. Open one or start a new one.")
           : archived ? tr("没有已打开的归档会话", "No archived sessions open") : tr("此筛选下没有打开的会话", "No opened sessions in this filter"));
   btn("recent").setAttribute("aria-pressed", String(!archived));
   btn("archived").setAttribute("aria-pressed", String(archived));
@@ -1002,7 +1004,7 @@ function renderModelOptions(view: View, disabled: boolean, canPreview: boolean):
   } else {
     view.modelPreview = undefined;
     if (canPreview && !pending && activeKey && !view.optionsError && list(view.options.models).length) {
-      message = tr("此模型不在可用列表里。", "The current model is not available.");
+      message = tr("此模型不在可用列表里。", "Current model unavailable.");
     }
   }
   if (modelStatus.textContent !== message) modelStatus.textContent = message;
@@ -1163,8 +1165,8 @@ function renderView(): void {
   box("inactive-copy").textContent = closing ? tr("等本机引擎确认关闭。", "Waiting for the local engine to close the session.")
     : pending ? tr("等本机引擎确认释放。", "Waiting for the local engine to release the session.")
     : view.status === "loading" ? "" : view.status === "failed" ? tr("检查连接后重试。", "Check the connection and try again.")
-      : view.session.archived ? tr("恢复已归档的会话，继续之前的对话。", "Restore this archived session to continue the conversation.")
-        : tr("恢复后可继续之前的对话。", "Resume to pick up where you left off.");
+      : view.session.archived ? tr("恢复归档会话以继续对话。", "Restore this archived session to continue.")
+        : tr("恢复后可继续对话。", "Resume to continue.");
   box("handoff-receipt").hidden = !showReceipt;
   const code = box("handoff-command").firstElementChild;
   if (code && code.textContent !== (receipt?.command ?? "")) code.textContent = receipt?.command ?? "";
@@ -1239,7 +1241,7 @@ function renderView(): void {
   notice(box("cache-usage"), online && latestCache ? tr(`最新缓存 ${latestCache}%`, `Latest cache ${latestCache}%`) : "");
   const hint = closing ? tr("正在关闭会话，草稿仍保留在此页。", "Closing session. Your draft stays on this page.")
     : pending ? tr("正在换端，草稿不会发送。", "Switching clients. Your draft won't be sent.")
-    : !online ? tr("离线时可以编辑，重连后再发送。", "You can edit offline and send when reconnected.")
+    : !online ? tr("离线时可以编辑，重连后再发送。", "Edit offline; send after reconnecting.")
       : blocked ? tr("先在会话管理里取消归档。", "Unarchive this session in Manage session.")
         : draft.commandStatus || (commandInput ? !readOnlyCommand && (view.running || view.compacting || view.queue)
           ? tr("等本轮和队列结束后再执行命令。", "Wait for this turn and queue to finish before running a command.")
@@ -1719,6 +1721,10 @@ function onEvent(event: Wire): void {
   const view = current;
   if (!view || event.sessionId !== view.session.id) return;
   if (view.status !== "ready" && view.status !== "loading") return;
+  if (type === "extension_event" && event.name === "terminal_monitor_state") {
+    background.monitor(object(event.data));
+    return;
+  }
   if (type === "generation_speed") {
     if (rememberGenerationSpeed(view, event.generationSpeed)) renderLiveDetailsActivity(view);
     return;
@@ -1879,6 +1885,7 @@ function onEvent(event: Wire): void {
       break;
     case "session_replaced":
       view.extensionNotice = undefined;
+      invalidateNativeBinding();
       resetRuntimeHistories();
       resetTranscriptBinding(view);
       view.status = "loading";
@@ -1979,7 +1986,7 @@ async function addImages(files: readonly File[]): Promise<void> {
     if (!file.size || file.size > 2_100_000) {
       errors.push(tr(`图片为空或超过 2.1 MB：${file.name}`, `Image is empty or larger than 2.1 MB: ${file.name}`)); continue;
     }
-    if (draft.images.length + draft.reading >= 4) { errors.push(tr("最多可添加 4 张图片。", "You can attach up to 4 images.")); break; }
+    if (draft.images.length + draft.reading >= 4) { errors.push(tr("最多可添加 4 张图片。", "Attach up to 4 images.")); break; }
     draft.reading++;
     jobs.push(new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -2079,7 +2086,7 @@ async function sendCommand(view: View): Promise<void> {
   }
   const [, invocation, args] = /^(\S+)(?:[ \t]+([^\r\n]*))?$/.exec(text) ?? [];
   if (!invocation || !commandToken.test(invocation) || /[\r\n]/.test(text)) {
-    fail(tr("请输入单行 /命令 或 $技能，可附加参数。", "Enter a /command or $skill on one line. Arguments are optional."));
+    fail(tr("请输入单行 /命令 或 $技能，可附加参数。", "Enter a one-line /command or $skill, with optional arguments."));
     renderView();
     return;
   }
@@ -2164,7 +2171,7 @@ async function runBuiltin(view: View, command: BuiltinCommand, fail: (text: stri
     case "efforts": {
       const model = object(view.state.model);
       const level = str(view.state.thinkingLevel);
-      if (!modelKey(model)) { fail(tr("没有已确认的模型。", "No model is selected yet.")); return false; }
+      if (!modelKey(model)) { fail(tr("没有已确认的模型。", "No model selected.")); return false; }
       if (!level || !Object.hasOwn(settingLabels, level)) { fail(tr("当前思考档未知。", "The current thinking level is unknown.")); return false; }
       if (command.name === "reasoning") {
         draftFor(id).commandStatus = level === "off" ? tr("当前模型推理：关闭。", "Model reasoning: off.")
@@ -2206,7 +2213,7 @@ async function runBuiltin(view: View, command: BuiltinCommand, fail: (text: stri
         [str(model.id), `${str(model.provider)}/${str(model.id)}`].includes(command.reference ?? ""));
       if (matches.length === 1) return action({ action: "model", provider: str(matches[0].provider), modelId: str(matches[0].id) },
         tr("切换模型", "Change model"));
-      fail(matches.length ? tr("多个模型同名，请用 provider/model。", "Multiple models have that name. Use provider/model.")
+      fail(matches.length ? tr("多个模型同名，请用 provider/model。", "Duplicate model name. Use provider/model.")
         : tr("找不到此模型。用 /model 查看列表。", "Model not found. Use /model to list available models."));
       return false;
     }
@@ -2241,7 +2248,7 @@ async function runBuiltin(view: View, command: BuiltinCommand, fail: (text: stri
           if (typeof text !== "string" || !text) { fail(tr("没有可复制的助手消息。", "No assistant message to copy.")); return false; }
           if (!navigator.clipboard) { fail(tr("浏览器无法访问剪贴板。", "The browser can't access the clipboard.")); return false; }
           await navigator.clipboard.writeText(text);
-          draftFor(id).commandStatus = tr("已复制上一条助手消息。", "Copied the last assistant message.");
+          draftFor(id).commandStatus = tr("已复制上一条回复。", "Copied the last assistant reply.");
           return true;
         }
         const data = await api.request(`${sessionPath(id)}/branches`, { kind: "clone" });
@@ -2594,9 +2601,19 @@ let branchData: Wire | undefined;
 let memoryData: Wire | undefined;
 let nativeData: { tasks: Wire; dag: Wire; memory: Wire; taskIndex: ReturnType<typeof runtimeTaskIndex>; snapshot?: Wire } | undefined;
 const taskOutput = createTaskOutput();
+const background = createBackground(box("runtime-background"), api, path => Boolean(current &&
+  current.status === "ready" && current.session.active && !current.session.archived && connection === "online" &&
+  !sessionTransitionPending(current.session.id) && sessionPath(current.session.id) === path));
 type DagScope = "current" | "history";
-type DagTarget = { readonly scope: DagScope; readonly key: string; readonly node: number; readonly taskKey: string };
+type DagTarget = { readonly scope: DagScope; readonly key: string; readonly node: number; readonly taskKey: string; readonly label: string };
 const observedDagNodes = { current: new Map<string, readonly DagTarget[]>(), history: new Map<string, readonly DagTarget[]>() };
+type DagPresentation = {
+  readonly node?: number;
+  readonly focus?: string;
+  readonly textOpen: boolean;
+  readonly scroll: readonly [left: number, top: number];
+};
+const dagPresentations = new WeakMap<HTMLElement, DagPresentation>();
 let dagReveal: DagTarget | undefined;
 let dagJumpError = false;
 let detailsOpener: HTMLElement | undefined;
@@ -2608,6 +2625,7 @@ const detailsTabs = () => [...inspector.querySelectorAll<HTMLButtonElement>('[ro
 const capabilitiesSelected = () => !box("runtime-capabilities").hidden;
 const overviewSelected = () => !box("runtime-metrics").hidden;
 const branchSelected = () => !box("runtime-todo").hidden;
+const backgroundSelected = () => !box("runtime-background").hidden;
 const memoryDisclosure = () => byId("runtime-memory-branch", HTMLDetailsElement);
 const nativePanel = () => !box("runtime-subagent").hidden ? "tasks" : !box("runtime-dag").hidden ? "dag"
   : branchSelected() && memoryDisclosure().open ? "memory" : undefined;
@@ -2647,6 +2665,7 @@ function resetRuntimeHistories(): void {
 }
 
 function invalidateNativeBinding(): void {
+  background.unavailable();
   taskOutput.reset();
   runtimeRequest?.abort();
   dagRequest?.abort();
@@ -2695,7 +2714,7 @@ function loadCapabilities(view: View): void {
     if (!currentRead()) return;
     content.replaceChildren(...renderCapabilities(data));
     status.className = "sr-only";
-    status.textContent = tr("能力清单已加载。", "Capabilities loaded.");
+    status.textContent = tr("能力已加载。", "Capabilities loaded.");
   }, (error: unknown) => {
     if (!currentRead()) return;
     status.className = "notice error small";
@@ -2704,7 +2723,7 @@ function loadCapabilities(view: View): void {
     } else if (error instanceof RequestError && (error.code === "session_changed" || error.code === "session_not_open" || error.code === "session_not_found")) {
       status.textContent = tr("会话已断开。打开会话后重试。", "Session disconnected. Open it and try again.");
     } else {
-      status.textContent = tr("无法读取能力清单。刷新重试。", "Couldn't load capabilities. Refresh to try again.");
+      status.textContent = tr("无法读取能力清单。刷新重试。", "Couldn't load capabilities. Refresh to retry.");
     }
   }).finally(() => {
     if (capabilitiesRequest !== request) return;
@@ -2715,6 +2734,10 @@ function loadCapabilities(view: View): void {
 
 function selectDetailsView(tab: HTMLButtonElement, load = true): void {
   if (tab.getAttribute("aria-selected") === "true") return;
+  if (backgroundSelected()) {
+    background.leave();
+    nativeData = undefined;
+  }
   if (tab.id !== "runtime-open-subagents") {
     taskOutput.reset();
     const row = box("runtime-subagent").querySelector<HTMLDetailsElement>(".task-run[open]");
@@ -2772,7 +2795,7 @@ function openDetails(tab = "overview", opener: HTMLElement = btn("details-button
 function showDetails(view: View): void {
   notice(box("details-error"));
   overviewDirty = false;
-  for (const panel of inspector.querySelectorAll('[role="tabpanel"]:not(#runtime-capabilities, #runtime-todo, #runtime-dag)')) panel.replaceChildren();
+  for (const panel of inspector.querySelectorAll('[role="tabpanel"]:not(#runtime-capabilities, #runtime-todo, #runtime-dag, #runtime-background)')) panel.replaceChildren();
   box("runtime-dag-current").replaceChildren();
   box("runtime-todo").querySelector("[data-runtime-branch]")?.remove();
   box("runtime-memory-journal").replaceChildren();
@@ -2830,6 +2853,7 @@ function dockDetailsOnReady(view: View | undefined, enteringDesktop = false): vo
 function closeDetails(restoreFocus = true): void {
   if (!inspector.open) return;
   inspector.close();
+  background.reset();
   taskOutput.reset();
   detailsRequest?.abort();
   detailsRequest = undefined;
@@ -2989,14 +3013,39 @@ function replaceRuntimeRuns(host: HTMLElement, contents: readonly HTMLElement[],
   const keyOf = (node: HTMLElement) => node.dataset.dagKey ?? node.dataset.taskKey;
   const opened = new Set([...host.querySelectorAll<HTMLDetailsElement>(rows)].filter(row => row.open).flatMap(row => keyOf(row) || []));
   const active = document.activeElement;
+  const graphs = new Map([...host.querySelectorAll<HTMLDetailsElement>(".dag-run[open]")].flatMap(run => {
+    const key = keyOf(run);
+    if (!key) return [];
+    const map = run.querySelector(".dag-graph-map");
+    if (!map) {
+      const waiting = dagPresentations.get(run);
+      return waiting ? [[key, waiting] as const] : [];
+    }
+    const node = run.querySelector<HTMLElement>("[data-selected-node]")?.dataset.selectedNode;
+    const focus = run.contains(active) && active instanceof HTMLElement ? (
+      active.matches(".dag-graph-node") ? `.dag-graph-node[data-node="${active.dataset.node}"]`
+      : active.matches(".dag-node-choice") ? `.dag-node-choice[data-node-select="${active.dataset.nodeSelect}"]`
+      : [".dag-selected-node summary", ".node-task-jump", ".dag-graph-text > summary", ".dag-graph-map"]
+        .find(selector => active.matches(selector))
+    ) : undefined;
+    const state: DagPresentation = { node: node === undefined ? undefined : Number(node), focus,
+      textOpen: run.querySelector<HTMLDetailsElement>(".dag-graph-text")?.open === true,
+      scroll: [map.scrollLeft, map.scrollTop] };
+    return [[key, state] as const];
+  }));
   const focused = host.contains(active) ? active?.closest<HTMLElement>(rows) : undefined;
   const focusedKey = focused && keyOf(focused);
+  const focusedAction = active?.matches(".task-dag-jump") ? ".task-dag-jump" : active?.matches(".task-output-open") ? ".task-output-open" : "summary";
   host.replaceChildren(...contents);
   let nextFocus: HTMLElement | null = null;
   for (const run of host.querySelectorAll<HTMLDetailsElement>(rows)) {
     const key = keyOf(run);
-    if (key && restore && opened.has(key)) run.open = true;
-    if (key && key === focusedKey) nextFocus = run.querySelector("summary");
+    if (key && restore && opened.has(key)) {
+      run.open = true;
+      const graph = graphs.get(key);
+      if (graph) dagPresentations.set(run, graph);
+    }
+    if (key && key === focusedKey) nextFocus = run.querySelector(focusedAction) ?? run.querySelector("summary");
   }
   if (focused && document.activeElement === document.body) {
     (nextFocus ?? host.closest("details")?.querySelector("summary") ??
@@ -3076,12 +3125,26 @@ function scopedDagOptions(view: View, scope: DagScope, parent: AbortSignal): Dag
     settled: (key, nodes, body) => {
       if (view !== current || !inspector.open || nativePanel() !== "dag" || parent.aborted) return;
       const routes = nodes.flatMap(node => node.taskKey && nativeData?.taskIndex.has(node.taskKey)
-        ? [{ scope, key, node: node.id, taskKey: node.taskKey }] : []);
+        ? [{ scope, key, node: node.id, taskKey: node.taskKey, label: dagNodeLabel(node) }] : []);
       if (nodes.length) observedDagNodes[scope === "current" ? "history" : "current"].delete(key);
       if (routes.length) observedDagNodes[scope].set(key, routes);
       else observedDagNodes[scope].delete(key);
       const target = dagReveal;
-      if (target?.scope !== scope || target.key !== key) return;
+      if (target?.scope !== scope || target.key !== key) {
+        const run = body.parentElement;
+        const presentation = run && dagPresentations.get(run);
+        if (run && presentation) {
+          dagPresentations.delete(run);
+          if (presentation.node !== undefined) revealDagNode(body, presentation.node, false);
+          const readout = body.querySelector<HTMLDetailsElement>(".dag-graph-text");
+          if (readout && nodes.length) readout.open = presentation.textOpen;
+          body.querySelector(".dag-graph-map")?.scrollTo(...presentation.scroll);
+          if (presentation.focus && document.activeElement === run.firstElementChild) {
+            body.querySelector<HTMLElement>(presentation.focus)?.focus();
+          }
+        }
+        return;
+      }
       if (routes.some(route => route.node === target.node && route.taskKey === target.taskKey)) {
         dagReveal = undefined;
         const focus = document.activeElement;
@@ -3175,9 +3238,9 @@ function renderNativeDetails(view: View): void {
   const outputFocus = active instanceof HTMLElement && active.closest("#runtime-subagent .task-output") ? active : undefined;
   replaceRuntimeRuns(box("runtime-subagent"), renderRuntimePane("tasks", data.tasks, { snapshot, taskJump: key => {
     const target = targets.get(key);
-    return target ? () => openLinkedDag(view, target) : undefined;
-  }, taskOutput: key => (detail, host, setModel) => {
-    taskOutput.bind(key, detail, host, setModel, async (key, cursor, request) => {
+    return target ? { label: target.label, open: () => openLinkedDag(view, target) } : undefined;
+  }, taskOutput: key => (detail, host, actions, setModel) => {
+    taskOutput.bind(key, detail, host, actions, setModel, async (key, cursor, request) => {
       const signal = AbortSignal.any([request, AbortSignal.timeout(28_000)]);
       const query = cursor ? `?${new URLSearchParams({ cursor })}` : "";
       return api.request(`${sessionPath(view.session.id)}/native-runtime/task/${key}/output${query}`, undefined, signal);
@@ -3233,6 +3296,7 @@ function loadNativeDetails(view: View): void {
 
 function loadDetails(view: View, refresh = false): void {
   if (view !== current || view.status !== "ready" || !inspector.open) return;
+  if (backgroundSelected()) background.load(sessionPath(view.session.id), refresh);
   if (overviewSelected()) {
     if (refresh || (!detailsRequest && (overviewDirty || !view.detailData))) loadDetailStats(view);
     detailsTree?.activate();

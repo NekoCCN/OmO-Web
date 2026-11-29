@@ -72,11 +72,11 @@ export function cliLive(api: Api, onClose: () => void, openBranch: (source: Bran
         : state.compacting === true ? tr("CLI 正在压缩上下文。", "CLI is compacting context.")
         : state.running === true ? tr("已连接 · CLI 正在运行", "Connected · CLI is running") : tr("已连接 · 等待输入", "Connected · Waiting for input")
       : available === false ? tr("CLI 实时不可用：未启用或找不到本地终端控制服务。", "Live CLI is unavailable. The local terminal service is disabled or could not be found.")
-      : !items.length ? tr("没有发现可连接的 CLI 会话。", "No CLI sessions are available to connect.")
+      : !items.length ? tr("没有可连接的 CLI 会话。", "No CLI sessions available to connect.")
       : transport === "waiting" ? tr("正在等待 Web 实时连接…", "Waiting for the Web connection…")
       : shown === row?.id ? entries.length ? tr("已断开；显示最后一次同步的消息。", "Disconnected. Showing the last synced messages.")
         : tr("已断开。", "Disconnected.")
-        : tr("选择会话后，点击「连接」读取对话。", "Select a session and choose “Connect” to read the conversation.");
+        : tr("选择会话并点击「连接」读取对话。", "Select a session and choose “Connect” to read it.");
     const historyNote = shown === row?.id && (connected ? fresh : !pending) ?
       history === "unavailable" ? tr(" · 对话记录暂不可读", " · Conversation history is unavailable")
         : history === "truncated" ? tr(" · 仅显示部分近期消息", " · Showing a limited set of recent messages") : "" : "";

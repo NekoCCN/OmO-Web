@@ -74,11 +74,11 @@ function modify(output: HTMLElement): ToolScene {
     });
     code?.replaceChildren(contents);
     notice(notes, [
-      change.source === "text" && tr("没有可比较的原文。", "No before text available for comparison."),
+      change.source === "text" && tr("无可比较原文。", "No original text to compare."),
       change.deletedContentsMissing && tr("未提供被删内容。", "Deleted contents not supplied."),
       change.tooLarge && tr("内容过大，未生成预览。", "Content too large to preview."),
       change.missingReceipt && tr("回执差异超出大小限制，未提供。", "Native result diff omitted: too large."),
-      change.shortened && tr("预览已缩短；可查看原始记录。", "Preview shortened; see the raw record."),
+      change.shortened && tr("预览已缩短；查看原始记录。", "Preview shortened; see the raw record."),
       !change.source && !change.tooLarge && !change.missingReceipt && tr("没有可用的改动证据。", "Change evidence unavailable."),
       change.source === "excerpts" && !change.shortened && !change.lines?.some(([kind]) => kind === "add" || kind === "remove") &&
         tr("片段未显示文本差异。", "No displayed text difference in the excerpts."),

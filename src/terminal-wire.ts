@@ -40,7 +40,7 @@ const responseSchema = z.object({
   errorCode: z.string().optional(),
 });
 
-export const terminalOffline = () => new WebError(409, "terminal_offline", "CLI 连接已断开，请重新连接。");
+export const terminalOffline = () => new WebError(409, "terminal_offline", "CLI 已断开，请重连。");
 export const terminalProtocol = () => new WebError(502, "terminal_protocol", "CLI 返回了不兼容的终端会话响应。");
 const timeoutError = () => new WebError(504, "terminal_timeout", "CLI 未在限定时间内响应。");
 const readLimit = () => new WebError(502, "terminal_read_limit", "CLI 响应超过读取上限，连接已断开。");

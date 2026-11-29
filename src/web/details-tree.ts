@@ -41,7 +41,7 @@ export function createDetailsTree(api: Api, path: string, visible: () => boolean
   const status = el("p", "small muted");
   status.setAttribute("role", "status");
   const hint = el("p", "small muted", tr(
-    "仅显示已加载的节点（最新记录在前），不代表完整的分支结构。选择历史用户消息可将其载入输入框；不会自动发送。",
+    "仅显示已加载节点（最新在前），不代表完整分支。选择历史用户消息会载入输入框，不会发送。",
     "Shows loaded entries (newest first), not the complete branch structure. Select a past user message to load it into the input box without sending it."));
   const list = el("ul", "tree");
   const actions = el("div", "row");
@@ -84,7 +84,7 @@ export function createDetailsTree(api: Api, path: string, visible: () => boolean
     hint.hidden = !rows.size;
     list.hidden = !rows.size;
     older.hidden = stale || (!cursor && focused !== older);
-    older.textContent = cursor ? tr("加载更早节点", "Load older") : tr("没有更早的可加载节点", "No older entries to load");
+    older.textContent = cursor ? tr("加载更早节点", "Load older") : tr("没有更早的节点", "No older entries");
     reload.hidden = !stale && !error && focused !== reload;
     clear.hidden = leaf === undefined || leaf === null || stale;
     actions.hidden = older.hidden && reload.hidden && clear.hidden;
@@ -177,7 +177,7 @@ export function createDetailsTree(api: Api, path: string, visible: () => boolean
       if (!live()) return;
       if (isStaleTree(failure)) { invalidate(); return; }
       error = true;
-      message = before === undefined ? tr("读取会话树失败。请重试。", "Could not load the session tree. Try again.")
+      message = before === undefined ? tr("读取会话树失败。请重试。", "Could not load the session tree. Retry.")
         : tr("读取更早的节点失败。已保留之前的节点。", "Could not load older entries. The loaded entries are kept.");
     } finally {
       if (request === read) {

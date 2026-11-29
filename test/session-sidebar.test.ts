@@ -366,7 +366,7 @@ browserTest("lazy details refreshes the visible runtime and falls back only when
     const taskReads = ["alpha/native-runtime", "alpha/activity"];
     expect(detailReads).toEqual(taskReads);
     await browser.click("#runtime-open-dag");
-    await wait(browser, `document.querySelector("#runtime-dag-current").innerText.includes("不支持此读取")`);
+    await wait(browser, `document.querySelector("#runtime-dag-current").innerText.includes("宿主不支持")`);
     expect(await browser.evaluate(`document.querySelector("#runtime-dag-history").open`)).toBe(false);
     expect(await browser.evaluate(`document.querySelector("#runtime-dag").innerText`)).not.toContain("非实时");
     expect(detailReads).toEqual(taskReads);
@@ -377,11 +377,11 @@ browserTest("lazy details refreshes the visible runtime and falls back only when
     expect(detailReads).toEqual(withHistory);
     await clickTreeControl(browser, "#runtime-dag-history > summary");
     await browser.click("#details-refresh");
-    await wait(browser, `document.querySelector("#runtime-dag-current").innerText.includes("读取失败或超时")`);
+    await wait(browser, `document.querySelector("#runtime-dag-current").innerText.includes("读取失败，刷新重试")`);
     expect(await browser.evaluate(`document.querySelector("#runtime-dag").innerText`)).not.toContain("非实时");
     expect(detailReads).toEqual([...withHistory, "alpha/native-runtime"]);
     await clickTreeControl(browser, "#runtime-dag-history > summary");
-    await wait(browser, `document.querySelector("#runtime-dag-history[open]").innerText.includes("读取失败或超时")`);
+    await wait(browser, `document.querySelector("#runtime-dag-history[open]").innerText.includes("读取失败，刷新重试")`);
     expect(await browser.evaluate(`document.querySelector("#runtime-dag").innerText`)).not.toContain("非实时");
     const afterFailure = [...withHistory, "alpha/native-runtime", "alpha/native-runtime/dag-history"];
     expect(detailReads).toEqual(afterFailure);
@@ -520,11 +520,11 @@ browserTest("a manually opened compact sidebar keeps its name and focus when it 
     await browser.resize(320, 640);
     expect(await browser.evaluate(`(() => {
       const tabs = [...document.querySelectorAll("#runtime-shortcuts [role=tab]")];
-      return [tabs.length, document.documentElement.scrollWidth, tabs.every(tab => {
+      return [tabs.length, tabs.some(tab => tab.id === "runtime-open-background"), document.documentElement.scrollWidth, tabs.every(tab => {
         const {x,y,width,height,right} = tab.getBoundingClientRect();
         return width >= 44 && height >= 44 && right <= 320 && tab.contains(document.elementFromPoint(x+width/2,y+height/2));
       })];
-    })()`)).toEqual([5, 320, true]);
+    })()`)).toEqual([6, true, 320, true]);
     await capture(browser, "320-overview");
     await browser.resize(1001, 720);
     await wait(browser, `document.querySelector("#details-dialog[open]:not(:modal)")`);
@@ -646,7 +646,7 @@ browserTest("overview exposes rules and memory without another tab or an eager r
           fits: shortcut.contains(document.elementFromPoint(x + width / 2, y + height / 2)),
           usable: innerWidth > 1000 || width >= 44 && height >= 44
         };
-      })()`)).toEqual({ tabs: 5, fits: true, usable: true });
+      })()`)).toEqual({ tabs: 6, fits: true, usable: true });
       expect(await accessibleNode(browser, "#runtime-open-resources")).toEqual({ ignored: false, role: "button", name: "规则与记忆" });
       await capture(browser, `${width}-overview-resources`);
       if (width === 1440) {
@@ -789,7 +789,7 @@ browserTest("settled turns update the open dock's Todo and retain disclosure foc
     // The overview load is lazy and leaving its tab cancels an unfinished read.
     await wait(browser, `document.querySelector("#runtime-metrics").textContent.includes("52.1 token/s")`);
     await browser.click("#runtime-open-todo");
-    await wait(browser, `${todo}?.textContent.includes("没有当前待办")`);
+    await wait(browser, `${todo}?.textContent.includes("暂无待办")`);
     expect(await browser.evaluate(`${todo}.querySelector("summary") === null`)).toBe(true);
     setTodo("新原生待办");
     events({ type: "agent_settled" });

@@ -260,20 +260,19 @@ button.workspace-entry { color: var(--accent); }
   background: var(--inset);
 }
 .runtime-index {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   padding: 0 var(--s3) var(--s2);
   gap: var(--s1);
   border-block-end: var(--stroke) solid var(--line);
 }
-.runtime-index .button { flex: 1 1 0; min-inline-size: max-content; gap: var(--s1); padding-inline: var(--s1); white-space: nowrap; font-size: var(--small); }
+.runtime-index .button { min-inline-size: 0; gap: var(--s1); padding-inline: var(--s1); font-size: var(--small); }
 .runtime-index .icon { inline-size: var(--s3); block-size: var(--s3); }
 #details-dialog:modal .details-toolbar .button {
   min-inline-size: var(--touch);
   min-block-size: var(--touch);
 }
 #details-dialog:modal .runtime-index .button {
-  flex-basis: var(--touch);
   min-block-size: var(--touch);
 }
 .details-toolbar .button[aria-disabled="true"] { cursor: wait; }
@@ -393,7 +392,7 @@ button.workspace-entry { color: var(--accent); }
 }
 .runtime-panel :is(.metric-breakdown, .dag-run)[open] > summary { border-end-start-radius: 0; border-end-end-radius: 0; }
 .runtime-panel:where(#runtime-dag, #runtime-subagent) .subpanel > .inline-list { padding-inline-start: var(--s4); }
-.runtime-panel .button:not(.button--quiet, .button--danger) { color: var(--ink); }
+.runtime-panel .button:not(.button--quiet, .button--danger, .button--primary) { color: var(--ink); }
 #runtime-metrics .button--danger:active:not(:disabled) { color: var(--error); background: var(--error-tint); }
 #runtime-metrics .button--danger:disabled { color: var(--muted); border-color: var(--line); opacity: 1; }
 #details-error:not([hidden]) { margin-block-end: var(--s4); }

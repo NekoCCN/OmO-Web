@@ -82,7 +82,7 @@ async function canonicalDirectory(path: string, allowWindowsCase = false) {
   }
 }
 
-const invalidPath = () => new WebError(400, "invalid_workspace", "请选择有效的本机绝对目录路径。");
+const invalidPath = () => new WebError(400, "invalid_workspace", "请选择有效的本机绝对路径。");
 const refused = () => new WebError(403, "workspace_refused", "此工作目录未获授权或已不可用。");
 const stale = () => new WebError(409, "workspace_confirmation_stale", "目录确认已失效，请重新选择。");
 

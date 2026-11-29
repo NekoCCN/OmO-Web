@@ -334,6 +334,7 @@ test.skipIf(!chromium)("CLI history waits for directory intent and does not put 
       return [id, panels.map(panel => [panel.getAttribute("role"), panel.getAttribute("aria-labelledby")])];
     })`)).toEqual([
       ["runtime-metrics", [["tabpanel", "runtime-open-overview"]]],
+      ["runtime-background", [["tabpanel", "runtime-open-background"]]],
       ["runtime-subagent", [["tabpanel", "runtime-open-subagents"]]],
       ["runtime-dag", [["tabpanel", "runtime-open-dag"]]],
       ["runtime-todo", [["tabpanel", "runtime-open-todo"]]],

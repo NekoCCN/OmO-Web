@@ -55,7 +55,7 @@ export type PreparedBranch = { readonly cancelled: true } | ({
 const invalidSource = () => new WebError(409, "branch_source_invalid", "会话记录无效，无法创建分支。");
 const invalidOutput = () => new WebError(502, "branch_output_invalid", "OmO 没有生成可确认的独立分支。");
 export const staleBranch = () => new WebError(409, "branch_stale", "会话或分支起点已改变，请刷新后重试。");
-export const branchBusy = () => new WebError(409, "session_busy", "会话正在运行，请等待当前回合结束后再创建分支。");
+export const branchBusy = () => new WebError(409, "session_busy", "本轮结束后才能创建分支。");
 export const nativeBranchError = (error: unknown): never => {
   if (!(error instanceof WebError)) throw error;
   // Native errors can contain absolute paths and raw transcript diagnostics.

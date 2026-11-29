@@ -25,19 +25,22 @@ export function executionTimes(data: Wire): ExecutionTimes {
     completedAt: executionTime(data.completedAt), lastActivityAt: executionTime(data.lastActivityAt) };
 }
 const clockNumber = new Intl.NumberFormat(uiLocale);
+export function elapsedText(start: number | undefined, end: number | undefined): string {
+  if (start === undefined || end === undefined || end < start) return "";
+  const seconds = Math.floor((end - start) / 1000);
+  const minutes = clockNumber.format(Math.floor(seconds / 60));
+  const remainder = clockNumber.format(seconds % 60);
+  return seconds < 60 ? tr(`${remainder} 秒`, `${remainder}s`) : tr(`${minutes} 分 ${remainder} 秒`, `${minutes}m ${remainder}s`);
+}
+
 export function executionTimeFacts({ createdAt, startedAt, completedAt, lastActivityAt }: ExecutionTimes): (readonly [string, string])[] {
   const times: (readonly [string, string])[] = [];
   for (const [label, value] of [[tr("创建", "Created"), createdAt], [tr("开始", "Started"), startedAt],
     [tr("完成", "Completed"), completedAt], [tr("最近活动", "Last activity"), lastActivityAt]] as const) {
     if (value !== undefined) times.push([label, timeText(value)]);
   }
-  if (startedAt !== undefined && completedAt !== undefined && completedAt >= startedAt) {
-    const seconds = Math.floor((completedAt - startedAt) / 1000);
-    const minutes = clockNumber.format(Math.floor(seconds / 60));
-    const remainder = clockNumber.format(seconds % 60);
-    times.push([tr("耗时", "Elapsed"), seconds < 60 ? tr(`${remainder} 秒`, `${remainder}s`)
-      : tr(`${minutes} 分 ${remainder} 秒`, `${minutes}m ${remainder}s`)]);
-  }
+  const elapsed = elapsedText(startedAt, completedAt);
+  if (elapsed) times.push([tr("耗时", "Elapsed"), elapsed]);
   return times;
 }
 export type DagNode = {
@@ -95,13 +98,15 @@ export function readDagWaves(data: Wire): DagWaves | undefined {
   return waves;
 }
 
-export function renderDagGraph(waves: DagWaves, openNode: (id: number) => void): HTMLElement {
-  const cardWidth = 88;
-  const cardHeight = 46;
-  const gap = 16;
-  const inset = 12;
-  const waveHeight = 96;
-  const headingHeight = 21;
+export function renderDagGraph(waves: DagWaves, openNode: (id: number, origin: HTMLButtonElement) => void): HTMLElement {
+  // SVG geometry uses a 4-unit grid; CSS maps each grid step to --s1.
+  const unit = 4;
+  const cardWidth = 32 * unit;
+  const cardHeight = 13 * unit;
+  const gap = 4 * unit;
+  const inset = 3 * unit;
+  const waveHeight = 24 * unit;
+  const headingHeight = 5 * unit;
   const rowWidth = (columns: number) => columns * (cardWidth + gap) - gap;
   const widest = rowWidth(Math.max(...waves.map(wave => wave.length)));
   // Keep the first nodes of each wave in the initial viewport, even for a wide wave.
@@ -111,10 +116,9 @@ export function renderDagGraph(waves: DagWaves, openNode: (id: number) => void):
   const map = el("div", "dag-graph-map");
   map.tabIndex = 0;
   map.setAttribute("role", "region");
-  map.setAttribute("aria-label", tr("可滚动的有向依赖图，完整依赖见节点详情。",
-    "Scrollable directed dependency graph. See node details for all dependencies."));
+  map.setAttribute("aria-label", tr("依赖图", "Dependency graph"));
   const canvas = el("div", "dag-graph-canvas");
-  const scale = (value: number) => `${value / 16}rem`;
+  const scale = (value: number) => `calc(var(--s1) * ${value / unit})`;
 
   for (const [wave, row] of waves.entries()) {
     const y = inset + wave * waveHeight;
@@ -135,7 +139,7 @@ export function renderDagGraph(waves: DagWaves, openNode: (id: number) => void):
       card.style.width = scale(cardWidth);
       card.style.height = scale(cardHeight);
       card.title = dagNodeLabel(node);
-      card.addEventListener("click", () => openNode(node.id));
+      card.addEventListener("click", () => openNode(node.id, card));
       card.append(el("strong", "", dagNodeLabel(node)),
         el("span", "", node.state === "blocked" ? tr("被依赖阻塞", "Blocked") : label ?? tr("状态未知", "Unknown")));
       canvas.append(card);

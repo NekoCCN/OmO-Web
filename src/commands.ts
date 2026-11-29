@@ -90,7 +90,7 @@ export function composeMessage(command: NativeCommand, args?: string): string {
   }
   if (args === undefined) return invocation;
   if (args.length > MAX_ARGUMENTS || CONTROL_CHARS.test(args)) {
-    throw new WebError(400, "invalid_arguments", "命令参数只能是单行文本，且不能过长。");
+    throw new WebError(400, "invalid_arguments", "命令参数限单行，不可过长。");
   }
   const trimmed = args.trim();
   return trimmed ? `${invocation} ${trimmed}` : invocation;

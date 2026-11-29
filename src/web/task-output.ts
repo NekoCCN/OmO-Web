@@ -4,14 +4,14 @@ import { tr } from "./locale.ts";
 import { knownActivityState } from "./native-activity.ts";
 
 type Read = (key: string, cursor: string | undefined, signal: AbortSignal) => Promise<Wire>;
-export type BindTaskOutput = (detail: HTMLDetailsElement, host: HTMLElement, setModel: (effective?: Wire) => void) => void;
+export type BindTaskOutput = (detail: HTMLDetailsElement, host: HTMLElement, actions: HTMLElement, setModel: (effective?: Wire) => void) => void;
 const labels = new Map([
   ["assistant", tr("助手", "Assistant")], ["tool", tr("工具", "Tool")], ["final", tr("最终答复", "Final answer")],
 ]);
 const cursorPattern = /^(?:0|[1-9]\d{0,3})\.[a-f0-9]{64}$/u;
 
 export function createTaskOutput() {
-  let selected: { key: string; host: HTMLElement; root: HTMLElement; model?: Wire; setModel: (effective?: Wire) => void;
+  let selected: { key: string; host: HTMLElement; root: HTMLElement; opener: HTMLButtonElement; model?: Wire; setModel: (effective?: Wire) => void;
     cancel: () => void; refresh: () => void } | undefined;
   function reset() {
     const previous = selected;
@@ -19,25 +19,38 @@ export function createTaskOutput() {
     previous?.cancel();
     previous?.setModel();
     previous?.root.remove();
+    if (previous) syncOpener(previous.opener, false);
+  }
+  function syncOpener(opener: HTMLButtonElement, open: boolean): void {
+    opener.textContent = open ? tr("收起输出", "Hide output") : tr("查看输出", "View output");
+    opener.setAttribute("aria-expanded", String(open));
   }
   return {
     reset,
     keep: (has: (key: string) => boolean) => { if (selected && !has(selected.key)) reset(); },
     refresh: () => selected?.refresh(),
-    bind(key: string, detail: HTMLDetailsElement, host: HTMLElement, setModel: (effective?: Wire) => void, read: Read) {
+    bind(key: string, detail: HTMLDetailsElement, host: HTMLElement, actions: HTMLElement, setModel: (effective?: Wire) => void, read: Read) {
+      const opener = button("", () => {
+        if (selected?.host === host) reset();
+        else openOutput();
+      }, "task-output-open");
+      host.id = `task-output-${key}`;
+      opener.setAttribute("aria-controls", host.id);
+      actions.append(opener);
+      syncOpener(opener, selected?.key === key);
       if (selected?.key === key) {
         host.append(selected.root);
         selected.host = host;
+        selected.opener = opener;
         selected.setModel = setModel;
         setModel(selected.model);
       }
       detail.addEventListener("toggle", () => {
         if (!detail.isConnected || detail.closest("[hidden]")) return;
-        if (!detail.open) {
-          if (selected?.host === host) reset();
-          return;
-        }
-        if (selected?.host === host) return;
+        if (!detail.open && selected?.host === host) reset();
+      });
+      function openOutput() {
+        if (!detail.open || !detail.isConnected || detail.closest("[hidden]")) return;
         reset();
         const root = el("section", "task-output stack stack--tight");
         const status = el("p", "small muted break");
@@ -61,11 +74,11 @@ export function createTaskOutput() {
           more.setAttribute("aria-disabled", String(Boolean(pending) || !next));
         };
         actions.append(refresh, back, more);
-        root.append(el("h4", "", tr("任务进度与输出", "Task progress and output")), status, actions, rows);
+        root.append(el("h4", "", tr("输出", "Output")), status, rows, actions);
         function load(cursor?: string) {
           pending?.abort();
           const request = pending = new AbortController();
-          status.textContent = tr("正在读取任务输出…", "Loading task output…");
+          status.textContent = tr("读取中…", "Loading…");
           rows.replaceChildren();
           rows.hidden = true;
           next = previous = undefined;
@@ -96,7 +109,7 @@ export function createTaskOutput() {
             }
             status.textContent = [taskStatus,
               data.coverage === "recent" && tr("近期输出", "Recent output"),
-              !content.length && tr("无可显示的输出", "No visible output"),
+              !content.length && tr("无可见输出", "No visible output"),
               data.hostTruncated === true && tr("宿主已截断", "Host truncated output"),
               data.filtered === true && tr("部分内容已省略", "Some content omitted"),
             ].filter(Boolean).join(" · ");
@@ -113,10 +126,11 @@ export function createTaskOutput() {
             if (pending === request) { pending = undefined; controls(); }
           });
         }
-        selected = { key, host, root, setModel, cancel: () => pending?.abort(), refresh: () => load() };
+        selected = { key, host, root, opener, setModel, cancel: () => pending?.abort(), refresh: () => load() };
         host.append(root);
+        syncOpener(opener, true);
         load();
-      });
+      }
     },
   };
 }

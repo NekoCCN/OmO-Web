@@ -5,12 +5,15 @@ import { MessagesFrameError } from "./bounded-messages.ts";
 import { composeMessage, projectCommands, refuseRuntimeCommandRelay, resolveCommand } from "./commands.ts";
 import { modelProfile, registeredModel } from "./model-options.ts";
 import type { ModelTarget } from "./model-options.ts";
+import { applyBackgroundAction, readBackground } from "./native-background.ts";
+import type { BackgroundAction } from "./native-background.ts";
 import { bindNativeRuntime, navigateSessionTree, readBranchRuntime, readCurrentTodo, readNativeDag, readNativeDagHistory,
   readNativeRuntime, readNativeTaskOutput, readSessionTree, readTodoHistory, readWorkbenchStatus, unavailableNativeRuntime } from "./native-runtime.ts";
 import type { NativeRuntimeBinding, RuntimeInactiveReason, RuntimeReadScope } from "./native-runtime.ts";
 import type { DagScope } from "./native-runtime-projection.ts";
 import { readNativeSurfaces } from "./native-surfaces.ts";
 import { WebError, array, browserEvent, model, pick, record, sessionKey, state } from "./protocol.ts";
+import type { MonitorSnapshot } from "./protocol.ts";
 import type { Action, SessionKey, WireObject } from "./protocol.ts";
 import type { Engine } from "./engine.ts";
 import type { AttachmentBinding } from "./send-file.ts";
@@ -92,7 +95,7 @@ const closeState = z.object({
 const hasActiveTurn = (current: z.infer<typeof closeState>) =>
   current.isStreaming || current.isCompacting || current.isBashRunning || current.runPaused;
 type LiveSession = { readonly route: string; readonly host: Engine["status"]; readonly runtime?: NativeRuntimeBinding;
-  readonly speed?: StreamSpeed; running: boolean; transcriptRevision?: number };
+  readonly speed?: StreamSpeed; running: boolean; transcriptRevision?: number; monitors?: MonitorSnapshot };
 
 export class Sessions {
   readonly #rows = new Map<SessionKey, SavedSession>();
@@ -612,7 +615,17 @@ export class Sessions {
       live.transcriptRevision = (live.transcriptRevision ?? 0) + 1;
       this.#transcripts.invalidate(sessionId);
     }
+    // The roster event only lands on the live session whose route owns it
+    // (matched above). Reset points follow the live object itself: close,
+    // park, release and replace remove or substitute it, and a disconnect
+    // clears every live entry, so a stale snapshot can never be served.
+    // Project once per event: the cached snapshot is the same projected
+    // object browserEvent fans out, never a second full parse.
     const event = browserEvent(frame);
+    if (frame.type === "extension_event" && frame.name === "terminal_monitor_state" &&
+        event && event.data) {
+      live.monitors = event.data as MonitorSnapshot;
+    }
     if (event) this.fanout({ ...event, sessionId });
     if (this.#live.get(sessionId) === live) {
       const generationSpeed = live.speed?.observe(frame);
@@ -903,6 +916,18 @@ export class Sessions {
 
   nativeDagHistory(id: SessionKey) {
     return readNativeDagHistory(this.#runtimeRead(id));
+  }
+
+  background(id: SessionKey) {
+    // Capture the exact live object synchronously with the binding scope:
+    // a callback that re-looks up #live here could fetch a replacement
+    // object after the roster was verified and leak its snapshot.
+    const live = this.#live.get(id);
+    return readBackground(this.#runtimeRead(id), () => live?.monitors);
+  }
+
+  backgroundAction(id: SessionKey, action: BackgroundAction) {
+    return applyBackgroundAction(this.#runtimeRead(id), action);
   }
 
   /** Web alias for this native session and authorized directory identity.

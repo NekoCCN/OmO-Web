@@ -89,7 +89,7 @@ export class Api {
       data = object(raw);
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
-      throw new RequestError(tr(`本机 Web 服务返回了无效响应（HTTP ${response.status}）`, `The local Web server returned an invalid response (HTTP ${response.status}).`), response.status, "");
+      throw new RequestError(tr(`本机 Web 服务返回了无效响应（HTTP ${response.status}）`, `Invalid Web server response (HTTP ${response.status}).`), response.status, "");
     }
     if (!response.ok || (expectedStatus !== undefined && response.status !== expectedStatus)) {
       if (response.status === 401 && data.code === "authentication_required" && authGeneration === this.authGeneration) {
@@ -123,7 +123,7 @@ export class Api {
   async resumeHistory(id: string): Promise<Session> {
     const data = await this.request(`${cliHistoryPath(id)}/resume`, {});
     const session = parseSession(data.session);
-    if (!session?.active) throw new RequestError(tr("没有收到可继续的 Web 会话。请检查会话列表。", "No active Web session was returned. Check the session list."), 502, "");
+    if (!session?.active) throw new RequestError(tr("没有收到可继续的 Web 会话。请检查会话列表。", "No active Web session returned. Check the session list."), 502, "");
     return session;
   }
 
@@ -132,7 +132,7 @@ export class Api {
     const session = parseSession(data.session);
     const command = str(data.command);
     if (!session || session.id !== id || object(data.session).active !== false || !command.trim()) {
-      throw new RequestError(tr("无法确认会话已释放，未显示启动命令。", "Could not confirm that the session was released. The launch command was not shown."), 502, "");
+      throw new RequestError(tr("无法确认会话已释放，未显示启动命令。", "Session release unconfirmed; launch command not shown."), 502, "");
     }
     return { session, command };
   }

@@ -9,6 +9,7 @@ import type { EngineStatus } from "./engine.ts";
 import { modelTarget } from "./model-options.ts";
 import { NativeActivity } from "./native-activity.ts";
 import type { NativeActivityView } from "./native-activity.ts";
+import { backgroundActions } from "./native-background.ts";
 import { TASK_OUTPUT_PAGE_BYTES, taskOutputCursor } from "./native-runtime-task-output.ts";
 import { actions, emptyBody, openInput, sessionKey, WebError } from "./protocol.ts";
 import type { WireObject } from "./protocol.ts";
@@ -483,6 +484,17 @@ export async function startApp(settings: AppSettings) {
         if (searchParams.size > 1 || cursor?.success === false) throw new WebError(400, "invalid_request", "请求参数不正确。");
         const result = await sessions.nativeTaskOutput(sessionKey.parse(task[1]), task[2], cursor?.data);
         return jsonWithin(result, TASK_OUTPUT_PAGE_BYTES) ?? json({ status: "malformed" });
+      }
+      const background = /^\/api\/sessions\/([a-z0-9-]+)\/background(\/actions)?$/u.exec(pathname);
+      if (background?.[1]) {
+        const [, id, actionsPath] = background;
+        if (actionsPath === undefined) {
+          if (request.method !== "GET") throw new WebError(405, "method_not_allowed", "此入口只支持 GET。");
+          if (searchParams.size > 0) throw new WebError(400, "invalid_request", "请求参数不正确。");
+          return json(await sessions.background(sessionKey.parse(id)));
+        }
+        if (request.method !== "POST") throw new WebError(405, "method_not_allowed", "此入口只支持 POST。");
+        return json(await sessions.backgroundAction(sessionKey.parse(id), backgroundActions.parse(await payload(request))));
       }
       const dag = /^\/api\/sessions\/([a-z0-9-]+)\/native-runtime\/dag\/([a-f0-9]{64})$/u.exec(pathname);
       if (request.method === "GET" && dag?.[2]) {

@@ -74,7 +74,7 @@ function renderRun(run: Wire, tasks: ReadonlyMap<string, Wire>): HTMLElement {
       ].filter(Boolean).join(" · ")];
     })));
   } else {
-    body.push(el("p", "small muted", tr("这次运行还没有节点记录。", "No nodes were recorded for this run.")));
+    body.push(el("p", "small muted", tr("此次运行暂无节点记录。", "No nodes recorded for this run.")));
   }
   if (edges.length) {
     const items = el("ul", "inline-list");
@@ -154,10 +154,10 @@ export function renderNativeActivity(data: Wire): HTMLElement {
   subtasks.append(el("p", "small muted", snapshot));
   const runs = list(data.runs).map(object);
   const tasks = list(data.tasks).map(object);
-  if (!runs.length) section.append(el("p", "small muted", tr("快照中没有 DAG 记录。", "No DAG runs in this snapshot.")));
+  if (!runs.length) section.append(el("p", "small muted", tr("快照无 DAG 记录。", "No DAG runs in snapshot.")));
   const known = new Map(tasks.map(task => [str(task.id), task]));
   for (const run of runs) section.append(renderRun(run, known));
   if (tasks.length) subtasks.append(renderTasks(tasks));
-  else subtasks.append(el("p", "small muted", tr("快照中没有子代理记录。", "No subagents in this snapshot.")));
+  else subtasks.append(el("p", "small muted", tr("快照无子代理记录。", "No subagents in snapshot.")));
   return result;
 }

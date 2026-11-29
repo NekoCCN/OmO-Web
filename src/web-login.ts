@@ -16,9 +16,9 @@ export async function loginPage(request: Request, framed: boolean, status = 200,
   const copy: Record<string, string> = {
     lang: tr("zh-CN", "en"), framed: framed ? " data-framed" : "", otherLang: tr("en", "zh-CN"), other: tr("English", "简体中文"),
     switch: `${path}?lang=${tr("en", "zh")}`, action: `${path}?lang=${tr("zh", "en")}`,
-    title: framed ? tr("重新登录", "Sign in again") : tr("登录工作台", "Sign in to your workbench"),
-    intro: framed ? tr("登录已失效。草稿仍在此页面，不会自动发送。", "Your sign-in expired. Your draft is still on this page and won’t be sent automatically.")
-      : tr("输入此 OmO Web 实例配置的访问密码。", "Enter the access password configured for this OmO Web instance."),
+    title: framed ? tr("重新登录", "Sign in again") : tr("登录工作台", "Sign in to the workbench"),
+    intro: framed ? tr("登录已失效。草稿仍在此页面，不会自动发送。", "Sign-in expired. Your draft stays here and won't be sent automatically.")
+      : tr("输入此 OmO Web 的访问密码。", "Enter this OmO Web instance's access password."),
     password: tr("访问密码", "Access password"),
     remember: tr("在此设备上保持登录 7 天", "Stay signed in on this device for 7 days"),
     submit: tr("登录", "Sign in"),

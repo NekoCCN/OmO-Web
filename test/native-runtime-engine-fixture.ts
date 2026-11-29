@@ -6,6 +6,8 @@ const mode = process.argv[2];
 const log = process.argv[3];
 let route = "rpc-private-route";
 let durable = "native-private-durable";
+let monitorsSent = false;
+let monitorsReplaced = false;
 const time = "2026-11-25T12:34:56.000Z";
 const secret = "PRIVATE-DO-NOT-RETURN";
 let state: Record<string, unknown> = {};
@@ -75,6 +77,55 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "get_state":
       if (cmd.sessionId !== route) { reply({}, "unknown_session"); break; }
       reads++;
+      if (mode === "select-monitor" && !monitorsSent) {
+        monitorsSent = true;
+        console.log(JSON.stringify({ type: "extension_event", name: "terminal_monitor_state",
+          sessionId: route,
+          data: { activeCount: 2,
+            monitors: [{ id: "bash_1", description: "watch checks", paused: false, startedAtMs: 1_710_000_000_000,
+              command: "npm run dev", filter: "BUILD", persistent: true, deadlineMs: null, fireCount: 3, lastFiredAtMs: null },
+            { id: "mon_2", description: "file watch", paused: true, startedAtMs: 1_710_000_001_000,
+              command: null, filter: null, persistent: false, deadlineMs: 1_710_000_002_000, fireCount: 0, lastFiredAtMs: null }] } }));
+      } else if (mode === "select-monitor-empty" && !monitorsSent) {
+        monitorsSent = true;
+        console.log(JSON.stringify({ type: "extension_event", name: "terminal_monitor_state",
+          sessionId: route, data: { activeCount: 0, monitors: [] } }));
+      } else if (mode === "select-monitor-leak" && !monitorsSent) {
+        monitorsSent = true;
+        const secretCommand = `rm -rf ${secret}/workspace`;
+        const monitors = Array.from({ length: 300 }, (_, i) => ({
+          id: `bash_${i}`, description: `watch ${i}`, paused: false, startedAtMs: 1_710_000_000_000 + i,
+          command: secretCommand, filter: secret, persistent: true, deadlineMs: null, fireCount: 0, lastFiredAtMs: null }));
+        console.log(JSON.stringify({ type: "extension_event", name: "terminal_monitor_state",
+          sessionId: route, data: { activeCount: monitors.length, monitors } }));
+      } else if (mode === "select-monitor-replace" && monitorsSent && reads === 3) {
+        monitorsReplaced = true;
+        console.log(JSON.stringify({ type: "session_replaced", sessionId: route }));
+      } else if (mode === "select-monitor-replace" && !monitorsSent) {
+        monitorsSent = true;
+        console.log(JSON.stringify({ type: "extension_event", name: "terminal_monitor_state",
+          sessionId: route,
+          data: { activeCount: 1, monitors: [{ id: "bash_1", description: "watch checks", paused: false, startedAtMs: 1_710_000_000_000 }] } }));
+      } else if (mode === "select-monitor-foreign" && !monitorsSent) {
+        monitorsSent = true;
+        console.log(JSON.stringify({ type: "extension_event", name: "terminal_monitor_state",
+          sessionId: route,
+          data: { activeCount: 1, monitors: [{ id: "bash_1", description: "watch checks", paused: false, startedAtMs: 1_710_000_000_000 }] } }));
+      } else if (mode === "select-monitor-invalid" && !monitorsSent) {
+        monitorsSent = true;
+        console.log(JSON.stringify({ type: "extension_event", name: "terminal_monitor_state",
+          sessionId: route,
+          data: { activeCount: 2, monitors: [
+            { id: "bash_1", description: "watch checks", paused: false, startedAtMs: 1_710_000_000_000 },
+            { id: "bad id!", description: "broken", paused: false, startedAtMs: 1_710_000_001_000 }] } }));
+      } else if (mode === "select-monitor-duplicate" && !monitorsSent) {
+        monitorsSent = true;
+        console.log(JSON.stringify({ type: "extension_event", name: "terminal_monitor_state",
+          sessionId: route,
+          data: { activeCount: 2, monitors: [
+            { id: "bash_1", description: "first", paused: false, startedAtMs: 1_710_000_000_000 },
+            { id: "bash_1", description: "second", paused: false, startedAtMs: 1_710_000_001_000 }] } }));
+      }
       if (mode === "stale-route") { reply({}, "unknown_session"); break; }
       reply((mode === "identity-change" && reads === 2) || mode === "before-change"
         ? { ...state, sessionId: "other-private-durable" }
@@ -188,6 +239,7 @@ for await (const line of createInterface({ input: process.stdin })) {
             ({ ...sibling, task_id: `st_${i.toString(16).padStart(8, "0")}` }))] : [row, sibling, unobserved];
         reply(mode === "configured-unavailable" || mode === "select-task-unavailable" ? { kind: "unavailable", reason: secret }
           : { parent_session_id: mode === "foreign-task" || mode === "select-task-foreign" ||
+              mode === "select-monitor-foreign" ||
               (mode === "select-output-other-list" && taskLists > 1) ? secret : durable,
             tasks: mode === "invalid" ? [{ ...row, status: secret }]
               : mode === "oversize" ? Array(257).fill(row) : mode === "empty" ? [] : dagTasks ? tasks : [row],
@@ -264,6 +316,30 @@ for await (const line of createInterface({ input: process.stdin })) {
           waves: [{ index: 0, nodeIds: [a, b] }, { index: 1, nodeIds: [c] }],
           diagnostics: mode === "select-bytes" ? "x".repeat(1024 * 1024) : secret,
         } });
+      } else if (cmd.name === "omo.task.send" && Object.keys(data).length === 2 &&
+          typeof data.to === "string" && typeof data.message === "string" && data.message.length > 0 &&
+          data.message.length <= 32_000) {
+        // Mirror the installed handler: the task must exist under this parent.
+        if (![taskId, siblingId, "st_12345671"].includes(data.to)) {
+          reply({ kind: "not_found", reason: secret });
+          break;
+        }
+        if (mode === "select-send-denied") { reply({ kind: "not_continuable", reason: secret, task_id: data.to }); break; }
+        if (mode === "select-send-uncertain") { reply({ kind: "delivery_uncertain", reason: secret, task_id: data.to }); break; }
+        if (mode === "select-send-unexpected") { reply({ kind: "mystery_kind", reason: secret, task_id: data.to }); break; }
+        if (mode === "select-send-cross") { reply({ kind: "cancelled", reason: secret, task_id: data.to }); break; }
+        reply({ kind: "queued", task_id: data.to, queue_position: 1, reason: secret, detail: secret,
+          task: { id: data.to, prompt: secret } });
+      } else if (cmd.name === "omo.task.cancel" &&
+          (Object.keys(data).length === 1 || (Object.keys(data).length === 2 && typeof data.reason === "string" &&
+            data.reason.length <= 2_000)) && typeof data.task_id === "string") {
+        if (![taskId, siblingId, "st_12345671"].includes(data.task_id)) {
+          reply({ kind: "not_found", reason: secret });
+          break;
+        }
+        if (mode === "select-cancel-cross") { reply({ kind: "queued", reason: secret, task_id: data.task_id }); break; }
+        reply({ kind: "cancelled", task_id: data.task_id, previous_status: "running", status: "cancelled",
+          undelivered_messages: 0, reason: secret });
       } else if (cmd.name === "omo.memory.status" && Object.keys(data).length === 0) {
         if (mode === "memory-unavailable") { reply({ kind: "unavailable", reason: secret }); break; }
         reply({ schemaVersion: mode === "future-memory" ? 2 : 1, identity: secret, repo: { path: secret },

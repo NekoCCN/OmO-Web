@@ -40,7 +40,7 @@ function questionFields(body: HTMLElement, request: Wire): () => Answer | undefi
     custom.type = "text";
     custom.maxLength = 12000;
     custom.autocomplete = "off";
-    block.append(field(tr("自填回答（选填）", "Your own answer (optional)"), custom));
+    block.append(field(tr("自填回答（选填）", "Your answer (optional)"), custom));
     body.append(block);
     inputs.push(() => {
       const selected = controls.filter(node => node.checked).map(node => node.value);
@@ -52,7 +52,7 @@ function questionFields(body: HTMLElement, request: Wire): () => Answer | undefi
   comment.rows = 2;
   comment.maxLength = 12000;
   body.append(field(tr("补充说明（选填）", "Comment (optional)"), comment));
-  body.append(el("p", "small muted", tr("至少回答一题或填写补充说明。", "Answer at least one question or leave a comment.")));
+  body.append(el("p", "small muted", tr("至少回答一题或补充说明。", "Answer a question or leave a comment.")));
   return () => {
     const pairs = inputs.flatMap(read => {
       const answer = read();
@@ -168,7 +168,7 @@ function requestForm(request: Wire, submit: Submit): HTMLFormElement {
     case "input":
     case "editor": {
       if (isSecret) {
-        fields.append(el("p", "muted", tr("此输入需要在原生客户端中处理。", "Respond in the native client.")));
+        fields.append(el("p", "muted", tr("请在原生客户端处理此输入。", "Respond in the native client.")));
         break;
       }
       const control = method === "editor" ? el("textarea") : el("input");
