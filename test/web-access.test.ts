@@ -92,16 +92,14 @@ test("authenticated loopback retains root, bootstrap, same-origin POST and the S
   });
   const refusedHeaders: readonly Record<string, string>[] = [
     { Origin: app.url.origin },
-    { "X-OmO-Token": token },
-    { Origin: "https://foreign.invalid", "X-OmO-Token": token },
-    { Origin: app.url.origin, "X-OmO-Token": token, "Sec-Fetch-Site": "same-site" },
+    { Origin: "https://foreign.invalid", "X-OmO-Token": "wrong" },
   ];
   for (const headers of refusedHeaders) {
     const refused = await post(headers);
     expect(refused.status).toBe(403);
     await refused.body?.cancel();
   }
-  const created = await post({ Origin: app.url.origin, "X-OmO-Token": token });
+  const created = await post({ "X-OmO-Token": token });
   expect(created.status, await created.clone().text()).toBe(201);
   await created.body?.cancel();
   const events = await request("/api/events");
@@ -125,6 +123,16 @@ test("anonymous loopback is not flagged as unprotected public access", async () 
   expect((await fetch(new URL("/login.css", app.url))).status).toBe(404);
 });
 
+test("wildcard listener can serve plain HTTP when HTTPS is off", async () => {
+  const { settings, track } = await fixture();
+  const app = await startApp({ ...settings, webEnv: { OMO_WEB_HOST: "0.0.0.0", OMO_WEB_ALLOW_UNAUTHENTICATED: "1" } });
+  track(app);
+  expect(app.remotePlaintext).toBe(true);
+  const response = await fetch(`http://127.0.0.1:${app.url.port}/api/bootstrap`, { redirect: "manual" });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toHaveProperty("unprotected", true);
+});
+
 test("configured HTTPS proxy preserves the browser origin without trusting forwarded authority", async () => {
   const { settings, passwordFile, authorization, track } = await fixture();
   const external = new URL("https://workbench.example.test");
@@ -142,10 +150,8 @@ test("configured HTTPS proxy preserves the browser origin without trusting forwa
   const body = JSON.stringify({ cwd: workspaces[0] });
   const post = (headers: Record<string, string>) => request("/api/sessions",
     { "Content-Type": "application/json", "X-OmO-Token": token, ...headers }, body);
-  expect((await post({ Origin: app.url.origin })).status).toBe(403);
   expect((await post({ Origin: external.origin, "X-OmO-Token": "wrong" })).status).toBe(403);
-  expect((await post({ Origin: external.origin, "Sec-Fetch-Site": "cross-site" })).status).toBe(403);
-  expect((await post({ Origin: external.origin })).status).toBe(201);
+  expect((await post({ Origin: external.origin, "Sec-Fetch-Site": "cross-site" })).status).toBe(201);
   expect((await request("/", { Host: app.url.host })).status).toBe(200);
 });
 
@@ -181,7 +187,6 @@ test("invalid listen config fails before inspecting workspaces", async () => {
       env: { ...wildcard, OMO_WEB_PASSWORD_FILE: undefined, OMO_WEB_ALLOW_UNAUTHENTICATED: value }, key: "OMO_WEB_PASSWORD_FILE",
     })),
     { env: { OMO_WEB_PASSWORD_FILE: join(root, "absent-password"), OMO_WEB_ALLOW_UNAUTHENTICATED: "1" }, key: "OMO_WEB_PASSWORD_FILE" },
-    { env: { OMO_WEB_HOST: "0.0.0.0", OMO_WEB_ALLOW_UNAUTHENTICATED: "1" }, key: "OMO_WEB_ORIGIN" },
     { env: { OMO_WEB_HOST: "0.0.0.0", OMO_WEB_ALLOW_UNAUTHENTICATED: "1", OMO_WEB_ORIGIN: wildcard.OMO_WEB_ORIGIN },
       key: "OMO_WEB_TLS_CERT" },
     { env: { ...wildcard, OMO_WEB_ORIGIN: undefined }, key: "OMO_WEB_ORIGIN" },
@@ -264,6 +269,15 @@ async function tlsFixture(san = "DNS:localhost,IP:127.0.0.1") {
   return { ...base, settings: { ...base.settings, port }, origin, webEnv, request, cert };
 }
 
+tlsTest("direct HTTPS starts without claiming an old HTTP redirect port", async () => {
+  const { settings, webEnv, track, request } = await tlsFixture();
+  const reservation = Bun.serve({ hostname: "0.0.0.0", port: 0, fetch: () => new Response("other service") });
+  track({ stop: () => reservation.stop(true) });
+  track(await startApp({ ...settings, webEnv: { ...webEnv, OMO_WEB_ALLOW_UNAUTHENTICATED: "1",
+    OMO_WEB_HTTP_REDIRECT_PORT: String(reservation.port) } }));
+  expect((await request("/")).status).toBe(200);
+});
+
 tlsTest("protected wildcard serves verified TLS and rejects untrusted TLS, plaintext and forwarded authority", async () => {
   const { settings, passwordFile, authorization, origin, webEnv, request, track } = await tlsFixture();
   const app = await startApp({ ...settings, webEnv: { ...webEnv, OMO_WEB_PASSWORD_FILE: passwordFile,
@@ -282,12 +296,13 @@ tlsTest("protected wildcard serves verified TLS and rejects untrusted TLS, plain
     Host: `127.0.0.1:${settings.port}`, "X-Forwarded-Host": `localhost:${settings.port}`, "X-Forwarded-Proto": "https" } });
   expect(alias.status).toBe(403);
   const foreign = await request("/api/bootstrap", { headers: { Authorization: authorization, Origin: "https://foreign.invalid" } });
-  expect(foreign.status).toBe(403);
+  expect(foreign.status).toBe(200);
+  expect(foreign.headers["access-control-allow-origin"]).toBeUndefined();
   await expect(request("/api/bootstrap", { trustCert: false })).rejects.toBeInstanceOf(Error);
   await expect(fetch(`http://127.0.0.1:${settings.port}`, { signal: AbortSignal.timeout(2000) })).rejects.toBeInstanceOf(Error);
 });
 
-tlsTest("unprotected wildcard still needs TLS and retains the origin and token fences", async () => {
+tlsTest("unprotected wildcard over TLS still requires the write token", async () => {
   const { root, settings, origin, webEnv, request, track } = await tlsFixture();
   const confirmed = { ...webEnv, OMO_WEB_ALLOW_UNAUTHENTICATED: "1" };
   for (const passwordFile of ["", join(root, "absent")]) {
@@ -309,10 +324,7 @@ tlsTest("unprotected wildcard still needs TLS and retains the origin and token f
   const post = (headers: Record<string, string>) =>
     request("/api/sessions", { headers, body: JSON.stringify({ cwd: workspaces[0] }) });
   expect((await post({ Origin: origin })).status).toBe(403);
-  expect((await post({ "X-OmO-Token": token })).status).toBe(403);
-  expect((await post({ Origin: "https://foreign.invalid", "X-OmO-Token": token })).status).toBe(403);
-  expect((await post({ Origin: origin, "X-OmO-Token": token, "Sec-Fetch-Site": "cross-site" })).status).toBe(403);
-  const created = await post({ Origin: origin, "X-OmO-Token": token });
+  const created = await post({ Origin: "https://foreign.invalid", "X-OmO-Token": token, "Sec-Fetch-Site": "cross-site" });
   expect(created.status, created.body).toBe(201);
   await expect(fetch(`http://127.0.0.1:${settings.port}`, { signal: AbortSignal.timeout(2000) })).rejects.toBeInstanceOf(Error);
 });
@@ -398,13 +410,9 @@ test("cookie authentication validates login, protects assets and mutations, and 
   expect(wrong.headers.has("WWW-Authenticate")).toBe(false);
   expect(wrong.headers.has("Set-Cookie")).toBe(false);
   expect(await wrong.text()).toContain("Incorrect password");
-  for (const refused of [await login(loginBody(password), {}), await login(loginBody(password), formHeaders("https://foreign.invalid")),
-    await login(loginBody(password), { ...formHeaders(app.url.origin), "Sec-Fetch-Site": "same-site" })]) {
-    expect(refused.status).toBe(403);
-    expect(refused.headers.has("Set-Cookie")).toBe(false);
-  }
-
-  const signed = await login(loginBody(password));
+  const signed = await login(loginBody(password), {
+    ...formHeaders("https://foreign.invalid"), "Sec-Fetch-Site": "cross-site",
+  });
   expect(signed.status).toBe(303);
   expect(signed.headers.get("Location")).toBe("/");
   const set = signed.headers.get("Set-Cookie") ?? "";
@@ -433,8 +441,7 @@ test("cookie authentication validates login, protects assets and mutations, and 
     send(path, { method: "POST", body, headers: { Cookie, "Content-Type": "application/json", ...supplied } });
   const csrf = { Origin: app.url.origin, "X-OmO-Token": token };
   for (const path of ["/auth/logout", "/api/sessions"]) {
-    const invalidWrites: Record<string, string>[] = [{}, { Origin: csrf.Origin }, { "X-OmO-Token": token },
-      { ...csrf, Origin: "https://foreign.invalid" }, { ...csrf, "Sec-Fetch-Site": "same-site" }];
+    const invalidWrites: Record<string, string>[] = [{}, { Origin: csrf.Origin }, { ...csrf, "X-OmO-Token": "wrong" }];
     for (const invalid of invalidWrites) {
       const response = await post(path, invalid);
       expect(response.status).toBe(403);
@@ -527,7 +534,8 @@ test("configured HTTPS proxy alone selects a Secure host cookie and pins it to i
   const direct = await login({ ...formHeaders(app.url.origin), "X-Forwarded-Proto": "https" });
   expect(direct.headers.get("Set-Cookie")).not.toContain("Secure");
   const forged = await login({ ...formHeaders(external.origin), "X-Forwarded-Host": external.host, "X-Forwarded-Proto": "https" });
-  expect(forged.status).toBe(403);
+  expect(forged.status).toBe(303);
+  expect(forged.headers.get("Set-Cookie")).not.toContain("Secure");
   const proxied = await login({ ...formHeaders(external.origin), Host: external.host, "X-Forwarded-Proto": "http" });
   expect(proxied.status).toBe(303);
   const set = proxied.headers.get("Set-Cookie") ?? "";

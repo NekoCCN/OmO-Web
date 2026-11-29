@@ -1,8 +1,8 @@
 # OmO Web 内部接口
 
-默认仅接受本机回环请求；显式启用全接口时，`Host` 和可选 `Origin` 必须匹配配置的 HTTPS 访问地址。不接受跨站或不同源的同站请求，也不信任代理转发头。配置密码后，浏览器通过同源密码表单取得登录 Cookie，工作台资源、API 和 SSE 均校验登录。脚本仍可显式发送 `Authorization: Basic …`，用户名为 `omo`；未认证的 API 请求返回 `401 authentication_required`，没有 `WWW-Authenticate`。Cookie 登出或到期也会关闭使用该 Cookie 的 SSE。
+默认只监听本机回环地址。直连 HTTPS 和代理入口使用配置的 `Host`，不信任代理转发头。主站不按 `Origin` 或 `Sec-Fetch-Site` 拒绝请求，也不发送 CORS 放行头。配置密码后，浏览器通过密码表单取得登录 Cookie，工作台资源、API 和 SSE 均校验登录。脚本仍可显式发送 `Authorization: Basic …`，用户名为 `omo`；未认证的 API 请求返回 `401 authentication_required`，没有 `WWW-Authenticate`。Cookie 登出或到期也会关闭使用该 Cookie 的 SSE。
 
-API 成功返回 JSON（SSE 除外），其余错误为非 2xx `{error: string, code: string}`。POST 还要求 `Content-Type: application/json`、同源 `Origin` 和 `X-OmO-Token`（从 `/api/bootstrap` 获取）。密码鉴权不替代同源校验或 POST token。部署见[密码与远程访问](usage.md#密码与远程访问)。
+API 成功返回 JSON（SSE 除外），其余错误为非 2xx `{error: string, code: string}`。POST 还要求 `Content-Type: application/json` 和 `X-OmO-Token`（从 `/api/bootstrap` 获取）。部署见[密码与远程访问](usage.md#密码与远程访问)。
 
 ## 读取
 

@@ -237,11 +237,10 @@ test("CLI Live replaces truncated, unavailable, streaming and settled snapshots 
   expect(f.delivered).toHaveLength(1);
 });
 
-test("CLI HTTP mutations reject foreign origin, missing token and passthrough fields before attachment", async () => {
+test("CLI HTTP mutations reject missing token and passthrough fields before attachment", async () => {
   const f = await setup();
   const path = `/api/cli-live/${await f.discover()}/actions`;
   const connect = { action: "connect" };
-  expect((await f.post(path, connect, { Origin: "https://foreign.invalid" })).status).toBe(403);
   expect((await f.post(path, connect, { "X-OmO-Token": "" })).status).toBe(403);
   for (const body of [{ ...connect, sessionPath: "/nothing" }, { ...input, rpc: "bash" },
     { ...input, message: "$private" }, { ...input, expectedTurnId: "1" },

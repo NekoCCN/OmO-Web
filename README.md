@@ -118,7 +118,7 @@ For direct server startup (`omo-web serve`), use environment variables:
 | `OMO_WEB_PORT` | Listen port, default `4317` |
 | `OMO_WEB_PASSWORD_FILE` | Password file (`0600` on POSIX, user-private ACL on Windows), login name `omo` |
 | `OMO_WEB_PROXY_ORIGIN` | Exact external HTTPS origin for a tunnel or reverse proxy; the proxy must preserve `Host` |
-| `OMO_WEB_ALLOW_UNAUTHENTICATED` | Explicit opt-in to passwordless remote access; HTTPS still required at the browser |
+| `OMO_WEB_ALLOW_UNAUTHENTICATED` | Explicit opt-in to passwordless remote access |
 | `OMO_WEB_DATA` | Web session index and private logs, default `~/.omo-web` |
 | `OMO_WEB_ATTACHMENT_QUOTA_BYTES` | Optional total storage quota for sent attachments, in bytes; unset by default |
 | `OMO_WEB_CLI_AGENT_DIR` | Shared OmO profile directory for the engine, CLI history, and snapshots |
@@ -131,7 +131,7 @@ dirs="$HOME/code/api:$HOME/code/ui"
 OMO_WEB_WORKSPACES="$dirs" bun start
 ```
 
-Non-loopback listeners require HTTPS. Binding to an interface does not configure a firewall or restrict which source addresses can connect. Use a VPN where possible and set a password. Passwordless mode is an explicit opt-in for restricted networks: anyone who can connect can read sessions and run tools through OmO. See [Linux and Windows remote setup](docs/usage.md#密码与远程访问).
+HTTPS is optional for remote listeners. Plain HTTP shows a warning at startup. See [Linux and Windows remote setup](docs/usage.md#密码与远程访问).
 
 For a tunnel or reverse proxy that terminates HTTPS, keep OmO Web on `127.0.0.1`, configure **Access settings → Proxy origin** (or `OMO_WEB_PROXY_ORIGIN`), and use the [proxy setup checklist](docs/usage.md#内网穿透与反向代理).
 

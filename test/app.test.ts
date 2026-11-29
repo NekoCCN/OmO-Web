@@ -42,14 +42,17 @@ async function captureScanner() {
 }
 
 describe("local Web bridge", () => {
-  test("rejects foreign origin, missing token, and a rebinding Host", async () => {
+  test("ignores browser origin checks but still requires the write token and expected Host", async () => {
     const { headers, origin, app, directory } = await launch();
     const url = `${origin}/api/sessions`;
     const body = JSON.stringify({ cwd: directory });
-    const foreign = await fetch(url, { method: "POST", headers: { ...headers, Origin: "https://foreign.invalid" }, body });
+    const foreign = await fetch(url, { method: "POST", headers: {
+      ...headers, Origin: "https://foreign.invalid", "Sec-Fetch-Site": "cross-site",
+    }, body });
     const missing = await fetch(url, { method: "POST", headers: { ...headers, "X-OmO-Token": "" }, body });
     const rebinding = await app.fetch(new Request(url, { headers: { Host: "foreign.invalid" } }));
-    expect([foreign.status, missing.status, rebinding.status]).toEqual([403, 403, 403]);
+    expect([foreign.status, missing.status, rebinding.status]).toEqual([201, 403, 403]);
+    expect(foreign.headers.get("Access-Control-Allow-Origin")).toBeNull();
   });
 
   test("rejects an unconfigured workspace and an arbitrary RPC action", async () => {

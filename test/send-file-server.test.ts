@@ -90,8 +90,7 @@ test("download authorizes only its target workspace without starting Native", as
     expect(outOfBounds.headers.get("content-range")).toBe("bytes */12");
     expect(await outOfBounds.text()).toBe("");
     exact.mockClear();
-    expect((await fetch(new URL(`/api/sessions/${id}/attachments/${receipt.id}`, app.url),
-      { headers: { Origin: "http://attacker.invalid" } })).status).toBe(403);
+    expect((await fetch(endpoint, { headers: { Host: "unexpected.invalid" } })).status).toBe(403);
     expect(exact.mock.calls).toEqual([]);
     expect((await fetch(new URL(`/api/sessions/${other}/attachments/${receipt.id}`, app.url),
       { headers: { Range: "bytes=7-" } })).status).toBe(404);

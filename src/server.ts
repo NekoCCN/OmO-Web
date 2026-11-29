@@ -602,6 +602,7 @@ export async function startApp(settings: AppSettings) {
     url: new URL(url),
     unprotected: access.unprotected,
     weakPassword: access.weakPassword,
+    remotePlaintext: access.remotePlaintext,
     proxyOrigin: access.proxyOrigin?.origin,
     fetch,
     stop() {

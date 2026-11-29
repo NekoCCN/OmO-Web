@@ -12,7 +12,6 @@ import { WebError } from "./protocol.ts";
 export const headers = {
   "Cache-Control": "no-store",
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'sha256-PRkCmUvPlOG4zuGb5RMOg4JNxOnUv7s4ZwOqAp874Fw='; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
-  "Cross-Origin-Resource-Policy": "same-origin",
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
@@ -199,7 +198,7 @@ export async function loadWebAccess(env: Readonly<NodeJS.ProcessEnv>, port: numb
 
   let origin: string | undefined;
   let tls: { readonly cert: Buffer; readonly key: Buffer } | undefined;
-  if (publicBinding || originSetting !== undefined || certFile !== undefined || keyFile !== undefined) {
+  if (originSetting !== undefined || certFile !== undefined || keyFile !== undefined) {
     if (port === 0) throw new WebAccessConfigError("OMO_WEB_PORT", cliTr(
       "HTTPS 监听需要固定的非零端口。", "HTTPS requires a fixed, nonzero port."));
     const url = originSetting === undefined ? null : URL.parse(originSetting);
@@ -239,15 +238,15 @@ export async function loadWebAccess(env: Readonly<NodeJS.ProcessEnv>, port: numb
     for (const disconnect of session.disconnects) disconnect();
   }
   function requestAuthority(request: Request, expected: URL): URL {
-    const requestOrigin = request.headers.get("Origin");
     const authority = request.headers.get("Host");
-    const matches = (url: URL) => authority === url.host && (requestOrigin === null || requestOrigin === url.origin);
-    // The explicitly configured proxy must preserve Host. Forwarded metadata is never authoritative.
-    const matched = matches(expected) ? expected : proxyOrigin && matches(proxyOrigin) ? proxyOrigin : undefined;
-    if (!matched || ["cross-site", "same-site"].includes(request.headers.get("Sec-Fetch-Site") ?? "")) {
-      throw new WebError(403, "origin_refused", "只接受同源请求。");
+    if (authority === expected.host) return expected;
+    if (proxyOrigin && authority === proxyOrigin.host) return proxyOrigin;
+    // With no configured TLS origin, a LAN client may use an IP or DNS name.
+    if (publicBinding && !tls && authority) {
+      const target = URL.parse(`http://${authority}`);
+      if (target && target.host === authority && target.port === expected.port) return target;
     }
-    return matched;
+    throw new WebError(403, "origin_refused", "请求的 Host 与监听地址不匹配。");
   }
   function findCookie(request: Request, authority: URL) {
     const prefix = `${cookieName(authority)}=`;
@@ -264,7 +263,7 @@ export async function loadWebAccess(env: Readonly<NodeJS.ProcessEnv>, port: numb
   function checkWrite(request: Request, token: Buffer): void {
     const provided = request.headers.get("X-OmO-Token") ?? "";
     const bytes = provided.length === token.length ? Buffer.from(provided) : undefined;
-    if (!request.headers.has("Origin") || bytes?.length !== token.length || !timingSafeEqual(bytes, token)) {
+    if (bytes?.length !== token.length || !timingSafeEqual(bytes, token)) {
       throw new WebError(403, "token_refused", "请刷新页面后重试。");
     }
   }
@@ -273,10 +272,10 @@ export async function loadWebAccess(env: Readonly<NodeJS.ProcessEnv>, port: numb
   }
 
   return {
-    hostname: host, origin, tls, unprotected, weakPassword, proxyOrigin, protected: digest !== undefined,
+    hostname: host, origin, tls, remotePlaintext: publicBinding && !tls,
+    unprotected, weakPassword, proxyOrigin, protected: digest !== undefined,
     requestAuthority,
     async login(request: Request, authority: URL, address: string) {
-      if (!request.headers.has("Origin")) throw new WebError(403, "origin_refused", "只接受同源请求。");
       const form = await loginFields(request);
       const retryAfter = limiter.check(address);
       if (retryAfter !== undefined) return { status: 429, retryAfter } as const;

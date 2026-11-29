@@ -84,7 +84,6 @@ export async function loadLauncherSettings(base) {
 
   return {
     directory, warning, prepare, save, effectiveEnv,
-    get hasListenerOverride() { return overrides.OMO_WEB_HOST !== undefined || overrides.httpsEnabled !== undefined; },
     async changePassword(password) {
       await prepare();
       const path = join(directory, "password.txt");

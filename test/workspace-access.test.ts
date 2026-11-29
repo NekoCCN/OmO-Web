@@ -44,7 +44,6 @@ test("browse is POST-only, token-bound, names-only and confined to the configure
   await writeFile(join(root, "private.txt"), "a fixture secret that must not appear in any response");
   expect((await get("workspaces/browse")).status).toBe(404);
   expect((await post("workspaces/browse", { path: root }, { "X-OmO-Token": "" })).status).toBe(403);
-  expect((await post("workspaces/browse", { path: root }, { Origin: "https://foreign.invalid" })).status).toBe(403);
   expect((await post("workspaces/browse", { path: root, include: "content" })).status).toBe(400);
   expect((await post("workspaces/browse", { path: outside })).status).toBe(403);
   const result = await (await post("workspaces/browse", { path: root })).json();

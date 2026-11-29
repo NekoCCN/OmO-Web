@@ -99,11 +99,10 @@ test("keeps RPC failure, malformed, empty and filtered sections distinct", async
   });
 });
 
-test("rejects wrong, cross-origin, and parked sessions without booting or reopening native", async () => {
+test("rejects wrong and parked sessions without booting or reopening native", async () => {
   const { app, create, start, calls } = await launch();
   const known = await create("empty");
   const before = await calls();
-  expect((await api(app.url, known, { headers: { Origin: "https://wrong.invalid" } })).status).toBe(403);
   const wrong = await api(app.url, crypto.randomUUID());
   expect(wrong.status).toBe(404);
   expect(await wrong.json()).toMatchObject({ code: "session_not_found" });

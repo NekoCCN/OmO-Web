@@ -54,7 +54,7 @@ macOS 可用 `shasum -a 256 -c "$ARCHIVE.sha256"` 等效校验。
 | --- | --- | --- |
 | `OMO_WEB_WORKSPACES` | 启动目录 | 允许新建和恢复会话的工作目录 |
 | `OMO_WEB_PORT` | `4317` | 非 TLS 模式可用 `0` 分配随机端口 |
-| `OMO_WEB_HOST` | `127.0.0.1` | `0.0.0.0` 监听所有 IPv4 接口；也可绑定本机网卡已分配的 IPv4。非本机监听需要 HTTPS，并要求密码或显式选择无密码 |
+| `OMO_WEB_HOST` | `127.0.0.1` | `0.0.0.0` 监听所有 IPv4 接口；也可绑定本机网卡的 IPv4。非本机监听可使用明文 HTTP，会提示；仍需配置密码或显式选择无密码 |
 | `OMO_WEB_PASSWORD_FILE` | 未设置 | 浏览器登录使用的私有密码文件；推荐用 `omo-web password-file` 创建 |
 | `OMO_WEB_ALLOW_UNAUTHENTICATED` | 未设置 | 只有 `1` 允许在无密码时使用非本机监听或外部代理入口；有密码时不会禁用认证 |
 | `OMO_WEB_ORIGIN` | 未设置 | 启用 TLS 时必填；无路径、尾部斜杠或凭据的 HTTPS 访问地址，端口与监听端口一致 |
@@ -73,7 +73,7 @@ macOS 可用 `shasum -a 256 -c "$ARCHIVE.sha256"` 等效校验。
 
 1. 在交互终端运行 `omo-web`，进入「访问设置」。用「监听地址」选择 `127.0.0.1`、一张网卡上已分配的 IPv4，或 `0.0.0.0`。网卡旁的 CIDR 用于辨认网段，不是入站白名单。
 2. 用「设置 / 修改密码」输入 1–128 个可打印 ASCII 字符，输入不会回显；不足 20 字符会提醒，但仍可保存并开启认证。独立的「密码」开关可以关闭认证，再打开时复用已保存的密码。
-3. 用「生成 SSL 自签证书」输入浏览器要使用的主机名或 IP，不能填 `0.0.0.0`。生成需要 `PATH` 上的 OpenSSL 1.1.1+，完成后自动开启 HTTPS。证书有效期为 90 天；在客户端核对并信任公开的 `cert.pem`（不要传输 `key.pem`），或改用客户端已经信任的证书。只监听 `127.0.0.1` 时可关闭 HTTPS；重新开启可复用证书。
+3. 用「生成 SSL 自签证书」输入浏览器要使用的主机名或 IP，不能填 `0.0.0.0`。生成需要 `PATH` 上的 OpenSSL 1.1.1+，完成后自动开启 HTTPS。证书有效期为 90 天；在客户端核对并信任公开的 `cert.pem`（不要传输 `key.pem`），或改用客户端已经信任的证书。任意监听地址都可关闭 HTTPS；远程明文访问会显示提示，重新开启可复用证书。
 4. 若使用内网穿透或反代，在「代理入口」填写对外 HTTPS origin；清空关闭。代理不需要 OmO Web 自签证书时，可保留回环监听、关闭本机 HTTPS。见下方代理配置说明。
 5. 返回主菜单启动服务，打开本机地址或访问配置的对外代理入口。如果改了网卡或直连 HTTPS 地址，检查 URL 和证书是否仍匹配。远程入口没有密码时，启动器会要求确认风险。
 
@@ -126,14 +126,14 @@ omo-web serve
 适用于由代理提供对外 HTTPS、代理进程与 OmO Web 在同一台机器的部署。以下以公网入口 `https://web.example.com` 为例：
 
 1. OmO Web 保持默认本机监听 `127.0.0.1:4317`，设置密码。启动器中把「代理入口」设为 `https://web.example.com`。用 `omo-web serve` 时，设置 `OMO_WEB_PROXY_ORIGIN=https://web.example.com` 与 `OMO_WEB_PASSWORD_FILE` 即可；不要把公网 URL 填进直连 TLS 用的 `OMO_WEB_ORIGIN`。
-2. 代理将 **整个站点根路径** 转到 `http://127.0.0.1:4317`，保留浏览器请求的 `Host`、`Origin`、`Authorization` 及 `X-OmO-Token`。代理若改写 `Host` 为 `localhost` 或上游地址，仍会收到同源拒绝。`Forwarded` / `X-Forwarded-*` 不用于推断来源。
-3. 不缓存或缓冲 `/api/events`，并允许 SSE 长连接。这种模式不是 CORS 白名单：浏览器从配置的外部 HTTPS 地址加载页面、API 和事件流，写入仍需该 origin 与页面 token。
+2. 代理将 **整个站点根路径** 转到 `http://127.0.0.1:4317`，保留浏览器请求的 `Host`、`Authorization` 及 `X-OmO-Token`。OmO Web 使用 `Host` 识别代理入口，不根据 `Forwarded` / `X-Forwarded-*` 识别。
+3. 不缓存或缓冲 `/api/events`，并允许 SSE 长连接。主站不检查浏览器的 `Origin` 或 `Sec-Fetch-Site`，也不发送 CORS 放行头；写入仍需页面 token。
 
 本机 URL 仍可访问。认证失败限速按 OmO Web 所见的连接地址计算；同一个代理后的客户端可能共用一次冷却。不要把回环上游明文端口另外对公网开放。公网访问建议同时启用密码及代理侧访问限制；临时域名变更后要更新配置并重启。
 
 ### 私网内不设密码
 
-省略 `OMO_WEB_PASSWORD_FILE`。在 TUI 选择启动后，确认无密码警告；脚本启动时用 `OMO_WEB_ALLOW_UNAUTHENTICATED=1` 表示同样的确认（PowerShell 用 `$env:OMO_WEB_ALLOW_UNAUTHENTICATED = '1'`）。如果环境变量里已有旧的 `OMO_WEB_PASSWORD_FILE`，先取消设置：这个开关不会关闭已经配置的密码。HTTPS、同源检查与写入 token 仍然有效，**但不能替代密码**。
+省略 `OMO_WEB_PASSWORD_FILE`。在 TUI 选择启动后，确认无密码警告；脚本启动时用 `OMO_WEB_ALLOW_UNAUTHENTICATED=1` 表示同样的确认（PowerShell 用 `$env:OMO_WEB_ALLOW_UNAUTHENTICATED = '1'`）。如果环境变量里已有旧的 `OMO_WEB_PASSWORD_FILE`，先取消设置：这个开关不会关闭已经配置的密码。写入仍需 token。
 
 **这是单操作者工作台。** 无密码时，任何能访问端口的人都能读取会话，并通过 OmO 操作该机器。仅在客户端范围可控的私网或 VPN 内使用；不能做到就配置密码和入站限制。无论哪种模式，都建议使用专用 OS 账户和最小工作目录权限。
 

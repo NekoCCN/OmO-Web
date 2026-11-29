@@ -346,7 +346,7 @@ test.skipIf(!supported)("The launcher wraps the exact proxy URL without substitu
 }, 12_000);
 
 test.skipIf(!supported || process.env.OMO_WEB_TEST_TLS !== "1")(
-  "TUI generates trusted HTTPS, binds only the chosen IPv4, and confirms unauthenticated wildcard access", async () => {
+  "TUI switches between trusted HTTPS and remote HTTP, warning when HTTPS is off", async () => {
     const lan = Object.values(networkInterfaces()).flatMap(entries => entries ?? [])
       .find(address => address.family === "IPv4" && !address.internal);
     const address = lan?.address ?? "127.0.0.1";
@@ -436,22 +436,18 @@ test.skipIf(!supported || process.env.OMO_WEB_TEST_TLS !== "1")(
       view.keys("\x1b[B\r");
       await view.after(/> Start web/u, mark);
       mark = view.mark();
-      view.keys("\x1b[B\x1b[B\r\r");
-      await view.after(/All IPv4 interfaces/u, mark);
-      mark = view.mark();
-      view.keys("\r");
-      await view.after(/> Listen address: 127\.0\.0\.1/u, mark);
-      mark = view.mark();
-      view.keys("\x1b[B\x1b[B\x1b[B\r");
+      view.keys("\x1b[B\x1b[B\r\x1b[B\x1b[B\x1b[B\r");
       await view.after(/HTTPS: Off/u, mark);
       mark = view.mark();
       view.keys("\x1b");
       await view.after(/> Start web/u, mark);
       mark = view.mark();
       view.keys("\r");
-      const [, plain] = await view.after(/(http:\/\/127\.0\.0\.1:\d+\/)/u, mark);
-      if (!plain) throw new Error("Missing plaintext listener after disabling HTTPS on loopback.");
-      expect((await fetch(plain, { signal: AbortSignal.timeout(2000) })).status).toBe(200);
+      await view.after(/> Back/u, mark);
+      mark = view.mark();
+      view.keys("\x1b[B\r");
+      await view.after(/HTTPS is off\. Remote connections use plain HTTP/u, mark);
+      expect((await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(2000) })).status).toBe(200);
       await expect(get("127.0.0.1")).rejects.toThrow();
       mark = view.mark();
       view.keys("\x1b[B\r");
@@ -467,6 +463,9 @@ test.skipIf(!supported || process.env.OMO_WEB_TEST_TLS !== "1")(
       await view.after(/> Start web/u, mark);
       mark = view.mark();
       view.keys("\r");
+      await view.after(/> Back/u, mark);
+      mark = view.mark();
+      view.keys("\x1b[B\r");
       await view.after(new RegExp(origin.replaceAll(".", "\\."), "u"), mark);
       expect(await get("127.0.0.1")).toBe(200);
       view.keys("q");

@@ -55,6 +55,10 @@ if (app.weakPassword) console.warn(cliTr(
   "OmO Web warning: 密码较短，建议使用至少 20 个字符。",
   "OmO Web warning: short password. Use at least 20 characters for better protection.",
 ));
+if (app.remotePlaintext) console.warn(cliTr(
+  "OmO Web warning: HTTPS 已关闭，远程连接使用明文 HTTP。",
+  "OmO Web warning: HTTPS is off. Remote connections use plain HTTP.",
+));
 console.log(`OmO Web: ${app.url.href}`);
 if (app.proxyOrigin) console.log(`${cliTr("代理入口", "Proxy origin")}: ${app.proxyOrigin}`);
 console.log(`${cliTr("工作目录", "Working directories")}: ${workspaces.join(", ")}`);

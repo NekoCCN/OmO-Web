@@ -514,9 +514,6 @@ export async function startTui({ entry, version }) {
   function requestStart() {
     if (settings.warning) {
       notice = settings.warning;
-    } else if (settings.hasListenerOverride && isRemoteAddress(address()) && !hasHttps()) {
-      notice = cliTr("非本机监听必须启用 HTTPS。请在访问设置中启用或生成证书。",
-        "Remote listening requires HTTPS. Enable it or generate a certificate in Access settings.");
     } else if (unprotected() && !optedIn()) {
       phase = "confirming";
       selected = 0;
