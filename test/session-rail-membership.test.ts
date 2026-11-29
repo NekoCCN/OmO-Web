@@ -328,11 +328,11 @@ for (const [width, locale] of [[1440, "en"], [390, "zh-CN"]] as const) {
     await browser.evaluate(`sessionStorage.setItem("omo-web-open-sessions", '["alpha-two","beta-one","unknown"]')`);
     await browser.reload();
     await waitFor(browser, ready);
+    await waitFor(browser, visibleConversation(second.id));
     await showRail(browser, mobile);
     expect(await sessionIds(browser, railLink)).toEqual([second.id]);
-    expect(await sessionIds(browser, `${railLink}[aria-current="true"]`)).toEqual([]);
-    expect(await browser.evaluate(welcome)).toBe(true);
-    expect(snapshots).toEqual([first.id, second.id, second.id]);
+    expect(await sessionIds(browser, `${railLink}[aria-current="true"]`)).toEqual([second.id]);
+    expect(snapshots).toEqual([first.id, second.id, second.id, second.id]);
     expect(await browser.evaluate(storage)).toEqual([second.id]);
     expect(writes).toEqual(expectedWrites);
     await capture(browser, width, "same-tab-reload");

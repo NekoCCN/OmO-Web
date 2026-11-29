@@ -151,6 +151,8 @@ const languageReturnKey = "omo-web-language-return-session";
 const selectedSessionKey = "omo-web-selected-session";
 let archived = false;
 let source: EventSource | undefined;
+let selectionRestored = false;
+let viewBeforeStreamOpen: View | undefined;
 let bootstrapRetryTimer = 0;
 let streamWatchdog = 0;
 let streamActivity = 0;
@@ -419,6 +421,9 @@ function rememberSelectedSession(id?: string): void {
 }
 
 function restoreSelectedSession(): void {
+  if (selectionRestored) return;
+  selectionRestored = true;
+  if (current) return;
   let id: string | null;
   try {
     id = sessionStorage.getItem(languageReturnKey) ?? sessionStorage.getItem(selectedSessionKey);
@@ -725,7 +730,6 @@ async function bootstrap(reconcile = false): Promise<void> {
     const fileBrowser = object(data.fileBrowser);
     windowsWorkspaceLabels = fileBrowser.platform === "win32";
     if (rootRevision === workspaceRevision || tokenChanged) workspaces = workspacePaths(data.workspaces);
-    const firstBootstrap = !bootstrapped;
     if (directoryFilter && !hasDirectory(directoryFilter)) directoryFilter = "";
     if (nextCreationDirectory && !hasDirectory(nextCreationDirectory)) nextCreationDirectory = "";
     browser.update(fileBrowser, tokenChanged);
@@ -739,7 +743,6 @@ async function bootstrap(reconcile = false): Promise<void> {
     listError = "";
     if (version === mutation) applySessions(parseSessions(data));
     if (!source) connectEvents();
-    if (firstBootstrap) restoreSelectedSession();
     const release = current && releases.get(current.session.id);
     if (reconcile && recovering === "transport") {
       if (connection === "offline" && transport === "open" && engine.online === true) updateConnection();
@@ -763,6 +766,7 @@ async function bootstrap(reconcile = false): Promise<void> {
   }
   if (ticket !== bootSeq) return;
   if (recovering !== "transport" || (transport === "open" && engine.online === true && !bootError)) recovering = false;
+  if (bootstrapped && transport === "open" && !recovering && !bootError) restoreSelectedSession();
   updateConnection();
 }
 
@@ -1519,6 +1523,7 @@ async function loadOptions(view: View): Promise<void> {
 
 function closeEvents(): void {
   clearTimeout(streamWatchdog);
+  viewBeforeStreamOpen = undefined;
   const events = source;
   source = undefined;
   events?.close();
@@ -1561,6 +1566,7 @@ function connectEvents(): void {
     if (events !== source) return;
     watchStream(events);
     const reconnected = transport === "lost";
+    viewBeforeStreamOpen = reconnected ? undefined : current;
     if (reconnected) recovering = "transport";
     transport = "open";
     updateConnection();
@@ -1568,7 +1574,7 @@ function connectEvents(): void {
       if (engine.online === false) {
         void fetchSessions();
       } else void bootstrap(true);
-    }
+    } else restoreSelectedSession();
   });
   events.addEventListener("error", () => {
     if (events !== source) return;
@@ -1699,8 +1705,9 @@ function onEvent(event: Wire): void {
       if (engine.online === false && object(event.engine).online === true) void bootstrap(true);
     }
     else if (recovering) return;
-    else if (current && engine.online !== false) void bootstrap(true);
-    else void fetchSessions();
+    else if (current && current === viewBeforeStreamOpen && engine.online !== false) void bootstrap(true);
+    else if (!current || engine.online === false) void fetchSessions();
+    if (type === "ready") viewBeforeStreamOpen = undefined;
     return;
   }
   if (type === "sessions") { void fetchSessions(); return; }
