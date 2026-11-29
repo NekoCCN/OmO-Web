@@ -12,6 +12,7 @@ import type { TranscriptEntry } from "./transcript.ts";
 
 export type ToolTrace = {
   readonly id: string; readonly name: string; readonly args?: unknown; readonly output?: unknown;
+  readonly afterMessage?: string | null;
   readonly stage: "running" | "done" | "error";
 };
 

@@ -237,6 +237,54 @@ browserTest("A live tool keeps its open disclosure and keyboard focus when it su
   });
 });
 
+for (const width of [390, 1440]) browserTest(`An incomplete standalone tool preview stays in its card at ${width}px`, async () => {
+  await withWorkbench(width, [{ role: "user", content: "Run the checker" }], async (browser, emit) => {
+    emit({ type: "tool_execution_start", toolCallId: "pending", toolName: "bash", args: { command: "echo checking" } });
+    await waitFor(browser, `!!document.querySelector("#messages > .message--tool .tool-card-content")`);
+    for (const theme of ["light", "dark"]) if (evidence) {
+      await browser.evaluate(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}`);
+      await capture(browser, `${width}-${theme}-standalone-pending`);
+    }
+    expect(await browser.evaluate(`(() => {
+      const card = document.querySelector("#messages > .message--tool");
+      const summary = card.querySelector(".tool-details").getBoundingClientRect();
+      const preview = card.querySelector(".tool-card-preview").getBoundingClientRect();
+      return preview.left === summary.left && preview.width === summary.width;
+    })()`)).toBe(true);
+  });
+});
+
+browserTest("A tool observed before the final reply does not move below it when its receipt arrives late", async () => {
+  const messages: Wire[] = [{ role: "user", content: "Check the workspace" }];
+  await withWorkbench(1440, messages, async (browser, emit) => {
+    const tool = { toolCallId: "late-tool", toolName: "bash", args: { command: "echo checking" } };
+    emit({ type: "tool_execution_start", ...tool });
+    await waitFor(browser, `!!document.querySelector("#messages > .message--tool")`);
+    const final = { role: "assistant", id: "final", content: "Final reply." };
+    emit({ type: "message_end", message: final });
+    const beforeReply = `(() => {
+      const rows = [...document.querySelectorAll("#messages > article")];
+      return rows.map(row => row.matches(".message--tool") ? "tool" : row.querySelector(".message-body").textContent);
+    })()`;
+    await waitFor(browser, `!!document.querySelector("#messages .message--assistant")`);
+    const expected = ["Check the workspace", "tool", "Final reply."];
+    expect(await browser.evaluate(beforeReply)).toEqual(expected);
+    const receipt = result("late-tool", "bash", false, "Receipt arrived");
+    emit({ type: "message_end", message: receipt });
+    await waitFor(browser, `document.querySelector("#messages .tool-state-text")?.textContent === "Succeeded"`);
+    expect(await browser.evaluate(beforeReply)).toEqual(expected);
+    messages.push(assistant(call("late-tool", "bash", tool.args)), final, receipt);
+    await browser.navigate(await browser.evaluate<string>("location.href"));
+    await waitFor(browser, `!!document.querySelector("#messages .message--assistant:not(.message--tool-only) .prose")`);
+    expect(await browser.evaluate(`(() => {
+      const tool = document.querySelector("#messages .message--tool");
+      const reply = document.querySelector("#messages .message--assistant:not(.message--tool-only) .prose");
+      return [document.querySelectorAll("#messages .message--tool").length,
+        Boolean(tool?.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING)];
+    })()`)).toEqual([1, true]);
+  }, "en");
+});
+
 browserTest("Persisted tools correlate at call position with safe recaps and bounded output on a phone", async () => {
   const long = Array.from({ length: 36 }, (_, i) => `${i + 1}  合成诊断 · ${"路径非常长".repeat(36)}`).join("\n");
   await withWorkbench(390, [

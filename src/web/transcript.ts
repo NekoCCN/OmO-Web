@@ -383,6 +383,26 @@ export class Transcript {
       }
     }
     for (let index = Math.max(0, this.start - entries.length); index < dangling.length; index++) rows.push(dangling[index]);
+    // A receipt can arrive after a later reply. If its call is absent from the
+    // transcript, keep the card at the first position observed in this stream.
+    const messagePositions = new Map<string, number>();
+    const standalone = new Map<string, number>();
+    rows.forEach((row, index) => {
+      if (row.message && row.message.role !== "toolResult") messagePositions.set(row.key, index);
+      else if (row.tool) standalone.set(row.tool.id, index);
+    });
+    const placed = new Set<number>();
+    const after = new Map<number, Row[]>();
+    for (const [id, tool] of tools) {
+      if (visibleCalls.has(id) || tool.afterMessage === undefined) continue;
+      const anchor = tool.afterMessage === null ? (this.start === 0 ? -1 : undefined) : messagePositions.get(tool.afterMessage);
+      const index = standalone.get(id);
+      if (anchor === undefined || index === undefined || index <= anchor) continue;
+      const bucket = after.get(anchor);
+      if (bucket) bucket.push(rows[index]);
+      else after.set(anchor, [rows[index]]);
+      placed.add(index);
+    }
     const groups = groupToolCalls({ entries, start: this.start, liveKey, tools, calls: visibleCalls, results: this.results });
     const keys = new Set(rows.filter(row => row.message && row.message.role !== "toolResult").map(row => row.key));
     for (const [key, entry] of this.cache) if (!keys.has(key)) {
@@ -421,7 +441,9 @@ export class Transcript {
       return renderTool(id ? `id:${id}` : key, part, tools.get(id), result === undefined ? undefined : entries[result]?.message);
     };
     let last: Element = this.olderError;
-    for (const row of rows) {
+    const ordered = placed.size ? [...(after.get(-1) ?? []),
+      ...rows.flatMap((row, index) => placed.has(index) ? [] : [row, ...(after.get(index) ?? [])])] : rows;
+    for (const row of ordered) {
       const { message } = row;
       let node: HTMLElement | undefined;
       if (!message || message.role === "toolResult") {

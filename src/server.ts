@@ -404,6 +404,7 @@ export async function startApp(settings: AppSettings) {
                 request.signal.removeEventListener("abort", close);
               } });
               if (request.signal.aborted) { close(); return; }
+              client.enqueue(encoder.encode("retry: 500\n\n"));
               const ready = sseFrame({ type: "ready", engine: browserEngineStatus(engine.status) });
               if (ready) client.enqueue(ready);
             },
@@ -596,7 +597,7 @@ export async function startApp(settings: AppSettings) {
     throw error;
   }
   const url = access.origin === undefined ? server.url : new URL(access.origin);
-  const heartbeat = setInterval(() => publish(encoder.encode("event: heartbeat\ndata: {}\n\n")), 15_000);
+  const heartbeat = setInterval(() => publish(encoder.encode("event: heartbeat\ndata: {}\n\n")), 5000);
   let closing: Promise<void> | undefined;
   return {
     url: new URL(url),

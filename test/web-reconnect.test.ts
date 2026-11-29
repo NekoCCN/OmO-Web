@@ -355,7 +355,8 @@ for (const status of [502, 409]) test.skipIf(!chromium)(`parent audit: retries c
     expect(f.reads.snapshots).toEqual([200, status, 200]);
     const [, failedAt, retriedAt] = f.snapshotTimes;
     if (failedAt === undefined || retriedAt === undefined) throw new Error("Missing catchup GET timestamps");
-    expect(retriedAt - failedAt).toBeGreaterThanOrEqual(1000);
+    expect(retriedAt - failedAt).toBeGreaterThanOrEqual(250);
+    expect(retriedAt - failedAt).toBeLessThan(1500);
 
     respond.resolve();
     await visible(view, "#messages article", fresh);
@@ -419,6 +420,20 @@ test.skipIf(!chromium)("transport recovery retries the first bootstrap without u
   }
 }, 15000);
 
+test.skipIf(!chromium)("a browser refresh restores the selected session without a write", async () => {
+  if (!chromium) throw new Error("Set OMO_HANDOFF_CHROMIUM.");
+  const f = await fixture();
+  try {
+    using view = new Bun.WebView({ backend: { type: "chrome", url: false, path: chromium }, width: 1440, height: 900 });
+    await openWithDraft(view, f.url);
+    await view.navigate(f.url);
+    await visible(view, "#messages article", "Initial authoritative snapshot");
+    await visible(view, '#connection[data-state="online"]');
+    expect(f.reads.snapshots).toEqual([200, 200]);
+    expect(f.posted).toEqual([]);
+  } finally { f.close(); }
+}, 12500);
+
 test.skipIf(!chromium)("transport recovery replaces a silently stalled stream even if SSE comments still arrive", async () => {
   if (!chromium) throw new Error("Set OMO_HANDOFF_CHROMIUM.");
   const f = await fixture();
@@ -427,7 +442,7 @@ test.skipIf(!chromium)("transport recovery replaces a silently stalled stream ev
     await openWithDraft(view, f.url);
     const fresh = "Authoritative conversation after silent stall";
     f.stall(fresh);
-    await visible(view, "#messages article", fresh, 50000);
+    await visible(view, "#messages article", fresh, 22000);
     await visible(view, "#send:not(:disabled)");
     await expectUnsentDraft(view);
     expect(f.replies).toEqual([200, 200]);
@@ -481,6 +496,7 @@ test("production SSE sends a browser-observable heartbeat over HTTP", async () =
       try {
         let buffer = "";
         let ready = false;
+        let retry = "";
         for (;;) {
           const { value, done } = await reader.read();
           if (done) throw new Error("SSE closed before its first heartbeat");
@@ -488,12 +504,14 @@ test("production SSE sends a browser-observable heartbeat over HTTP", async () =
           for (let split = buffer.indexOf("\n\n"); split >= 0; split = buffer.indexOf("\n\n")) {
             const frame = buffer.slice(0, split);
             buffer = buffer.slice(split + 2);
+            if (frame.startsWith("retry:")) { retry = frame; continue; }
             if (frame.startsWith("event: omo\ndata: ")) {
               ready ||= JSON.parse(frame.slice("event: omo\ndata: ".length)).type === "ready";
               continue;
             }
             console.info(`Production SSE: HTTP ${response.status}, ready=${ready}, liveness=${frame.split("\n")[0]}`);
             expect(ready).toBe(true);
+            expect(retry).toBe("retry: 500");
             expect(frame).toBe("event: heartbeat\ndata: {}");
             return;
           }

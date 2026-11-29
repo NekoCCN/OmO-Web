@@ -148,15 +148,17 @@ let directoryFilter = "";
 let nextCreationDirectory = "";
 const hasDirectory = (cwd: string) => workspaces.includes(cwd);
 const languageReturnKey = "omo-web-language-return-session";
+const selectedSessionKey = "omo-web-selected-session";
 let archived = false;
 let source: EventSource | undefined;
 let bootstrapRetryTimer = 0;
-let bootstrapRetryDelay = 2000;
 let streamWatchdog = 0;
-const RECOVERY_RETRY_MS = 2000;
-const MAX_RECOVERY_RETRY_MS = 30_000;
+let streamActivity = 0;
+const RECOVERY_RETRY_MS = 400;
+const MAX_RECOVERY_RETRY_MS = 8_000;
 const RECOVERY_READ_TIMEOUT_MS = 20_000;
-const STREAM_SILENCE_MS = 45_000; // Three server heartbeats.
+const STREAM_SILENCE_MS = 15_000; // Three server heartbeats.
+let bootstrapRetryDelay = RECOVERY_RETRY_MS;
 let recoveryBlocked = false;
 let bootRequest: AbortController | undefined;
 let bootSeq = 0;
@@ -407,14 +409,26 @@ function startLanguage(): void {
   });
 }
 
-function restoreLanguageSession(): void {
+function rememberSelectedSession(id?: string): void {
+  try {
+    if (id) sessionStorage.setItem(selectedSessionKey, id);
+    else sessionStorage.removeItem(selectedSessionKey);
+  } catch (error) {
+    if (!(error instanceof DOMException)) throw error;
+  }
+}
+
+function restoreSelectedSession(): void {
   let id: string | null;
   try {
-    id = sessionStorage.getItem(languageReturnKey);
+    id = sessionStorage.getItem(languageReturnKey) ?? sessionStorage.getItem(selectedSessionKey);
     sessionStorage.removeItem(languageReturnKey);
   } catch { return; }
   const session = id ? sessions.get(id) : undefined;
-  if (!session || !hasDirectory(session.cwd) || !rail.has(session.id)) return;
+  if (!session || !hasDirectory(session.cwd) || !rail.has(session.id)) {
+    if (id) rememberSelectedSession();
+    return;
+  }
   archived = session.archived;
   showSession(session, false, false);
 }
@@ -574,6 +588,7 @@ function leaveCurrentView(): void {
 
 function clearCurrentView(): void {
   leaveCurrentView();
+  rememberSelectedSession();
   stream.reset();
   interactions.reset();
   prompt.value = "";
@@ -724,7 +739,7 @@ async function bootstrap(reconcile = false): Promise<void> {
     listError = "";
     if (version === mutation) applySessions(parseSessions(data));
     if (!source) connectEvents();
-    if (firstBootstrap) restoreLanguageSession();
+    if (firstBootstrap) restoreSelectedSession();
     const release = current && releases.get(current.session.id);
     if (reconcile && recovering === "transport") {
       if (connection === "offline" && transport === "open" && engine.online === true) updateConnection();
@@ -902,6 +917,7 @@ function showSession(session: Session, focusComposer: boolean, focusConversation
     sync: 0, optionSync: 0, historyEpoch: 0, running: session.running, compacting: false,
   };
   current = view;
+  rememberSelectedSession(id);
   wakeReconnectSnapshot?.();
   stream.reset();
   interactions.reset();
@@ -1524,7 +1540,8 @@ function markTransportLost(): void {
   updateConnection();
 }
 
-function watchStream(events: EventSource): void {
+function watchStream(events: EventSource, received = true): void {
+  if (received) streamActivity = performance.now();
   clearTimeout(streamWatchdog);
   if (document.hidden || !navigator.onLine || events.readyState === EventSource.CLOSED) return;
   streamWatchdog = window.setTimeout(() => {
@@ -1532,7 +1549,7 @@ function watchStream(events: EventSource): void {
     markTransportLost();
     closeEvents();
     connectEvents();
-  }, STREAM_SILENCE_MS);
+  }, Math.max(0, STREAM_SILENCE_MS - (performance.now() - streamActivity)));
 }
 
 function connectEvents(): void {
@@ -1556,7 +1573,7 @@ function connectEvents(): void {
   events.addEventListener("error", () => {
     if (events !== source) return;
     markTransportLost();
-    watchStream(events);
+    watchStream(events, false);
     // EventSource does not expose the status. Probe via a safe GET before replacing a terminal stream.
     if (events.readyState === EventSource.CLOSED) scheduleBootstrap(true);
   });
@@ -1758,6 +1775,7 @@ function onEvent(event: Wire): void {
       const result = object(event.result ?? event.partialResult);
       view.tools.set(id, {
         id, name: str(event.toolName) || old?.name || "", args: event.args ?? old?.args, output: result.content ?? old?.output,
+        afterMessage: old ? old.afterMessage : view.messages.findLast(({ message }) => message.role !== "toolResult")?.key ?? null,
         stage: event.isError === true ? "error" : type === "tool_execution_end" ? "done" : "running",
       });
       if (type === "tool_execution_end" && event.isError !== true && /^(?:todo|todowrite)$/u.test(str(event.toolName) || old?.name || "")) {
@@ -3330,8 +3348,8 @@ function listen(): void {
   btn("recent").addEventListener("click", () => { archived = false; renderSessions(); });
   btn("archived").addEventListener("click", () => { archived = true; renderSessions(); });
   document.addEventListener("visibilitychange", () => {
-    // Hidden tabs can suspend delivery. Give a resumed stream a full heartbeat window.
-    if (source) watchStream(source);
+    // A suspended tab may come back with a socket that still looks open.
+    if (source) watchStream(source, false);
     if (document.hidden || !navigator.onLine || recoveryBlocked || connection !== "online") return;
     void fetchSessions();
     if (current) void loadWorkbenchStatus(current);
