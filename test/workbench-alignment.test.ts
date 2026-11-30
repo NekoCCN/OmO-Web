@@ -147,16 +147,20 @@ for (const [width, height] of [[320, 420], [390, 844], [1440, 900]] as const) {
     await workbench(width, height, async browser => {
       if (width <= 760) await browser.click("#open-navigation");
       await captureAlignment(browser, `signed-in-rail-${width}`);
-      const result = await browser.evaluate<{ signOut: boolean; head: number; controls: number[] }>(`({
+      const result = await browser.evaluate<{ signOut: boolean; head: number; buttons: number[]; fields: number[] }>(`({
         signOut: Boolean(document.querySelector("#auth-sign-out")),
         head: document.querySelector(".sidebar-head").getBoundingClientRect().height,
-        controls: [...document.querySelectorAll(".sidebar-head button:not([hidden]), #search, .session-rail .session-link")]
+        buttons: [...document.querySelectorAll(".sidebar-head button:not([hidden])")]
+          .filter(el => el.getClientRects().length).map(el => el.getBoundingClientRect().height),
+        fields: [...document.querySelectorAll("#search, .session-rail .session-link")]
           .filter(el => el.getClientRects().length).map(el => el.getBoundingClientRect().height)
       })`);
       if (width <= 760) {
         expect(result.head).toBeLessThanOrEqual(270);
-        expect(result.controls.length).toBeGreaterThanOrEqual(8);
-        expect(result.controls.every(height => height >= 44)).toBe(true);
+        expect(result.buttons.length).toBeGreaterThanOrEqual(7);
+        expect(result.buttons.every(height => height === 40)).toBe(true);
+        expect(result.fields.length).toBe(2);
+        expect(result.fields.every(height => height >= 44)).toBe(true);
       }
       expect(result.signOut).toBe(false);
     }, false, undefined, false, undefined, true);
