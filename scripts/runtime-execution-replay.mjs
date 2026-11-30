@@ -119,7 +119,7 @@ export async function runExecutionReplay({
         await keyPress(nodeJump(graph, 2));
         await visible(`${task}[open]`, "Verify equations and note missing citations.");
         await visible(taskOutput, "Equation progress read");
-        assert.match(await text(taskOutput), /Recent output.*Host truncated output.*Verified multiline continuation/su);
+        assert.match(await text(taskOutput), /Recent host records.*Host truncated output.*Verified multiline continuation/su);
         assert(await focus(`${taskHeading}:focus-visible`), "Forward shortcut selects the second identically named task by key");
         const taskMeasure = await inspectFocused(taskHeading, width <= 390);
         console.log(`EXECUTION_FOCUS ${width} ${mode} ${JSON.stringify({ node: nodeMeasure, task: taskMeasure })}`);

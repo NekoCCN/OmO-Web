@@ -9,8 +9,10 @@ const initialSession = {
 };
 
 async function workbench(width: number, height: number, run: (browser: Bun.WebView, actions: readonly unknown[]) => Promise<void>,
-  running = false, beforeDetails?: (read: number) => Promise<void>, ledger = false) {
-  const session = { ...initialSession, ...(ledger ? { name: "会话 · 工作台检查", cwd: "/fixture/workbench" } : {}), running };
+  running = false, beforeDetails?: (read: number) => Promise<void>, ledger = false,
+  identity?: Pick<typeof initialSession, "cwd" | "name">) {
+  const session = { ...initialSession, ...(ledger ? { name: "会话 · 工作台检查", cwd: "/fixture/workbench" } : {}),
+    ...identity, running };
   const bundle = await Bun.build({ entrypoints: ["src/web/app.ts"], target: "browser" });
   const script = bundle.outputs[0];
   if (!bundle.success || !script) throw new Error("Could not build the alignment fixture");
@@ -24,6 +26,7 @@ async function workbench(width: number, height: number, run: (browser: Bun.WebVi
       "/workbench.css": () => new Response(Bun.file("public/workbench.css")),
       "/tool-ledger.css": () => new Response(Bun.file("public/tool-ledger.css")),
       "/dag-graph.css": () => new Response(Bun.file("public/dag-graph.css")),
+      "/agent-journal.css": () => new Response(Bun.file("public/agent-journal.css")),
       "/icons.svg": () => new Response(Bun.file("public/icons.svg")),
       "/app.js": () => new Response(script),
       "/api/bootstrap": Response.json({ sessions: [session], workspaces: [session.cwd], engine: { online: true }, token: "fixture" }),
@@ -131,10 +134,82 @@ async function captureAlignment(browser: Bun.WebView, name: string) {
     await browser.evaluate(`(async () => {
       const theme = document.querySelector("#theme");
       theme.value = "${theme}"; theme.dispatchEvent(new Event("change"));
-      await Promise.allSettled(document.getAnimations().map(animation => animation.finished));
+      await Promise.allSettled(document.getAnimations()
+        .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime))
+        .map(animation => animation.finished));
     })()`);
     await Bun.write(`${directory}/${name}-${theme}.png`, await browser.screenshot());
   }
+}
+
+for (const [width, height] of [[320, 420], [390, 420], [390, 844]] as const) {
+  browserTest(`phone inspector tabs fit one reachable row at ${width}×${height}`, async () => {
+    await workbench(width, height, async browser => {
+      await browser.cdp("Emulation.setTouchEmulationEnabled", { enabled: true });
+      const tap = async (selector: string) => {
+        const { x, y, hit } = await browser.evaluate<{ x: number; y: number; hit: boolean }>(`(() => {
+          const target = document.querySelector(${JSON.stringify(selector)});
+          const { x, y, width, height } = target.getBoundingClientRect();
+          const cx = x + width / 2, cy = y + height / 2;
+          return { x: cx, y: cy, hit: !!target.contains(document.elementFromPoint(cx, cy)) };
+        })()`);
+        expect(hit).toBe(true);
+        await browser.cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+        await browser.cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      };
+      await browser.click("#prompt");
+      await browser.type("保留未发草稿");
+      await captureAlignment(browser, `conversation-${width}x${height}`);
+      await tap("#details-button");
+      await visible(browser, "#runtime-metrics .metric-highlights");
+      await captureAlignment(browser, `inspector-${width}x${height}`);
+      const measure = () => browser.evaluate<{ header: number; rows: number; touch: boolean; fits: boolean }>(`(() => {
+        const pane = document.querySelector("#details-dialog").getBoundingClientRect();
+        const scroller = document.querySelector("#details-scroll").getBoundingClientRect();
+        const tabs = [...document.querySelectorAll("#runtime-shortcuts [role=tab]")];
+        const boxes = tabs.map(tab => tab.getBoundingClientRect());
+        return { header: scroller.top - pane.top, rows: new Set(boxes.map(box => box.top)).size,
+          touch: boxes.every(box => box.width >= 44 && box.height >= 44),
+          fits: document.documentElement.scrollWidth === innerWidth &&
+            boxes.every(box => box.left >= pane.left && box.right <= pane.right) };
+      })()`);
+      const geometry = await measure();
+      expect(geometry).toMatchObject({ rows: 1, touch: true, fits: true });
+      expect(geometry.header).toBeLessThanOrEqual(104);
+      const { nodes } = await browser.cdp<{ nodes: { role?: { value: string }; name?: { value: string } }[] }>("Accessibility.getFullAXTree");
+      expect(nodes.filter(node => node.role?.value === "tab").map(node => node.name?.value))
+        .toEqual(["概览", "后台", "子代理", "DAG", "待办", "能力"]);
+      for (const tab of ["background", "subagents", "todo", "capabilities", "dag", "overview"]) {
+        const selector = `#runtime-open-${tab}`;
+        await tap(selector);
+        expect(await browser.evaluate(`document.querySelector("${selector}").getAttribute("aria-selected")`)).toBe("true");
+      }
+      if (width === 390 && height === 420) {
+        await tap("#runtime-open-dag");
+        await visible(browser, "#runtime-dag .dag-run > summary");
+        await tap("#runtime-dag .dag-run > summary");
+        await visible(browser, "#runtime-dag .dag-canvas-open");
+        await tap("#runtime-dag .dag-canvas-open");
+        await visible(browser, "#details-dialog[data-dag-wide] #dag-canvas-back");
+        expect(await measure()).toEqual(geometry);
+        await captureAlignment(browser, "inspector-canvas-390x420");
+        await tap("#dag-canvas-back");
+        await tap("#runtime-open-overview");
+      }
+      await browser.press("ArrowLeft");
+      expect(await browser.evaluate(`[
+        document.activeElement.id, document.activeElement.matches(":focus-visible"),
+        getComputedStyle(document.activeElement).outlineStyle
+      ]`)).toEqual(["runtime-open-capabilities", true, "solid"]);
+      await browser.press("Escape");
+      expect(await browser.evaluate(`[
+        document.activeElement.id, document.querySelector("#prompt").value,
+        document.querySelector("#messages").textContent.includes("检查完成。")
+      ]`)).toEqual(["details-button", "保留未发草稿", true]);
+      const evidence = process.env.OMO_WORKBENCH_ALIGNMENT_EVIDENCE;
+      if (evidence) await Bun.write(`${evidence}/inspector-${width}x${height}.json`, JSON.stringify(geometry, null, 2));
+    });
+  });
 }
 
 // Reproduce the supplied before capture's conversation, including the original call order.
@@ -432,28 +507,72 @@ browserTest("overview refresh preserves focus on the command reached while nativ
   });
 });
 
-browserTest("a narrow header identifies the work directory and reveals the full copyable path without leaving the draft", async () => {
+browserTest("Audit: a narrow header retains the long directory tail, separate chevron and full copyable path", async () => {
+  const tail = "release-review-long-common-prefix-staging";
+  const cwd = `/preview/releases/2026-11-30/${tail}`;
+  const name = "发布验收 · 界面预览";
+  const evidence = process.env.OMO_SHELL_AUDIT_EVIDENCE;
   await workbench(320, 640, async (browser, actions) => {
-    const identity = await browser.evaluate(`(() => {
+    const identity = await browser.evaluate(`(async () => {
+      await document.fonts.ready;
       const compact = document.querySelector("#session-path-short");
+      const display = compact.closest(".session-path-label") ?? compact;
+      const arrow = document.querySelector(".session-path-chevron");
       const button = document.querySelector("#session-path-trigger");
+      const range = new Range();
+      range.setStart(compact.firstChild, compact.textContent.length - 7);
+      range.setEnd(compact.firstChild, compact.textContent.length);
+      const labelBox = display.getBoundingClientRect(), tailBox = range.getBoundingClientRect(), arrowBox = arrow?.getBoundingClientRect();
       const { x, y, width, height } = button?.getBoundingClientRect() ?? new DOMRect();
       return { compact: compact?.innerText, hit: document.elementFromPoint(x + width / 2, y + height / 2) === button,
-        touch: width >= 44 && height >= 44 };
+        touch: width >= 44 && height >= 44, overflow: display.scrollWidth > display.clientWidth,
+        suffixVisible: tailBox.left >= labelBox.left && tailBox.right <= labelBox.right + 1,
+        chevronVisible: !!arrowBox?.width && arrowBox.left >= labelBox.right && arrowBox.right <= x + width + 1 &&
+          arrowBox.top >= y && arrowBox.bottom <= y + height };
     })()`);
-    expect(identity).toEqual({ compact: "workbench-alpha", hit: true, touch: true });
+    expect(identity).toEqual({ compact: tail, hit: true, touch: true, overflow: true, suffixVisible: true, chevronVisible: true });
+    if (evidence) await Bun.write(`${evidence}/320-long-path-shell.png`, await browser.screenshot());
     await browser.click("#prompt");
     await browser.type("保留这条草稿");
     await browser.click("#session-path-trigger");
-    expect(await browser.evaluate(`({
+    if (evidence) {
+      await browser.evaluate(`Promise.allSettled(document.querySelector("#session-path-dialog").getAnimations().map(a => a.finished))`);
+      await Bun.write(`${evidence}/320-long-path-dialog.png`, await browser.screenshot());
+    }
+    const disclosed = await browser.evaluate(`({
       modal: document.querySelector("#session-path-dialog").matches(":modal"),
-      path: document.querySelector("#session-path-full").textContent
-    })`)).toEqual({ modal: true, path: initialSession.cwd });
+      path: document.querySelector("#session-path-full").textContent,
+      name: document.querySelector("#session-path-session:not([hidden])")?.innerText
+    })`);
+    expect(disclosed).toEqual({ modal: true, path: cwd, name });
     await browser.press("Escape");
-    expect(await browser.evaluate(`({
+    const after = await browser.evaluate(`({
       focus: document.activeElement.id, draft: document.querySelector("#prompt").value
-    })`)).toEqual({ focus: "session-path-trigger", draft: "保留这条草稿" });
+    })`);
+    expect(after).toEqual({ focus: "session-path-trigger", draft: "保留这条草稿" });
+    if (evidence) await Bun.write(`${evidence}/path-geometry.json`, JSON.stringify({ identity, disclosed, after }, null, 2));
     expect(actions).toEqual([]);
+  }, false, undefined, false, { cwd, name });
+});
+
+browserTest("Audit: localized desktop actions show distinct complete Chinese labels with the dock open", async () => {
+  await workbench(1440, 900, async browser => {
+    await visible(browser, "#details-dialog[open]");
+    const actions = await browser.evaluate(`(async () => {
+      await document.fonts.ready;
+      return ["details-button", "web-branch-button", "manage-button"].map(id => {
+        const button = document.getElementById(id), label = button.querySelector(".action-label");
+        const range = new Range(); range.selectNodeContents(label);
+        return [label.innerText, label.scrollWidth <= label.clientWidth,
+          range.getBoundingClientRect().right <= button.getBoundingClientRect().right];
+      });
+    })()`);
+    expect(actions).toEqual([["详情", true, true], ["分支 / 复制", true, true], ["管理", true, true]]);
+    const evidence = process.env.OMO_SHELL_AUDIT_EVIDENCE;
+    if (evidence) {
+      await Bun.write(`${evidence}/1440-chinese-actions.png`, await browser.screenshot());
+      await Bun.write(`${evidence}/chinese-actions.json`, JSON.stringify(actions, null, 2));
+    }
   });
 });
 
@@ -654,7 +773,8 @@ browserTest("slash DAG opens a read-only wave view and never sends a model promp
       .toEqual([expect.stringContaining("节点 1"), expect.stringContaining("节点 2")]);
     expect(await browser.evaluate(`document.querySelectorAll("#runtime-dag [data-selected-node]").length`)).toBe(0);
     expect(await browser.evaluate(`document.querySelectorAll(
-       "#runtime-dag button:not(.dag-graph-node, .dag-node-choice, .dag-canvas-open), #runtime-dag input").length`)).toBe(0);
+       "#runtime-dag button:not(.dag-graph-node, .dag-node-choice, .dag-canvas-open, .dag-detail-open:disabled), #runtime-dag input").length`)).toBe(0);
+    expect(await browser.evaluate(`document.querySelectorAll("#runtime-dag .dag-detail-open:disabled").length`)).toBe(1);
     await browser.click("#runtime-dag .dag-canvas-open");
     await visible(browser, "#details-dialog[data-dag-wide] #dag-canvas-back");
     await browser.click("#dag-canvas-back");

@@ -175,8 +175,9 @@ export function focusExecution(summary: HTMLElement, anchor = summary): void {
   anchor.scrollIntoView({ block: "start", inline: "nearest" });
 }
 
+type DagActivation = { readonly origin: HTMLElement; readonly pointer: boolean };
 const dagSelections = new WeakMap<HTMLElement, {
-  select: (id: number, focus: boolean, origin?: HTMLElement) => void;
+  select: (id: number, focus: boolean, activation?: DagActivation) => void;
   clear: () => void;
 }>();
 
@@ -350,15 +351,11 @@ function waveSection(index: number): HTMLElement {
 }
 
 function nodeDetail(node: DagNode, lookup: ReadonlyMap<number, DagNode>, links?: DagTaskLinks): HTMLDetailsElement {
-  const line = el("div", "stack stack--tight");
   const route = routeMeta(node.agent, node.category, true);
   const attempt = node.attempt === undefined ? "" : tr(`尝试次数：${counts.format(node.attempt)}`, `Attempts: ${counts.format(node.attempt)}`);
-  if (route || attempt) {
-    const meta = el("p", "small muted break numerical");
-    if (route) meta.append(route);
-    if (attempt) meta.append(route ? ` · ${attempt}` : attempt);
-    line.append(meta);
-  }
+  const meta = el("p", "small muted break numerical dag-detail-route");
+  if (route) meta.append(route);
+  if (attempt) meta.append(route ? ` · ${attempt}` : attempt);
   const upstream = node.upstream.flatMap(id => {
     const parent = lookup.get(id);
     return parent ? [parent] : [];
@@ -374,7 +371,8 @@ function nodeDetail(node: DagNode, lookup: ReadonlyMap<number, DagNode>, links?:
     }
     return row;
   };
-  line.append(dependency(upstream, tr("依赖：", "Depends on: ")), dependency(downstream, tr("后续：", "Feeds: ")));
+  const dependencies = el("div", "dag-detail-links");
+  dependencies.append(dependency(upstream, tr("依赖：", "Depends on: ")), dependency(downstream, tr("后续：", "Feeds: ")));
   const task = node.taskKey ? links?.task(node.taskKey) : undefined;
   const report = executionFacts([
     [tr("配置模型", "Configured model"), node.configuredModel, "ltr"],
@@ -386,7 +384,7 @@ function nodeDetail(node: DagNode, lookup: ReadonlyMap<number, DagNode>, links?:
   if (task?.title && links) action.setAttribute("aria-label", tr(`打开子代理：${task.title}`, `Open agent: ${task.title}`));
   const description = task?.description ? el("p", "dag-node-description small break", task.description) : undefined;
   if (description) description.dir = "auto";
-  const detail = fold("", line, ...(description ? [description] : []), report, action);
+  const detail = fold("", dependencies, ...(meta.hasChildNodes() ? [meta] : []), ...(description ? [description] : []), report, action);
   const heading = el("span", "execution-heading");
   const name = el("strong");
   name.append(executionText(dagNodeLabel(node)));
@@ -430,7 +428,7 @@ function unverifiedWaves(data: Wire, content: HTMLElement): void {
 }
 
 export function dagView(data: Wire, links: DagTaskLinks, listedName: string,
-  run: HTMLDetailsElement): { root: HTMLElement; nodes: readonly DagNode[] } {
+  run: HTMLDetailsElement): { root: HTMLElement; nodes: readonly DagNode[]; fitCompact?: () => void } {
   const content = el("div", "dag-graph-view stack stack--tight");
   const details = el("details", "dag-graph-text");
   const summary = el("summary", "small", tr("按波次查看节点", "Nodes by wave"));
@@ -440,22 +438,45 @@ export function dagView(data: Wire, links: DagTaskLinks, listedName: string,
   const nodes = waves?.flat() ?? [];
   if (waves) {
     const lookup = new Map(nodes.map(node => [node.id, node]));
+    let returnToDetailsAction: { readonly scroll: HTMLElement; readonly top: number } | undefined;
+    const showDetails = button(tr("节点详情", "Node details"), () => {
+      const detail = selection.querySelector<HTMLDetailsElement>(".runtime-execution");
+      const title = detail?.querySelector("summary");
+      const scroll = content.closest<HTMLElement>("#details-scroll");
+      if (!detail || !title || !scroll) return;
+      returnToDetailsAction = { scroll, top: scroll.scrollTop };
+      detail.open = true;
+      title.focus({ preventScroll: true });
+      detail.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    }, "dag-detail-open");
+    showDetails.disabled = true;
     const clear = () => {
+      returnToDetailsAction = undefined;
+      if (document.activeElement === showDetails) {
+        graphMap.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus({ preventScroll: true });
+      }
+      showDetails.disabled = true;
       selection.replaceChildren();
       for (const control of content.querySelectorAll('[aria-pressed="true"]')) control.setAttribute("aria-pressed", "false");
       for (const related of graphMap.querySelectorAll(".dag-graph-node[data-related]")) related.removeAttribute("data-related");
       highlightEdges();
     };
-    const select = (id: number, focus: boolean, origin?: HTMLElement) => {
+    const focusSelected = (title: HTMLElement) => {
+      title.focus({ preventScroll: true });
+      title.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    };
+    const select = (id: number, focus: boolean, activation?: DagActivation) => {
       const node = lookup.get(id);
       if (!node) return;
       const graphControl = content.querySelector<HTMLElement>(`.dag-graph-node[data-node="${id}"]`);
       for (const other of content.closest('[role="tabpanel"]')?.querySelectorAll<HTMLElement>(".dag-graph-view") ?? []) {
         if (other !== content && other.querySelector(".runtime-execution")) dagSelections.get(other)?.clear();
       }
-      if (selection.firstElementChild?.getAttribute("data-selected-node") === String(id)) {
-        const title = selection.querySelector("summary");
-        if (focus && title) focusExecution(title);
+      const existing = selection.querySelector<HTMLDetailsElement>(`.runtime-execution[data-selected-node="${id}"]`);
+      if (existing) {
+        existing.open = true;
+        const title = existing.querySelector("summary");
+        if (focus && title) focusSelected(title);
         return;
       }
       clear();
@@ -467,18 +488,31 @@ export function dagView(data: Wire, links: DagTaskLinks, listedName: string,
       }
       const detail = nodeDetail(node, lookup, links);
       const title = detail.querySelector("summary");
+      if (title && activation?.pointer && matchMedia("(prefers-reduced-motion: no-preference) and (forced-colors: none)").matches) {
+        title.setAttribute("data-dag-selection-feedback", "");
+        const stop = () => title.removeAttribute("data-dag-selection-feedback");
+        title.addEventListener("animationend", stop, { once: true });
+        title.addEventListener("animationcancel", stop, { once: true });
+      }
       title?.addEventListener("click", event => {
         event.preventDefault();
+        if (returnToDetailsAction) {
+          const { scroll, top } = returnToDetailsAction;
+          returnToDetailsAction = undefined;
+          detail.open = false;
+          const target = showDetails.getClientRects().length ? showDetails : graphControl;
+          target?.focus({ preventScroll: true });
+          scroll.scrollTop = top;
+          return;
+        }
         clear();
+        const origin = activation?.origin;
         const target = origin?.getClientRects().length ? origin : graphControl;
         if (target) focusExecution(target);
       });
+      showDetails.disabled = false;
       selection.append(detail);
-      if (focus && title) {
-        title.focus({ preventScroll: true });
-        const split = graphMap.hasAttribute("data-wide") && matchMedia("(width > 1000px)").matches;
-        title.scrollIntoView({ block: split ? "nearest" : "start", inline: "nearest" });
-      }
+      if (focus && title) focusSelected(title);
     };
     dagSelections.set(content, { select, clear });
     const runCounts = nodeStates(nodes);
@@ -499,7 +533,9 @@ export function dagView(data: Wire, links: DagTaskLinks, listedName: string,
       const items = el("ol", "dag-wave-nodes numerical");
       for (const node of wave) {
         const item = el("li");
-        const choice = button("", () => select(node.id, true, choice), "dag-node-choice");
+        const choice = el("button", "button dag-node-choice");
+        choice.type = "button";
+        choice.addEventListener("click", event => select(node.id, true, { origin: choice, pointer: event.detail > 0 }));
         choice.dataset.nodeSelect = String(node.id);
         choice.setAttribute("aria-pressed", "false");
         choice.append(el("strong", "", dagNodeLabel(node)), executionState(node.state));
@@ -509,22 +545,34 @@ export function dagView(data: Wire, links: DagTaskLinks, listedName: string,
       section.append(items);
       readout.append(section);
     }
-    const { map: graphMap, setWide, highlightEdges } = renderDagGraph(waves, node => {
+    const { map: graphMap, setWide, highlightEdges, fitCompact } = renderDagGraph(waves, node => {
       const task = node.taskKey ? links.task(node.taskKey) : undefined;
-      if (task?.effectiveModel) return { label: tr("生效", "Effective"), value: task.effectiveModel };
+      if (task?.effectiveModel) return { label: tr("生效", "Effective"), value: task.effectiveModel, reasoning: task.reasoning };
       if (task?.configuredModel) return { label: tr("请求", "Requested"), value: task.configuredModel };
       if (node.configuredModel) return { label: tr("配置", "Configured"), value: node.configuredModel };
       return { label: tr("模型未报告", "Model unreported"), value: "" };
-    }, (id, origin) => dagSelections.get(content)?.select(id, true, origin));
+    }, (id, origin, pointer) => {
+      // On a stacked inspector the readout is below the graph, not an adjacent pane.
+      select(id, !pointer || matchMedia("(width > 1000px)").matches, { origin, pointer });
+    });
     const workspace = el("div", "dag-graph-workspace");
-    workspace.append(graphMap, selection);
+    const detailAction = el("div", "dag-detail-action");
+    detailAction.append(showDetails);
+    workspace.append(graphMap, detailAction, selection);
     details.append(summary, readout);
     content.append(details, workspace);
     bindCanvas({ run, opener, map: graphMap, setWide: wide => {
       setWide(wide);
-      if (wide) workspace.after(details);
-      else workspace.before(details);
+      if (wide) {
+        header.append(showDetails);
+        workspace.after(details);
+      } else {
+        returnToDetailsAction = undefined;
+        detailAction.append(showDetails);
+        workspace.before(details);
+      }
     } });
+    return { root: content, nodes, fitCompact };
   } else {
     content.append(el("p", "small muted", tr("无法验证完整拓扑", "Topology unverified")));
     unverifiedWaves(data, readout);

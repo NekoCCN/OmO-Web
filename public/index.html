@@ -53,6 +53,7 @@
   <link rel="stylesheet" href="/workbench.css">
   <link rel="stylesheet" href="/tool-ledger.css">
   <link rel="stylesheet" href="/dag-graph.css">
+  <link rel="stylesheet" href="/agent-journal.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -61,7 +62,7 @@
   <div class="workspace" id="workspace-shell">
     <aside class="sidebar" id="navigation" aria-labelledby="brand">
       <div class="sidebar-head stack">
-        <div class="row row--between">
+        <div class="row row--between sidebar-brand">
           <div class="brand" id="brand">
             <svg class="brand-mark" viewBox="0 0 15 15" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#hud-terminal"/></svg>
             <span data-en="OmO Web">OmO Web</span>
@@ -78,7 +79,7 @@
             <svg class="icon" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#browse"/></svg><span aria-hidden="true" data-en="Browse">目录</span>
           </button>
         </div>
-        <label class="field"><span class="sr-only" data-en="Search opened sessions or directories">搜索已打开的会话或目录</span><input id="search" type="search" placeholder="搜索已打开会话或目录" data-en-placeholder="Search open sessions or paths" autocomplete="off"></label>
+        <label class="field"><span class="sr-only" data-en="Search opened sessions or directories">搜索已打开的会话或目录</span><input id="search" type="search" placeholder="搜索会话或目录" data-en-placeholder="Search sessions or paths" autocomplete="off"></label>
         <div class="filters" role="group" aria-label="会话筛选" data-en-aria-label="Session filters">
           <button type="button" class="button button--quiet" id="recent" aria-pressed="true" data-en="Recent">最近</button>
           <button type="button" class="button button--quiet" id="archived" aria-pressed="false" data-en="Archived">已归档</button>
@@ -100,24 +101,6 @@
       </div>
       <div class="sidebar-footer stack stack--tight">
         <p id="connection" class="connection small" role="status"><span class="status-dot"></span><span id="connection-label" data-en="Connecting">正在连接</span></p>
-        <div class="sidebar-preferences">
-          <label class="field theme">
-            <span data-en="Appearance">外观</span>
-            <select id="theme">
-              <option value="system" data-en="System">跟随系统</option>
-              <option value="light" data-en="Light">浅色</option>
-              <option value="dark" data-en="Dark">深色</option>
-            </select>
-          </label>
-          <label class="field">
-            <span data-en="Language">语言</span>
-            <select id="language-select" aria-describedby="language-feedback">
-              <option value="zh-CN" lang="zh-CN" data-en="简体中文">简体中文</option>
-              <option value="en" lang="en" data-en="English">English</option>
-            </select>
-          </label>
-        </div>
-        <p id="language-feedback" class="small muted" role="status" hidden></p>
         <button type="button" class="button button--quiet" id="auth-sign-out" data-en="Sign out" hidden>退出登录</button>
         <p id="auth-sign-out-error" class="small muted" role="status" hidden></p>
         <p id="engine-version" class="small muted break" hidden></p>
@@ -133,7 +116,9 @@
           <div class="session-heading">
             <h1 id="session-title" data-en="Session workbench">会话工作台</h1>
             <p id="session-path" class="path small muted" hidden></p>
-            <p id="session-path-short" class="path small" aria-hidden="true" hidden></p>
+            <div id="session-path-preview" class="path small" aria-hidden="true" hidden>
+              <span class="session-path-label"><bdi id="session-path-short"></bdi></span><span class="session-path-chevron"></span>
+            </div>
             <button type="button" id="session-path-trigger" aria-label="查看完整工作目录" data-en-aria-label="Show full working directory" aria-describedby="session-path"
               aria-haspopup="dialog" aria-controls="session-path-dialog" hidden></button>
           </div>
@@ -142,15 +127,42 @@
               <svg class="icon" viewBox="0 0 15 15" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#hud-navigation"/></svg>
             </button>
             <button type="button" class="button" id="cli-follow-stop" data-en="Stop following" hidden>退出跟随</button>
-            <button type="button" class="button" id="details-button" aria-haspopup="dialog" aria-controls="details-dialog" aria-expanded="false" title="会话侧栏 · 运行详情" data-en-title="Session sidebar · Runtime details" hidden>
-              <svg class="icon" viewBox="0 0 15 15" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#hud-panel"/></svg><span class="action-label" data-en="Details">会话侧栏</span>
+            <button type="button" class="button" id="details-button" aria-haspopup="dialog" aria-controls="details-dialog" aria-expanded="false" title="运行详情" data-en-title="Session sidebar · Runtime details" hidden>
+              <svg class="icon" viewBox="0 0 15 15" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#hud-panel"/></svg><span class="action-label" data-en="Details">详情</span>
             </button>
             <button type="button" class="button button--quiet" id="web-branch-button" aria-haspopup="dialog" title="分支 / 复制" data-en-title="Branch / Copy" hidden>
               <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#fork"/></svg><span class="action-label" data-en="Branch">分支 / 复制</span>
             </button>
             <button type="button" class="button button--quiet" id="manage-button" aria-haspopup="dialog" title="会话管理" data-en-title="Manage session" hidden>
-              <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#manage"/></svg><span class="action-label" data-en="Manage">会话管理</span>
+              <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#manage"/></svg><span class="action-label" data-en="Manage">管理</span>
             </button>
+            <button type="button" class="button button--quiet" id="preferences-button" popovertarget="workspace-preferences"
+              aria-label="外观与语言" data-en-aria-label="Appearance and language" title="外观与语言" data-en-title="Appearance and language">
+              <svg class="icon preference-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/icons.svg#preference-sun"/></svg>
+              <svg class="icon preference-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/icons.svg#preference-moon"/></svg>
+              <svg class="preference-globe-mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/icons.svg#preference-globe"/></svg>
+            </button>
+            <div id="workspace-preferences" popover role="group" aria-label="外观与语言" data-en-aria-label="Appearance and language">
+              <label class="preference-row">
+                <svg class="icon preference-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/icons.svg#preference-sun"/></svg>
+                <svg class="icon preference-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/icons.svg#preference-moon"/></svg>
+                <span data-en="Appearance">外观</span>
+                <select id="theme" autofocus>
+                  <option value="system" data-en="System">跟随系统</option>
+                  <option value="light" data-en="Light">浅色</option>
+                  <option value="dark" data-en="Dark">深色</option>
+                </select>
+              </label>
+              <label class="preference-row">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/icons.svg#preference-globe"/></svg>
+                <span data-en="Language">语言</span>
+                <select id="language-select" aria-describedby="language-feedback">
+                  <option value="zh-CN" lang="zh-CN">简体中文</option>
+                  <option value="en" lang="en">English</option>
+                </select>
+              </label>
+              <p id="language-feedback" class="small muted" role="status" hidden></p>
+            </div>
           </div>
         </div>
       </header>
@@ -249,14 +261,15 @@
             <div class="row compose-discovery">
               <button type="button" class="button button--quiet" id="command-mode" aria-pressed="false" data-en="Command mode">命令模式</button>
               <button type="button" class="button" id="command-picker" aria-haspopup="dialog" data-en="Find commands" hidden>查找命令</button>
+              <div id="compact-preferences-slot"></div>
             </div>
           </div>
         </form>
       </section>
     </main>
     <dialog id="details-dialog" aria-labelledby="details-title">
-      <header class="row row--between details-toolbar">
-        <div class="row">
+      <header class="details-toolbar">
+        <div class="row details-toolbar-heading">
           <button type="button" class="button button--quiet" id="dag-canvas-back" data-en="Back" hidden>返回</button>
           <h2 id="details-title" data-en="Run details">运行详情</h2>
         </div>
@@ -271,22 +284,22 @@
         <button type="button" class="button small" id="sidebar-question" aria-controls="interactions" hidden></button>
       </header>
       <div id="runtime-shortcuts" class="runtime-index" role="tablist" aria-label="会话运行视图" data-en-aria-label="Session runtime views">
-        <button type="button" class="button button--quiet" id="runtime-open-overview" role="tab" aria-selected="true" aria-controls="runtime-metrics">
+        <button type="button" class="button button--quiet" id="runtime-open-overview" role="tab" aria-selected="true" aria-controls="runtime-metrics" title="概览" data-en-title="Overview">
           <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#overview"/></svg><span data-en="Overview">概览</span>
         </button>
-        <button type="button" class="button button--quiet" id="runtime-open-background" role="tab" aria-selected="false" aria-controls="runtime-background" tabindex="-1">
+        <button type="button" class="button button--quiet" id="runtime-open-background" role="tab" aria-selected="false" aria-controls="runtime-background" title="后台" data-en-title="Background" tabindex="-1">
           <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#terminal"/></svg><span data-en="Background">后台</span>
         </button>
-        <button type="button" class="button button--quiet" id="runtime-open-subagents" role="tab" aria-selected="false" aria-controls="runtime-subagent" tabindex="-1">
+        <button type="button" class="button button--quiet" id="runtime-open-subagents" role="tab" aria-selected="false" aria-controls="runtime-subagent" title="子代理" data-en-title="Agents" tabindex="-1">
           <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#agents"/></svg><span data-en="Agents">子代理</span>
         </button>
-        <button type="button" class="button button--quiet" id="runtime-open-dag" role="tab" aria-selected="false" aria-controls="runtime-dag" tabindex="-1">
+        <button type="button" class="button button--quiet" id="runtime-open-dag" role="tab" aria-selected="false" aria-controls="runtime-dag" title="DAG" tabindex="-1">
           <svg class="icon" viewBox="0 0 15 15" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#hud-dag"/></svg><span data-en="DAG">DAG</span>
         </button>
-        <button type="button" class="button button--quiet" id="runtime-open-todo" role="tab" aria-selected="false" aria-controls="runtime-todo" tabindex="-1">
+        <button type="button" class="button button--quiet" id="runtime-open-todo" role="tab" aria-selected="false" aria-controls="runtime-todo" title="待办" data-en-title="Todo" tabindex="-1">
           <svg class="icon" viewBox="0 0 15 15" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#hud-todo"/></svg><span data-en="Todo">待办</span>
         </button>
-        <button type="button" class="button button--quiet" id="runtime-open-capabilities" role="tab" aria-selected="false" aria-controls="runtime-capabilities" tabindex="-1">
+        <button type="button" class="button button--quiet" id="runtime-open-capabilities" role="tab" aria-selected="false" aria-controls="runtime-capabilities" title="能力" data-en-title="Tools" tabindex="-1">
           <svg class="icon" width="16" height="16" viewBox="0 0 15 15" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#hud-tools"/></svg><span data-en="Tools">能力</span>
         </button>
       </div>
@@ -337,6 +350,19 @@
       </div>
     </dialog>
   </div>
+  <dialog id="task-reader-dialog" class="task-reader-window" aria-labelledby="task-reader-title">
+    <div class="task-reader-frame">
+      <header class="row row--between">
+        <div>
+          <h2 id="task-reader-title"></h2>
+          <p id="task-reader-model" class="small muted break" hidden></p>
+        </div>
+        <button id="task-reader-close" class="button button--quiet" type="button" autofocus data-en="Close">关闭</button>
+      </header>
+      <div class="task-reader-scroll"><div id="task-reader-content"></div></div>
+    </div>
+  </dialog>
+
   <dialog id="auth-recovery" aria-labelledby="auth-recovery-title">
     <h2 class="sr-only" id="auth-recovery-title" data-en="Sign in again">重新登录</h2>
     <iframe id="auth-recovery-frame" title="重新登录" data-en-title="Sign in again"></iframe>
@@ -547,6 +573,7 @@
         <h2 id="session-path-title" data-en="Working directory">工作目录</h2>
         <button type="button" class="button button--quiet" data-close data-en="Close" autofocus>关闭</button>
       </header>
+      <p id="session-path-session" class="small muted break" hidden></p>
       <p id="session-path-full" class="workspace-full-path path notice" dir="ltr"></p>
       <footer class="row"><button type="button" id="session-path-copy" class="button button--primary" data-en="Copy path">复制路径</button></footer>
       <p id="session-path-status" class="small muted" role="status" hidden></p>

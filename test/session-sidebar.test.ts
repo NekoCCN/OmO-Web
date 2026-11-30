@@ -3,7 +3,7 @@ import { seedOpenedSessions } from "./opened-session-fixture.ts";
 
 const chromium = process.env.OMO_HANDOFF_CHROMIUM ?? process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable");
 const browserTest = test.skipIf(!chromium || typeof Bun.WebView !== "function");
-const sessions = ["alpha", "beta"].map(id => ({
+const defaultSessions = ["alpha", "beta"].map(id => ({
   id, name: `侧栏 · ${id}`, cwd: `/fixture/${id}`, active: true, archived: false, settled: true, running: false,
 }));
 const ruleText = "# Local instructions\n<img src=x onerror='window.rulesExecuted=true'>\nOnly literal text.";
@@ -27,7 +27,7 @@ async function sidebar(width: number, run: (fixture: {
   nativeReplies: Response[];
   dagHistoryReplies: Response[];
   holdNextSnapshot: () => { requested: Promise<void>; release: () => void };
-}) => Promise<void>, initialTodo: string | null = "核对侧栏") {
+}) => Promise<void>, initialTodo: string | null = "核对侧栏", language = "zh-CN", sessions = defaultSessions) {
   const bundle = await Bun.build({ entrypoints: ["src/web/app.ts"], target: "browser" });
   const script = bundle.outputs[0];
   if (!bundle.success || !script) throw new Error("Could not build sidebar fixture");
@@ -55,6 +55,7 @@ async function sidebar(width: number, run: (fixture: {
       "/workbench.css": () => new Response(Bun.file("public/workbench.css")),
       "/tool-ledger.css": () => new Response(Bun.file("public/tool-ledger.css")),
       "/dag-graph.css": () => new Response(Bun.file("public/dag-graph.css")),
+      "/agent-journal.css": () => new Response(Bun.file("public/agent-journal.css")),
       "/icons.svg": () => new Response(Bun.file("public/icons.svg")),
       "/app.js": () => new Response(script),
       "/api/bootstrap": Response.json({ sessions, workspaces: sessions.map(row => row.cwd), engine: { online: true }, token: "fixture" }),
@@ -128,6 +129,11 @@ async function sidebar(width: number, run: (fixture: {
   });
   await using browser = new Bun.WebView({ backend: { type: "chrome", path: chromium ?? undefined, url: false }, width, height: 720 });
   await seedOpenedSessions(browser, server.url, sessions.map(({ id }) => id));
+  if (language === "en") {
+    await browser.cdp("Page.addScriptToEvaluateOnNewDocument", {
+      source: `if (location.origin === ${JSON.stringify(server.url.origin)}) localStorage.setItem("omo-web-language", "en");`,
+    });
+  }
   await browser.navigate(server.url.href);
   await browser.resize(width, 720);
   await wait(browser, `document.querySelector("#connection").dataset.state === "online"`);
@@ -197,6 +203,84 @@ async function capture(browser: Bun.WebView, name: string) {
     await Bun.write(`${dir}/${name}-${appearance}.png`, await browser.screenshot());
   }
 }
+
+browserTest("Audit: a normal Chinese session name fits the rail without shrinking its named close target", async () => {
+  const name = "发布验收 · 界面预览";
+  const sessions = defaultSessions.map(session => session.id === "alpha" ? { ...session, name } : session);
+  const evidence = process.env.OMO_SHELL_AUDIT_EVIDENCE;
+  const samples: unknown[] = [];
+  for (const width of [1440, 390]) {
+    await sidebar(width, async ({ browser, actions }) => {
+      if (width < 760) await browser.click("#open-navigation");
+      const geometry = await browser.evaluate(`(async () => {
+        await document.fonts.ready;
+        await Promise.allSettled(document.querySelector("#navigation").getAnimations().map(animation => animation.finished));
+        const open = document.querySelector('.session-link[data-session="alpha"]');
+        const name = open.querySelector("span"), status = open.querySelector("small");
+        const close = document.querySelector('[data-close-session="alpha"]');
+        const range = new Range(); range.selectNodeContents(name);
+        const box = close.getBoundingClientRect(), label = name.getBoundingClientRect(), state = status.getBoundingClientRect();
+        return { viewport: innerWidth, name: name.innerText, nameWidth: name.clientWidth, textWidth: range.getBoundingClientRect().width,
+          statusBelow: state.top >= label.bottom, close: [box.width, box.height], closeLabel: close.getAttribute("aria-label"),
+          closeHit: close.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)),
+          selected: open.getAttribute("aria-current") };
+      })()`) as { nameWidth: number; textWidth: number; close: [number, number] };
+      expect(geometry).toMatchObject({ viewport: width, name, statusBelow: true, closeLabel: `关闭会话：${name}`, closeHit: true, selected: "true" });
+      expect(geometry.nameWidth).toBeGreaterThanOrEqual(Math.ceil(geometry.textWidth));
+      if (width < 760) {
+        expect(geometry.close[0]).toBeGreaterThanOrEqual(44);
+        expect(geometry.close[1]).toBeGreaterThanOrEqual(44);
+      }
+      if (evidence) await Bun.write(`${evidence}/${width}-chinese-rail.png`, await browser.screenshot());
+      samples.push(geometry);
+      expect(actions).toEqual([]);
+    }, undefined, undefined, sessions);
+  }
+  if (evidence) await Bun.write(`${evidence}/session-rail-geometry.json`, JSON.stringify(samples, null, 2));
+});
+
+browserTest("session launchers fit in English on the desktop rail and the short phone drawer", async () => {
+  await sidebar(1440, async ({ browser }) => {
+    const launchers = () => browser.evaluate(`(() => {
+      const grid = document.querySelector(".cli-launchers");
+      const edge = grid.getBoundingClientRect();
+      return [...grid.children].map(button => {
+        const target = button.getBoundingClientRect();
+        const label = button.querySelector("span");
+        const text = document.createRange();
+        text.selectNodeContents(label);
+        const line = text.getBoundingClientRect();
+        return [label.textContent, text.getClientRects().length,
+          line.left >= target.left && line.right <= target.right,
+          target.left >= edge.left && target.right <= edge.right,
+          button.contains(document.elementFromPoint(target.x + target.width / 2, target.y + target.height / 2))];
+      });
+    })()`);
+    const expected = ["Open session", "Live", "Follow"].map(text => [text, 1, true, true, true]);
+    await browser.resize(1440, 900);
+    await wait(browser, `document.querySelector(".metric-highlights")`);
+    await capture(browser, "shell-1440x900");
+    expect(await launchers()).toEqual(expected);
+    for (const [width, height] of [[320, 420], [390, 420], [390, 844]]) {
+      await browser.resize(width, height);
+      await browser.click("#open-navigation");
+      await capture(browser, `sessions-${width}x${height}`);
+      expect(await launchers()).toEqual(expected);
+      expect(await browser.evaluate(`[
+        getComputedStyle(document.querySelector("#navigation")).overflowY,
+        getComputedStyle(document.querySelector(".session-rail")).overflowY
+      ]`)).toEqual(height === 420 ? ["auto", "visible"] : ["visible", "auto"]);
+      await browser.click("#cli-history-button");
+      expect(await accessibleNode(browser, "#cli-history-dialog")).toMatchObject({ ignored: false, role: "dialog" });
+      await browser.press("Escape");
+      await wait(browser, `!document.querySelector("#cli-history-dialog").open`);
+      expect(await browser.evaluate(`document.querySelector("#open-navigation").getAttribute("aria-expanded")`)).toBe("false");
+      await browser.click("#open-navigation");
+      await browser.press("Escape");
+      expect(await browser.evaluate("document.activeElement.id")).toBe("open-navigation");
+    }
+  }, null, "en");
+});
 
 const treeSummary = "#runtime-tree summary";
 const todoRead = "alpha/branch-runtime?scope=todo";
@@ -405,6 +489,11 @@ browserTest("desktop dock opens without stealing focus and never becomes a modal
     expect(await browser.evaluate(`document.activeElement.id`)).toBe("prompt");
     await browser.resize(320, 720);
     expect(await browser.evaluate(`${pane}.open`)).toBe(false);
+    await wait(browser, `document.querySelector("#compact-preferences-slot > #preferences-button")`);
+    expect(await browser.evaluate(`(() => {
+      const button = document.querySelector("#details-button"), box = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    })()`)).toBe(true);
     await capture(browser, "hud-320-closed");
     await browser.click("#details-button");
     expect(await browser.evaluate(`[${pane}.matches(":modal"), document.activeElement.id]`))
@@ -509,7 +598,7 @@ browserTest("a manually opened compact sidebar keeps its name and focus when it 
     expect(await browser.evaluate(`(() => {
       const toggle = document.querySelector("#details-button");
       return [toggle.innerText, toggle.getAttribute("aria-controls"), toggle.getAttribute("aria-expanded")];
-    })()`)).toEqual(["会话侧栏", "details-dialog", "false"]);
+    })()`)).toEqual(["详情", "details-dialog", "false"]);
     await browser.click("#prompt");
     await browser.type("未发草稿");
     await browser.evaluate(`Boolean(window.sidebarPane = document.querySelector("#details-dialog"))`);
@@ -675,7 +764,7 @@ browserTest("overview exposes rules and memory without another tab or an eager r
 browserTest("session sidebar jumps from the narrow modal to the existing question and keeps both drafts", async () => {
   await sidebar(320, async ({ browser, events, actions, setSnapshot }) => {
     expect(await browser.evaluate(`document.querySelector("#details-dialog").open`)).toBe(false);
-    expect(await accessibleNode(browser, "#details-button")).toEqual({ ignored: false, role: "button", name: "会话侧栏" });
+    expect(await accessibleNode(browser, "#details-button")).toEqual({ ignored: false, role: "button", name: "详情" });
     await browser.evaluate(`document.querySelector("#prompt").focus()`);
     await browser.type("正文草稿");
     events({ type: "ui_request_pending", request: { id: "approval", method: "confirm", title: "普通批准" } });

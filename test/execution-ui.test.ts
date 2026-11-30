@@ -4,12 +4,22 @@ import { seedOpenedSessions } from "./opened-session-fixture.ts";
 const chrome = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable");
 const browserTest = test.skipIf(!chrome || typeof Bun.WebView !== "function");
 const evidence = process.env.EXECUTION_UI_SCREENSHOTS;
+const laneEvidence = process.env.EXECUTION_LANE_EVIDENCE ?? evidence;
 const session = { id: "execution-ui", cwd: "/fixture/workbench", name: "Release verification", active: true };
 const base = `/api/sessions/${session.id}`;
 const taskKey = "b".repeat(64);
 const otherKey = "c".repeat(64);
 const runKey = "a".repeat(64);
 const cursor = `6.${"d".repeat(64)}`;
+const assistantOutput = "Inspecting the release archive.";
+const finalOutput = "Archive matches the manifest.";
+const olderOutput = "Manifest entries match.\nLiteral text: <strong>verified</strong>.";
+const outputRows = (language = "en") => [
+  { kind: "final", text: language === "zh" ? "归档与清单一致。" : finalOutput },
+  { kind: "assistant", text: language === "zh" ? "正在核对归档。" : assistantOutput },
+  { kind: "tool", text: "read" },
+  { kind: "tool", text: "bash", failed: true },
+];
 const createdAt = Date.UTC(2026, 10, 29, 8);
 const updatedAt = createdAt + 83_000;
 const tasks = [
@@ -18,6 +28,9 @@ const tasks = [
     configuredModel: "fixture/requested", effectiveModel: { provider: "fixture", modelId: "review-v2", reasoning: "high" } },
   { key: otherKey, title: "Review artifact", status: "completed", createdAt, updatedAt, category: "quick",
     executionMode: "process", configuredModel: "fixture/fast" },
+  { key: "d".repeat(64), title: "Check platform signatures", status: "failed", createdAt, updatedAt, agent: "delivery-worker" },
+  { key: "e".repeat(64), title: "Compare the published checksums with the release manifest", status: "pending",
+    createdAt, updatedAt, category: "quick" },
 ];
 const run = { key: runKey, name: "Release checks", status: "running", nodeCount: 4, createdAt, updatedAt,
   counts: { running: 1, blocked: 1, completed: 2 } };
@@ -51,12 +64,12 @@ const text = (selector: string, value: string) =>
   `document.querySelector(${JSON.stringify(selector)})?.innerText.includes(${JSON.stringify(value)})`;
 const frames = (browser: Bun.WebView) => browser.evaluate(`new Promise(resolve =>
   requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`);
-async function clickInPane(browser: Bun.WebView, selector: string) {
+async function clickInPane(browser: Bun.WebView, selector: string, scroll = true) {
   await wait(browser, visible(selector));
   const query = `document.querySelector(${JSON.stringify(selector)})`;
   const scrolled = await browser.evaluate(`(() => {
     const node = ${query};
-    node.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+    if (${scroll}) node.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
     const pane = node.closest("#details-scroll");
     return [node.getBoundingClientRect().top, pane?.scrollTop, pane?.scrollHeight, pane?.clientHeight];
   })()`);
@@ -81,8 +94,8 @@ async function workbench(width: number, height: number, theme: string, check: (
   shellEvent: (data: object, owner?: string) => void,
   endedEvent: (data: object, owner?: string) => void,
   shellRosterEvent: (data: object, owner?: string) => void,
-) => Promise<void>) {
-  const bundle = Bun.file("dist/app.js");
+) => Promise<void>, output?: (query: string) => Response | Promise<Response> | undefined, language = "en") {
+  const bundle = Bun.file(process.env.OMO_EXECUTION_UI_BUNDLE ?? "dist/app.js");
   if (!(await bundle.exists())) throw new Error("Run bun run build before the execution UI gate.");
   const requests: string[] = [];
   const writes: unknown[] = [];
@@ -97,11 +110,12 @@ async function workbench(width: number, height: number, theme: string, check: (
   using server = Bun.serve({
     hostname: "127.0.0.1", port: 0, idleTimeout: 0,
     routes: {
-      "/": () => new Response(Bun.file("public/index.html"), { headers: {
-        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'",
-      } }),
+      "/": () => new Response(Bun.file("public/index.html"), {
+        headers: { "Content-Type": "text/html",
+          "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'" },
+      }),
       "/app.js": () => new Response(bundle),
-      ...Object.fromEntries(["styles.css", "workbench.css", "tool-ledger.css", "dag-graph.css", "icons.svg", "favicon.svg"]
+      ...Object.fromEntries(["styles.css", "workbench.css", "tool-ledger.css", "dag-graph.css", "agent-journal.css", "icons.svg", "favicon.svg"]
         .map(file => [`/${file}`, () => new Response(Bun.file(`public/${file}`))])),
       "/api/bootstrap": Response.json({ sessions: [session], workspaces: [session.cwd], engine: { online: true }, token: "fixture" }),
       "/api/cli-history": Response.json({ available: true, sessions: [] }),
@@ -135,11 +149,11 @@ async function workbench(width: number, height: number, theme: string, check: (
         });
         case `GET ${base}/native-runtime/dag/${runKey}`:
           return search === "?scope=current" ? Response.json(graph) : new Response(null, { status: 400 });
-        case `GET ${base}/native-runtime/task/${taskKey}/output`: return Response.json({
+        case `GET ${base}/native-runtime/task/${taskKey}/output`: return (await output?.(search)) ?? Response.json({
           status: "ok", taskStatus: "running", coverage: "full", next: search ? undefined : cursor,
           previous: search ? `0.${"e".repeat(64)}` : undefined,
           effectiveModel: { provider: "fixture", modelId: "review-v3", reasoning: "high" },
-          rows: [{ kind: "assistant", text: search ? "Manifest entries match." : "Inspecting the release archive." }],
+          rows: search ? [{ kind: "assistant", text: olderOutput }] : outputRows(),
         });
         default: return new Response(null, { status: 404 });
       }
@@ -151,7 +165,7 @@ async function workbench(width: number, height: number, theme: string, check: (
   await browser.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   await browser.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
     if (location.origin !== ${JSON.stringify(server.url.origin)}) return;
-    localStorage.setItem("omo-web-language", "en");
+    localStorage.setItem("omo-web-language", ${JSON.stringify(language)});
     localStorage.setItem("omo-web-theme", ${JSON.stringify(theme)});
   })()` });
   await browser.navigate(server.url.href);
@@ -185,11 +199,11 @@ async function workbench(width: number, height: number, theme: string, check: (
   });
 }
 
-async function capture(browser: Bun.WebView, pane: string, width: number, theme: string) {
-  if (!evidence) return;
+async function capture(browser: Bun.WebView, pane: string, width: number, theme: string, destination = evidence) {
+  if (!destination) return;
   await browser.evaluate(`document.fonts.ready.then(() => true)`);
   await frames(browser);
-  await Bun.write(`${evidence}/${pane}-${width}-${theme}.png`, await browser.screenshot());
+  await Bun.write(`${destination}/${pane}-${width}-${theme}.png`, await browser.screenshot());
 }
 
 for (const [width, height] of [[390, 844], [1440, 900]] as const) {
@@ -199,16 +213,53 @@ for (const [width, height] of [[390, 844], [1440, 900]] as const) {
         expect(requests.filter(path => /background|native-runtime/u.test(path))).toEqual([]);
         await clickInPane(browser, "#runtime-open-subagents");
         await wait(browser, visible(".task-run > summary"));
+        expect(await browser.evaluate(`[...document.querySelectorAll(".task-run > summary")].map(summary => {
+          const state = summary.querySelector(".execution-state").getBoundingClientRect();
+          const title = summary.querySelector("strong").getBoundingClientRect();
+          return state.bottom <= title.top;
+        })`)).toEqual([true, true, true, true]);
+        await capture(browser, "journal-roster", width, theme, laneEvidence);
         await clickInPane(browser, ".task-run > summary");
         expect(await browser.evaluate(text(".task-run[open]", "fixture/review-v2"))).toBe(true);
         expect(await browser.evaluate(text(".task-run[open]", "1m 23s"))).toBe(true);
         expect(requests.filter(path => /\/output|\/native-runtime\/dag\//u.test(path))).toEqual([]);
+        await capture(browser, "journal-reader", width, theme, laneEvidence);
         await clickInPane(browser, ".task-output-open");
-        await wait(browser, text(".task-output", "Inspecting the release archive."));
+        await wait(browser, text(".task-output", assistantOutput));
+        expect(await browser.evaluate(`(() => {
+          const activity = document.querySelector(".task-output");
+          const context = document.querySelector(".task-run[open] .task-description");
+          return {
+            context: context?.textContent,
+            contextOutsideActivity: !activity.contains(context),
+            coverage: activity.querySelector("[role=status]").textContent,
+            entries: [...activity.querySelectorAll("li")].map(row => [
+              row.dataset.kind, row.querySelector(".metric-label")?.textContent,
+              row.querySelector("p, code")?.textContent, row.querySelector(".task-output-tool-state")?.textContent ?? null,
+            ]),
+            buttons: activity.querySelectorAll("button").length,
+          };
+        })()`)).toEqual({
+          context: "Check the release archive against the manifest.",
+          contextOutsideActivity: true,
+          coverage: expect.stringContaining("Host-visible records"),
+          entries: [
+            ["final", "Final answer", finalOutput, null],
+            ["assistant", "Assistant", assistantOutput, null],
+            ["tool", "Tool", "read", null],
+            ["tool", "Tool", "bash", "Failed"],
+          ],
+          buttons: 3,
+        });
+        if (width === 1440) await capture(browser, "timeline-desktop", width, theme, laneEvidence);
         expect(await browser.evaluate(text(".task-run[open]", "fixture/review-v3"))).toBe(true);
         await capture(browser, "agents", width, theme);
         await clickInPane(browser, '[aria-label="Next page"]');
         await wait(browser, text(".task-output", "Manifest entries match."));
+        expect(await browser.evaluate(`(() => {
+          const body = document.querySelector(".task-output-row p");
+          return [body.textContent, body.children.length, getComputedStyle(body).whiteSpace];
+        })()`)).toEqual([olderOutput, 0, "pre-wrap"]);
         await capture(browser, "agents-output", width, theme);
         expect(requests.filter(path => /\/output/u.test(path))).toEqual([
           `GET ${base}/native-runtime/task/${taskKey}/output`,
@@ -286,6 +337,220 @@ for (const [width, height] of [[390, 844], [1440, 900]] as const) {
       });
     }, 30_000);
   }
+}
+
+browserTest("Audit: Escape closes the floating reader before the dock without disturbing the composer", async () => {
+  await workbench(1440, 900, "light", async (browser, requests, writes) => {
+    await clickInPane(browser, "#runtime-open-subagents");
+    await clickInPane(browser, ".task-run > summary");
+    await clickInPane(browser, ".task-reader-open");
+    await wait(browser, text("#task-reader-dialog", assistantOutput));
+    const popoverLayers = () => browser.evaluate(`[
+      document.querySelector("#workspace-preferences").matches(":popover-open"),
+      document.querySelector("#task-reader-dialog").open, document.querySelector("#details-dialog").open,
+      document.activeElement.id
+    ]`);
+    await browser.click("#preferences-button");
+    expect(await popoverLayers()).toEqual([true, true, true, "theme"]);
+    await browser.press("Escape");
+    expect(await popoverLayers()).toEqual([false, true, true, "preferences-button"]);
+    await browser.click("#prompt");
+    await browser.type("Keep this exact draft.");
+    await browser.press("ArrowLeft", { modifiers: ["Shift"] });
+    const read = () => browser.evaluate<{
+      focus: string; text: string; selection: [number, number, string]; reader: boolean; dock: boolean;
+    }>(`(() => {
+      const prompt = document.querySelector("#prompt");
+      return { focus: document.activeElement.id, text: prompt.value,
+        selection: [prompt.selectionStart, prompt.selectionEnd, prompt.selectionDirection],
+        reader: document.querySelector("#task-reader-dialog").open, dock: document.querySelector("#details-dialog").open };
+    })()`);
+    const before = await read();
+    expect(before).toEqual({ focus: "prompt", text: "Keep this exact draft.", selection: [21, 22, "backward"],
+      reader: true, dock: true });
+    await capture(browser, "escape-before", 1440, "light", laneEvidence);
+    await browser.press("Escape");
+    const after = await read();
+    expect(after).toEqual({ ...before, reader: false });
+    await capture(browser, "escape-after", 1440, "light", laneEvidence);
+    if (laneEvidence) await Bun.write(`${laneEvidence}/reader-escape.json`, JSON.stringify({ before, after }, null, 2));
+    expect(requests.filter(path => /\/output/u.test(path))).toEqual([`GET ${base}/native-runtime/task/${taskKey}/output`]);
+    expect(writes).toEqual([]);
+    await browser.press("Escape");
+    expect(await browser.evaluate(`[document.activeElement.id, document.querySelector("#details-dialog").open,
+      document.querySelector("#prompt").value]`)).toEqual(["details-button", false, "Keep this exact draft."]);
+  });
+});
+
+browserTest("Audit: keyboard opens the short phone reader without the pointer entry animation", async () => {
+  await workbench(390, 420, "dark", async (browser, requests) => {
+    const motion = (value: string) => browser.cdp("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-reduced-motion", value }],
+    });
+    await clickInPane(browser, "#runtime-open-subagents");
+    await clickInPane(browser, ".task-run > summary");
+    await motion("no-preference");
+    const activation = async () => {
+      await browser.evaluate(`document.addEventListener("click", event => {
+        const reader = document.querySelector("#task-reader-dialog");
+        window.readerActivation = [event.isTrusted, event.detail, getComputedStyle(reader).animationName,
+          getComputedStyle(reader).transform, document.activeElement.id, reader.matches(":modal")];
+      }, { once: true })`);
+    };
+    await activation();
+    await wait(browser, visible(".task-output-open"));
+    await browser.evaluate(`document.querySelector(".task-output-open").focus()`);
+    await browser.press("Tab");
+    expect(await browser.evaluate(`document.activeElement.matches(".task-reader-open")`)).toBe(true);
+    await browser.press("Enter");
+    const keyboard = await browser.evaluate("window.readerActivation");
+    expect(keyboard).toEqual([true, 0, "none", "none", "task-reader-close", true]);
+    await wait(browser, text("#task-reader-dialog", assistantOutput));
+    await capture(browser, "keyboard-reader-420", 390, "dark", laneEvidence);
+    await browser.press("Escape");
+    expect(await browser.evaluate(`[document.activeElement.matches(".task-reader-open"),
+      document.querySelector("#details-dialog").matches(":modal")]`)).toEqual([true, true]);
+    await activation();
+    await clickInPane(browser, ".task-reader-open");
+    const pointer = await browser.evaluate("window.readerActivation");
+    expect(pointer).toEqual([true, 1, "dialog-enter", expect.not.stringMatching(/^none$/u), "task-reader-close", true]);
+    await browser.press("Escape");
+    await motion("reduce");
+    await activation();
+    await clickInPane(browser, ".task-reader-open");
+    const reduced = await browser.evaluate("window.readerActivation");
+    expect(reduced).toEqual([true, 1, "none", "none", "task-reader-close", true]);
+    if (laneEvidence) await Bun.write(`${laneEvidence}/reader-motion.json`, JSON.stringify({ keyboard, pointer, reduced }, null, 2));
+    expect(requests.filter(path => /\/output/u.test(path)).length).toBeGreaterThan(0);
+  });
+});
+
+for (const [width, height, modal] of [[1440, 900, false], [390, 420, true]] as const) {
+  browserTest(`subagent reader floats inside the workbench at ${width}×${height}`, async () => {
+    await workbench(width, height, "light", async (browser, requests) => {
+      await clickInPane(browser, "#runtime-open-subagents");
+      await clickInPane(browser, ".task-run > summary");
+      expect(requests.filter(path => /\/output/u.test(path))).toEqual([]);
+      await clickInPane(browser, ".task-reader-open");
+      await wait(browser, text("#task-reader-dialog[open]", assistantOutput));
+      expect(await browser.evaluate(`(() => {
+        const reader = document.querySelector("#task-reader-dialog");
+        const box = reader.getBoundingClientRect();
+        return [location.pathname === "/", reader.matches(":modal"), reader.querySelectorAll("form,input,textarea,.execution-actions").length,
+          box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight,
+          document.activeElement.id];
+      })()`)).toEqual([true, modal, 0, true, "task-reader-close"]);
+      await browser.click('#task-reader-dialog [aria-label="Next page"]');
+      await wait(browser, text("#task-reader-dialog", "Manifest entries match."));
+      await capture(browser, `floating-reader-${height}`, width, "light", laneEvidence);
+      await browser.press("Escape");
+      expect(await browser.evaluate(`[
+        document.querySelector("#task-reader-dialog").open,
+        document.activeElement.matches(".task-reader-open"),
+        document.querySelector("#details-dialog").open
+      ]`)).toEqual([false, true, true]);
+      await browser.evaluate(`(() => {
+        const realFetch = window.fetch;
+        window.fetch = (input, init) => {
+          if (!String(input).endsWith("/output")) return realFetch(input, init);
+          window.pendingReaderSignal = init.signal;
+          return new Promise(resolve => {
+            window.finishReader = () => resolve(Response.json({
+              status: "ok", taskStatus: "completed", coverage: "full",
+              rows: [{ kind: "assistant", text: "Late task record" }],
+            }));
+          });
+        };
+      })()`);
+      await clickInPane(browser, ".task-reader-open");
+      await wait(browser, text("#task-reader-dialog", "Loading"));
+      await browser.click("#task-reader-close");
+      expect(await browser.evaluate(`(() => {
+        window.finishReader();
+        return window.pendingReaderSignal.aborted;
+      })()`)).toBe(true);
+      expect(await browser.evaluate(`document.querySelector("#task-reader-dialog .task-output") === null`)).toBe(true);
+    });
+  });
+}
+
+for (const [width, height, theme, language] of [[390, 420, "light", "en"], [390, 420, "dark", "zh"],
+  [320, 640, "dark", "en"]] as const) {
+  browserTest(`task output and local recovery stay reachable at ${width}×${height} (${theme}, ${language})`, async () => {
+    const held = Promise.withResolvers<Response>();
+    let first = true;
+    await workbench(width, height, theme, async (browser, requests) => {
+      await clickInPane(browser, "#runtime-open-subagents");
+      await clickInPane(browser, ".task-run > summary");
+      const opener = ".task-output-open";
+      expect(await browser.evaluate(`(() => {
+        const open = document.querySelector(".task-run[open]");
+        const pane = document.querySelector("#details-scroll");
+        const primary = open.querySelector("${opener}").getBoundingClientRect();
+        const facts = open.querySelector(".capability-list").getBoundingClientRect();
+        const clip = pane.getBoundingClientRect();
+        return [primary.bottom <= facts.top, pane.scrollWidth === pane.clientWidth,
+          primary.top >= clip.top && primary.bottom <= clip.bottom, primary.height >= 44];
+      })()`)).toEqual([true, true, true, true]);
+      await capture(browser, `journal-reader-${height}`, width, theme, laneEvidence);
+      await clickInPane(browser, opener, false);
+      await wait(browser, text(".task-output [role=status]", language === "zh" ? "读取中" : "Loading"));
+      const refresh = ".task-output-actions button:first-child";
+      const fitsTogether = `(() => {
+        const pane = document.querySelector("#details-scroll").getBoundingClientRect();
+        const status = document.querySelector(".task-output [role=status]").getBoundingClientRect();
+        const retry = document.querySelector("${refresh}").getBoundingClientRect();
+        return status.top >= pane.top && status.bottom <= pane.bottom &&
+          retry.top >= pane.top && retry.bottom <= pane.bottom;
+      })()`;
+      expect(await browser.evaluate(fitsTogether)).toBe(true);
+      expect(await browser.evaluate(`document.querySelector("${refresh}").getAttribute("aria-disabled")`)).toBe("true");
+      await capture(browser, `journal-held-${height}`, width, theme, laneEvidence);
+      held.resolve(new Response(null, { status: 500 }));
+      await wait(browser, visible(".task-output[data-failed]"));
+      expect(await browser.evaluate(fitsTogether)).toBe(true);
+      const hit = await browser.evaluate<{ x: number; y: number; target: string | null }>(`(() => {
+        const retry = document.querySelector("${refresh}");
+        const box = retry.getBoundingClientRect();
+        const x = box.x + box.width / 2, y = box.y + box.height / 2;
+        return { x, y, target: document.elementFromPoint(x, y)?.closest("button")?.textContent ?? null };
+      })()`);
+      expect(hit.target).toBe(language === "zh" ? "刷新输出" : "Refresh output");
+      await capture(browser, `journal-failed-${height}`, width, theme, laneEvidence);
+      if (laneEvidence) await Bun.write(`${laneEvidence}/journal-retry-hit-${width}x${height}-${theme}.json`, JSON.stringify(hit));
+      await clickInPane(browser, refresh, false);
+      await wait(browser, text(".task-output-rows", outputRows(language)[0]!.text));
+      expect(await browser.evaluate(`(() => {
+        const button = document.activeElement;
+        const pane = document.querySelector("#details-scroll").getBoundingClientRect();
+        const output = document.querySelector(".task-output-row p").getBoundingClientRect();
+        const control = button.getBoundingClientRect();
+        const fits = box => box.top >= pane.top && box.bottom <= pane.bottom;
+        return [button.matches("${refresh}"), fits(output), fits(control)];
+      })()`)).toEqual([true, true, true]);
+      expect(requests.filter(path => path.includes("/output"))).toEqual(Array(2).fill(
+        `GET ${base}/native-runtime/task/${taskKey}/output`,
+      ));
+      await capture(browser, `journal-retried-${height}`, width, theme, laneEvidence);
+      if (width === 390) {
+        const labels = language === "zh" ? ["助手", "执行失败", "宿主可见记录"] : ["Assistant", "Failed", "Host-visible records"];
+        expect(await browser.evaluate(`(() => {
+          const output = document.querySelector(".task-output");
+          return [output.querySelector("[data-kind=assistant] .metric-label")?.textContent,
+            output.querySelector(".task-output-tool-state")?.textContent,
+            output.querySelector("[role=status]").textContent];
+        })()`)).toEqual([labels[0], labels[1], expect.stringContaining(labels[2]!)]);
+        await browser.evaluate(`document.querySelector(".task-output-rows").scrollIntoView({ block: "end", behavior: "instant" })`);
+        await capture(browser, `timeline-rows-${height}`, width, theme, laneEvidence);
+      }
+    }, () => {
+      if (!first) return Response.json({
+        status: "ok", taskStatus: "completed", coverage: "full", rows: outputRows(language),
+      });
+      first = false;
+      return held.promise;
+    }, language);
+  }, 15_000);
 }
 
 browserTest("keyboard reaches the background tab in a short 390px inspector", async () => {

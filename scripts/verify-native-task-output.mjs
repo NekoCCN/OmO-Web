@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { startApp } from "../src/server.ts";
+import { seedOpenedSessions } from "../test/opened-session-fixture.ts";
 
 const nativeBin = process.env.OMO_WEB_REAL_RUNTIME_BIN;
 assert(nativeBin, "Set OMO_WEB_REAL_RUNTIME_BIN to the installed OmO launcher");
@@ -66,6 +67,7 @@ try {
   await writeFile(join(store, "logs", `${id}.jsonl`), [
     { type: "assistant_message", payload: { text: "Verified native progress\nSecond assistant line", thinking: canary } },
     { type: "tool_execution", payload: { tool: "read", toolArgs: canary, toolResult: canary } },
+    { type: "tool_execution", payload: { tool: "grep", is_error: true, toolArgs: canary, toolResult: canary } },
     ...Array.from({ length: 8 }, (_, i) => ({ type: "assistant_message", payload: { text: `Native progress record ${i + 1}` } })),
     { type: "child_error", payload: { message: `${canary}\nassistant: ${canary}` } },
   ].map(row => JSON.stringify(row)).join("\n"));
@@ -79,8 +81,9 @@ try {
   assert.equal(first.status, 200);
   const wire = await first.text();
   const page = JSON.parse(wire);
-  assert.deepEqual(page.rows.slice(0, 3), [{ kind: "final", text: "Verified native final answer" },
-    { kind: "assistant", text: "Verified native progress\nSecond assistant line" }, { kind: "tool", text: "read" }]);
+  assert.deepEqual(page.rows.slice(0, 4), [{ kind: "final", text: "Verified native final answer" },
+    { kind: "assistant", text: "Verified native progress\nSecond assistant line" }, { kind: "tool", text: "read" },
+    { kind: "tool", text: "grep", failed: true }]);
   assert.equal(page.effectiveModel.reasoning, "medium");
   assert.equal(page.coverage, "full");
   assert(page.next);
@@ -93,10 +96,74 @@ try {
   assert.deepEqual(await (await get(`${path(other)}${relative}`)).json(), { status: "not_found" });
   const denied = await post(child, {});
   assert.equal(denied.status, 405);
+  const chromium = process.env.OMO_HANDOFF_CHROMIUM;
+  if (chromium) {
+    await using browser = new Bun.WebView({ backend: { type: "chrome", path: chromium, url: false }, width: 1440, height: 900 });
+    await seedOpenedSessions(browser, app.url, [owner, other]);
+    await browser.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
+      if (location.origin === ${JSON.stringify(app.url.origin)}) localStorage.setItem("omo-web-language", "en");
+    ` });
+    const wait = (selector, expected = "") => browser.evaluate(`new Promise((done, fail) => {
+      const observer = new MutationObserver(check);
+      const timer = setTimeout(() => { observer.disconnect(); fail(new Error(${JSON.stringify(`Missing ${selector}`)})); }, 5000);
+      function check() {
+        const node = document.querySelector(${JSON.stringify(selector)});
+        if (!node?.getClientRects().length || !node.textContent.includes(${JSON.stringify(expected)})) return;
+        observer.disconnect(); clearTimeout(timer); done(true);
+      }
+      observer.observe(document, { childList: true, subtree: true, attributes: true }); check();
+    })`);
+    await browser.navigate(app.url.href);
+    const ownerLink = `#session-list .session-link[data-session="${owner}"]`;
+    await wait(ownerLink, "Native inspection owner");
+    await browser.click(ownerLink);
+    await wait("#runtime-open-subagents");
+    await browser.click("#runtime-open-subagents");
+    await wait(".task-run > summary", "Native task output fixture");
+    await browser.click(".task-run > summary");
+    await wait(".task-output-open");
+    const readerButton = ".task-run[open] .task-reader-open";
+    await wait(readerButton, "Floating reader");
+    await browser.evaluate(`(() => {
+      window.readerOpenedWindows = 0;
+      window.open = () => { window.readerOpenedWindows++; return null; };
+    })()`);
+    await browser.click(readerButton);
+    await wait("#task-reader-title", "Native task output fixture");
+    await wait("#task-reader-dialog .task-output-row[data-tool-failed]", "Failed");
+    assert.deepEqual(await browser.evaluate(`(() => {
+      const reader = document.querySelector("#task-reader-dialog");
+      return [reader.open && !reader.matches(":modal"), window.readerOpenedWindows, location.pathname,
+        reader.querySelectorAll("form, textarea, input, .execution-actions").length,
+        Array.from(reader.querySelectorAll(".task-output-row code"), node => node.textContent),
+        reader.textContent.includes(${JSON.stringify(canary)}),
+        performance.getEntriesByType("resource").filter(entry => entry.name.includes("/task/")).map(entry => entry.name)];
+    })()`), [true, 0, "/", 0, ["read", "grep"], false, [new URL(child, app.url).href]]);
+    if (evidence) {
+      await mkdir(evidence, { recursive: true });
+      await browser.evaluate(`Promise.allSettled(document.querySelector("#task-reader-dialog").getAnimations({ subtree: true })
+        .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime))
+        .map(animation => animation.finished)).then(() => true)`);
+      await Bun.write(join(evidence, "native-task-floating.png"), await browser.screenshot());
+    }
+    await browser.click('#task-reader-dialog [aria-label="Next page"]');
+    await wait("#task-reader-dialog .task-output-rows", "Native progress record 8");
+    await browser.press("Escape");
+    assert.equal(await browser.evaluate(`document.activeElement.matches(${JSON.stringify(readerButton)})`), true);
+    await browser.click(readerButton);
+    await wait("#task-reader-dialog[open] .task-output", "Verified native final answer");
+    const otherLink = `#session-list .session-link[data-session="${other}"]`;
+    await wait(otherLink, "Native inspection other");
+    await browser.click(otherLink);
+    await wait("#session-title", "Native inspection other");
+    assert.equal(await browser.evaluate(`document.querySelector("#task-reader-dialog").open ||
+      document.querySelector("#task-reader-dialog .task-output") !== null`), false);
+    console.log("NATIVE_TASK_BROWSER_OK");
+  }
   const result = { installedNative: true, seededTerminalChild: true, networkIsolated: true,
     observedReasoning: page.effectiveModel.reasoning, coverage: page.coverage,
     pageBytes: [Buffer.byteLength(wire), Buffer.byteLength(nextWire)], rowCounts: [page.rows.length, next.rows.length],
-    multilineAssistant: true, toolLabelOnly: true, privateCanaryAbsent: true, crossOwnerRefused: true, postStatus: denied.status };
+    multilineAssistant: true, toolLabelAndFailureOnly: true, privateCanaryAbsent: true, crossOwnerRefused: true, postStatus: denied.status };
   if (evidence) {
     await mkdir(evidence, { recursive: true });
     await writeFile(join(evidence, "native-task-output.json"), `${JSON.stringify(result, null, 2)}\n`);

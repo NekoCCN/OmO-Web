@@ -6,6 +6,7 @@ const assets: Readonly<Record<string, string>> = {
   "/workbench.css": "public/workbench.css",
   "/tool-ledger.css": "public/tool-ledger.css",
   "/dag-graph.css": "public/dag-graph.css",
+  "/agent-journal.css": "public/agent-journal.css",
   "/app.js": "dist/app.js",
   "/favicon.svg": "public/favicon.svg",
   "/icons.svg": "public/icons.svg",

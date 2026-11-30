@@ -29,14 +29,30 @@ export function createTaskOutput() {
     reset,
     keep: (has: (key: string) => boolean) => { if (selected && !has(selected.key)) reset(); },
     refresh: () => selected?.refresh(),
-    bind(key: string, detail: HTMLDetailsElement, host: HTMLElement, actions: HTMLElement, setModel: (effective?: Wire) => void, read: Read) {
+    bind(key: string, detail: HTMLElement, host: HTMLElement, actions: HTMLElement | undefined,
+      setModel: (effective?: Wire) => void, read: Read, openReader?: (trigger: HTMLButtonElement, keyboard: boolean) => void) {
+      const inTask = detail instanceof HTMLDetailsElement;
+      const visible = () => (!inTask || detail.open) && detail.isConnected && !detail.closest("[hidden]");
       const opener = button("", () => {
         if (selected?.host === host) reset();
         else openOutput();
       }, "button--primary task-output-open");
       host.id = `task-output-${key}`;
       opener.setAttribute("aria-controls", host.id);
-      actions.append(opener);
+      if (actions) {
+        // The effective-model report immediately precedes the task actions.
+        const before = actions.previousElementSibling ?? actions;
+        if (openReader) {
+          const controls = el("div", "row task-reading-entries");
+          const reader = el("button", "button button--quiet task-reader-open", tr("悬浮阅读", "Floating reader"));
+          reader.type = "button";
+          reader.addEventListener("click", event => openReader(reader, event.detail === 0));
+          reader.setAttribute("aria-haspopup", "dialog");
+          reader.setAttribute("aria-controls", "task-reader-dialog");
+          controls.append(opener, reader);
+          before.before(controls, host);
+        } else before.before(opener, host);
+      }
       syncOpener(opener, selected?.key === key);
       if (selected?.key === key) {
         host.append(selected.root);
@@ -47,17 +63,20 @@ export function createTaskOutput() {
       }
       detail.addEventListener("toggle", () => {
         if (!detail.isConnected || detail.closest("[hidden]")) return;
-        if (!detail.open && selected?.host === host) reset();
+        if (inTask && !detail.open && selected?.host === host) reset();
       });
+      if (!inTask) openOutput();
       function openOutput() {
-        if (!detail.open || !detail.isConnected || detail.closest("[hidden]")) return;
+        if (!visible()) return;
         reset();
         const root = el("section", "task-output stack stack--tight");
+        const heading = el("h4", "", tr("活动记录", "Activity"));
         const status = el("p", "small muted break");
         status.setAttribute("role", "status");
         const rows = el("ol", "task-output-rows");
         rows.tabIndex = 0;
-        rows.setAttribute("aria-label", tr("子代理可见输出", "Visible subagent output"));
+        rows.setAttribute("role", "list");
+        rows.setAttribute("aria-label", tr("子代理活动记录", "Subagent activity"));
         rows.hidden = true;
         const actions = el("div", "task-output-actions");
         actions.setAttribute("role", "group");
@@ -76,7 +95,7 @@ export function createTaskOutput() {
           more.setAttribute("aria-disabled", String(Boolean(pending) || !next));
         };
         actions.append(refresh, back, more);
-        root.append(el("h4", "", tr("可见输出", "Visible output")), status, rows, actions);
+        root.append(heading, status, actions, rows);
         function load(cursor?: string) {
           const request = pending = new AbortController();
           root.removeAttribute("data-failed");
@@ -87,7 +106,7 @@ export function createTaskOutput() {
           next = previous = undefined;
           controls();
           const live = () => selected?.root === root && pending === request && !request.signal.aborted &&
-            root.isConnected && !root.closest("[hidden]") && root.closest("details")?.open === true;
+            root.isConnected && visible();
           const fail = (message = tr("无法读取任务输出。", "Could not read task output.")) => {
             const focus = document.activeElement;
             root.setAttribute("data-failed", "");
@@ -118,20 +137,38 @@ export function createTaskOutput() {
               selected.setModel(selected.model);
             }
             status.textContent = [taskStatus,
-              data.coverage === "recent" && tr("近期输出", "Recent output"),
+              data.coverage === "recent"
+                ? tr("近期宿主记录", "Recent host records")
+                : tr("宿主可见记录", "Host-visible records"),
               !content.length && tr("无可见输出", "No visible output"),
               data.hostTruncated === true && tr("宿主已截断", "Host truncated output"),
               data.filtered === true && tr("部分内容已省略", "Some content omitted"),
             ].filter(Boolean).join(" · ");
             rows.replaceChildren(...content.map(row => {
               const item = el("li", "task-output-row");
-              item.append(el("span", "small metric-label", labels.get(str(row.kind))), el("p", "small", str(row.text)));
+              const kind = str(row.kind);
+              item.dataset.kind = kind;
+              const body = el(kind === "tool" ? "code" : "p", "plain", str(row.text));
+              body.dir = "auto";
+              item.append(el("span", "small metric-label", labels.get(kind)), body);
+              if (kind === "tool" && row.failed === true) {
+                item.dataset.toolFailed = "";
+                item.append(el("span", "small task-output-tool-state", tr("执行失败", "Failed")));
+              }
               return item;
             }));
             rows.hidden = !content.length;
             next = cursorPattern.test(str(data.next)) ? str(data.next) : undefined;
             previous = cursorPattern.test(str(data.previous)) ? str(data.previous) : undefined;
-            rows.scrollTop = 0;
+            const focused = document.activeElement;
+            const anchor = actions.contains(focused) ? heading : focused === selected?.opener ? selected.opener : undefined;
+            const pane = root.closest("#details-scroll, .task-reader-scroll")?.getBoundingClientRect();
+            const control = focused?.getBoundingClientRect();
+            const firstRow = rows.firstElementChild?.getBoundingClientRect();
+            if (anchor && pane && control && firstRow && control.top >= pane.top && control.bottom <= pane.bottom &&
+                firstRow.bottom > pane.bottom) {
+              anchor.scrollIntoView({ block: "start", inline: "nearest", behavior: "instant" });
+            }
           }, () => { if (live()) fail(); }).finally(() => {
             if (pending === request) { pending = undefined; controls(); }
           });
@@ -140,6 +177,7 @@ export function createTaskOutput() {
         host.append(root);
         syncOpener(opener, true);
         load();
+        if (inTask) root.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
       }
     },
   };

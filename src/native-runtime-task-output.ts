@@ -20,7 +20,9 @@ const reply = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("status"), snapshot: snapshot.extend({ status: z.literal("lost") }) }),
 ]);
 
-type Row = { readonly kind: "assistant" | "tool" | "final"; readonly text: string };
+type Row =
+  | { readonly kind: "assistant" | "final"; readonly text: string }
+  | { readonly kind: "tool"; readonly text: string; readonly failed?: true };
 const tools = new Set(["read", "write", "edit", "bash", "grep", "find", "glob", "ls", "apply_patch", "todo", "web_search",
   "webfetch", "task", "task_output", "ask_user", "request_user_input", "ctx_execute", "ctx_search", "eval"]);
 const structure = /[<>]|^\s*(?:```|~~~|[{[]|(?:system|developer|user|thinking|tool(?:_result)?|error):)|\b(?:BEGIN [A-Z ]*PRIVATE KEY|(?:authorization|bearer|api[_ -]?key|password|(?:access[_ -]?)?token|secret)\s*[:=])|\b(?:Bearer\s+[\w.-]+|(?:sk-(?:proj-)?|gh[pousr]_|github_pat_|AKIA)[\w-]{12,})|(?:^|[\s"'`(=])(?:~?\/(?!\s|$)|[a-z]:[\\/]|\\\\|local:\/\/)/iu;
@@ -41,14 +43,18 @@ export function projectTaskOutput(raw: WireObject, expected: {
 
   const records: Row[][] = [];
   let filtered = false;
-  const add = (kind: Row["kind"], source: string) => {
+  const add = (kind: Row["kind"], source: string, failed?: true) => {
     const text = clean(source).trim();
     if (!text) return;
     if (structure.test(text) || /\[team message\b/u.test(text)) { filtered = true; return; }
     const chars = Array.from(text);
     const rows: Row[] = [];
     for (let start = 0; start < chars.length; start += 240) {
-      rows.push({ kind, text: chars.slice(start, start + 240).join("") });
+      // Only a genuine allowlisted tool failure carries the marker; assistant
+      // and final rows never do, and no arguments, results, or timestamps ride along.
+      const text = chars.slice(start, start + 240).join("");
+      if (kind === "tool") rows.push(failed === true ? { kind, text, failed: true } : { kind, text });
+      else rows.push({ kind, text });
     }
     records.push(rows);
   };
@@ -82,10 +88,14 @@ export function projectTaskOutput(raw: WireObject, expected: {
         assistant = [text];
         continue;
       }
-      const tool = data.source === "event-log" ? /^tool(?:\[error\])?: ([a-z][a-z\d_.-]{0,63})$/iu.exec(line)?.[1] : undefined;
+      const match = data.source === "event-log" ? /^tool(\[error\])?: ([a-z][a-z\d_.-]{0,63})$/iu.exec(line) : undefined;
+      const tool = match?.[2];
       if (tool) {
         flush();
-        if (tools.has(tool)) add("tool", tool);
+        // A genuine Native failure marker is the literal `tool[error]:` prefix on an
+        // allowlisted tool name. Anything else (unknown names, bare `error:` lines)
+        // stays filtered without inventing a marker.
+        if (tools.has(tool)) add("tool", tool, match?.[1] === "[error]" ? true : undefined);
         else filtered = true;
       } else {
         // A continued instruction or structured/wire block may contain

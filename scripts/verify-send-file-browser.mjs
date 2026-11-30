@@ -272,6 +272,7 @@ try {
   await download(() => page.keyboard.press("Enter"));
   console.log("SEND_FILE_LATEST_KEYBOARD_BYTES_OK", payload.length);
 
+  await page.locator("#preferences-button").click();
   await page.locator("#language-select").selectOption("en");
   await visible("#messages .prose", marker);
   await inspect("en");

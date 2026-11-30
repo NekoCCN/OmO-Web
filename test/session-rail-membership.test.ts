@@ -116,7 +116,8 @@ for (const [width, locale] of [[1440, "en"], [390, "zh-CN"]] as const) {
           headers: { "Content-Type": "text/html" },
         }),
         "/styles.css": asset("styles.css"), "/workbench.css": asset("workbench.css"),
-        "/tool-ledger.css": asset("tool-ledger.css"), "/dag-graph.css": asset("dag-graph.css"),
+      "/tool-ledger.css": asset("tool-ledger.css"), "/dag-graph.css": asset("dag-graph.css"),
+      "/agent-journal.css": asset("agent-journal.css"),
         "/icons.svg": asset("icons.svg"), "/favicon.svg": asset("favicon.svg"), "/app.js": () => new Response(bundle),
         "/api/bootstrap": catalog,
         "/api/events": () => new Response(new ReadableStream({

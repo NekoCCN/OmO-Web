@@ -48,6 +48,7 @@ test("password-protected loopback serves a sign-in page without challenging for 
     ["/icons.svg", "", "GET"],
     ["/tool-ledger.css", "", "GET"],
     ["/dag-graph.css", "", "GET"],
+    ["/agent-journal.css", "", "GET"],
     ["/api/bootstrap", `Basic ${Buffer.from(`other:${password}`).toString("base64")}`, "GET"],
     ["/api/events", `Basic ${Buffer.from(`omo:${"x".repeat(password.length)}`).toString("base64")}`, "GET"],
     ["/api/sessions", "", "POST"],
@@ -78,7 +79,7 @@ test("authenticated loopback retains root, bootstrap, same-origin POST and the S
   expect(icons.status).toBe(200);
   expect(icons.headers.get("content-type")).toMatch(/^image\/svg\+xml/);
   await icons.body?.cancel();
-  for (const path of ["/tool-ledger.css", "/dag-graph.css"]) {
+  for (const path of ["/tool-ledger.css", "/dag-graph.css", "/agent-journal.css"]) {
     const styles = await request(path);
     expect(styles.status).toBe(200);
     expect(styles.headers.get("content-type")).toMatch(/^text\/css/);

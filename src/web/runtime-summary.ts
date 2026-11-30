@@ -144,6 +144,7 @@ function rows(kind: Pane, data: readonly Wire[], options: PaneOptions & { readon
           if (!live()) return;
           const view = data.status === "ok" ? dagView(data, dag.links, label, details) : undefined;
           body.replaceChildren(view?.root ?? dagLoadError(data));
+          view?.fitCompact?.();
           loaded = data.status === "ok";
           dag.settled(key, view?.nodes ?? [], body);
         }, (error: unknown) => {

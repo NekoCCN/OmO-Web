@@ -44,10 +44,27 @@ const taskRoster = { status: "ok", omittedCount: 0, rows: [
     configuredModel: "fixture/requested", effectiveModel: { provider: "fixture", modelId: "observed", reasoning: "high" } },
   { key: sameTitleKey, title: taskTitle, status: "completed", category: "quick", createdAt: 1, updatedAt: 3 },
 ] };
+// Original release-preview DAG, not the English fixture (its card wrapping differs).
+const auditTitle = "核对发行归档与平台校验文件";
+const auditGraph = {
+  ...branch, name: "发行验收",
+  nodes: branch.nodes.map(({ id, upstream, attempt }) => ({
+    id, upstream, attempt, state: id === 1 ? "running" : id === 5 ? "pending" : "completed",
+    label: ["准备构建", auditTitle, "校验 SHA-256", "检查依赖", "核对签名", "确认发布"][id],
+    ...(id === 1 && { taskKey, agent: "delivery-worker", configuredModel: "fixture/reviewer" }),
+  })),
+};
+const auditRoster = { status: "ok", omittedCount: 0, rows: [
+  { key: taskKey, status: "running", title: auditTitle, agent: "delivery-worker", createdAt: 1, updatedAt: 83001,
+    description: "对照发行清单，逐项核对两个归档、各平台产物与 SHA-256 校验文件。",
+    effectiveModel: { provider: "fixture", modelId: "reviewer", reasoning: "high" } },
+  { key: sameTitleKey, status: "completed", title: "核对签名", category: "quick", createdAt: 1, updatedAt: 3 },
+] };
 type Fixture = {
   readonly height?: number;
   readonly theme?: string;
   readonly motion?: "reduce" | "no-preference";
+  readonly releaseAudit?: boolean;
   readonly output?: (query: string) => Promise<unknown> | unknown;
   readonly action?: (body: Record<string, unknown>) => Promise<Response> | Response;
 };
@@ -58,6 +75,7 @@ async function withWorkbench(size: number, snapshots: (() => Promise<unknown> | 
   const script = result.outputs[0];
   if (!result.success || !script) throw new Error("Could not build the DAG fixture");
   const requests: string[] = [];
+  const name = fixture.releaseAudit ? auditGraph.name : workbenchGraph.name;
   let snapshotRead = 0;
   using server = Bun.serve({
     hostname: "127.0.0.1", port: 0, idleTimeout: 0,
@@ -67,7 +85,7 @@ async function withWorkbench(size: number, snapshots: (() => Promise<unknown> | 
           "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'" },
       }),
       "/app.js": () => new Response(script),
-      ...Object.fromEntries(["styles.css", "workbench.css", "tool-ledger.css", "dag-graph.css", "icons.svg", "favicon.svg"]
+      ...Object.fromEntries(["styles.css", "workbench.css", "tool-ledger.css", "dag-graph.css", "agent-journal.css", "icons.svg", "favicon.svg"]
         .map(file => [`/${file}`, async () => {
           const asset = Bun.file(`public/${file}`);
           return await asset.exists() ? new Response(asset) : new Response("", { status: 404 });
@@ -82,8 +100,9 @@ async function withWorkbench(size: number, snapshots: (() => Promise<unknown> | 
       [`${base}/workbench-status`]: Response.json({ status: "empty" }),
       [`${base}/details`]: Response.json({ stats: {} }),
       [`${base}/native-runtime`]: Response.json({
-        tasks: fixture.output || fixture.action ? taskRoster : { status: "empty" }, memory: { status: "ok", totalSteps: 0, reflectedSteps: 0 },
-        dag: { status: "ok", coverage: "native_window", rows: [{ ...run, name: workbenchGraph.name }], limitReached: false },
+        tasks: fixture.releaseAudit ? auditRoster : fixture.output || fixture.action ? taskRoster : { status: "empty" },
+        memory: fixture.releaseAudit ? undefined : { status: "ok", totalSteps: 0, reflectedSteps: 0 },
+        dag: { status: "ok", coverage: "native_window", rows: [{ ...run, name }], limitReached: false },
       }),
       [dagPath]: async (request: Request) => {
         const url = new URL(request.url);
@@ -112,12 +131,14 @@ async function withWorkbench(size: number, snapshots: (() => Promise<unknown> | 
   await using browser = new Bun.WebView({ backend: { type: "chrome", path: chrome ?? undefined, url: false }, width, height });
   await seedOpenedSessions(browser, server.url, [id]);
   if (fixture.theme) {
-    await browser.cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width <= 390 });
+    await browser.cdp("Emulation.setDeviceMetricsOverride", {
+      width, height, deviceScaleFactor: fixture.releaseAudit && width <= 390 ? 3 : 1, mobile: width <= 390,
+    });
     if (width <= 390) await browser.cdp("Emulation.setTouchEmulationEnabled", { enabled: true });
     await browser.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: fixture.motion ?? "reduce" }] });
     await browser.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
       if (location.origin === ${JSON.stringify(server.url.origin)}) {
-        localStorage.setItem("omo-web-language", "en");
+        localStorage.setItem("omo-web-language", ${JSON.stringify(fixture.releaseAudit ? "zh-CN" : "en")});
         localStorage.setItem("omo-web-theme", ${JSON.stringify(fixture.theme)});
       }` });
   }
@@ -178,6 +199,228 @@ async function clickAt(browser: Bun.WebView, selector: string, scroll = true) {
   await browser.cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
 }
 
+const auditCapture = async (browser: Bun.WebView, name: string) => {
+  const out = process.env.DAG_AUDIT_EVIDENCE;
+  if (!out) return;
+  await browser.evaluate("document.fonts.ready.then(() => true)");
+  await raf(browser);
+  await Bun.write(`${out}/${name}.png`, await browser.screenshot());
+};
+
+const auditReceipt = (name: string, data: unknown) => {
+  if (process.env.DAG_AUDIT_EVIDENCE) console.log(`DAG_AUDIT ${name} ${JSON.stringify(data)}`);
+};
+
+for (const [theme, motion, input] of [
+  ["light", "no-preference", "touch"], ["dark", "reduce", "touch"], ["light", "no-preference", "mouse"],
+] as const) {
+  browserTest(`release audit preserves both phone scroll owners on ${input} (${theme}, ${motion})`, async () => {
+    await withWorkbench(390, [() => auditGraph], async (browser, requests) => {
+      await clickAt(browser, ".dag-canvas-open");
+      const target = '.dag-graph-node[data-node="1"]';
+      const measure = () => browser.evaluate<{ scroll: number[]; card: number[]; hit: boolean; focus: string }>(`(() => {
+        const node = document.querySelector('${target}');
+        const map = node.closest(".dag-graph-map"), flow = document.querySelector("#details-scroll");
+        const {top, width, height} = node.getBoundingClientRect();
+        return { scroll: [flow.scrollTop, map.scrollLeft, map.scrollTop], card: [top, width, height],
+          hit: node.contains(document.elementFromPoint(178, 324)), focus: document.activeElement.className };
+      })()`);
+      await browser.evaluate(`(() => {
+        document.querySelector(".dag-graph-map").scrollTo(240, 0);
+        document.querySelector("#details-scroll").scrollTop = 0;
+      })()`);
+      await raf(browser);
+      const before = await measure();
+      expect(before.scroll).toEqual([0, 240, 0]);
+      expect(before.card.slice(1)).toEqual([232, 128]);
+      expect(before.hit).toBe(true);
+      await auditCapture(browser, `tap-before-${theme}-${input}`);
+      if (input === "touch") {
+        await browser.cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 178, y: 324 }] });
+        await browser.cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      } else {
+        await browser.cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: 178, y: 324, button: "left", buttons: 1, clickCount: 1 });
+        await browser.cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: 178, y: 324, button: "left", clickCount: 1 });
+      }
+      await visible(browser, '.runtime-execution[data-selected-node="1"]', auditTitle);
+      const immediate = await measure();
+      await raf(browser);
+      const settled = await measure();
+      auditReceipt(`tap-${theme}-${input}`, { before, immediate, settled });
+      await auditCapture(browser, `tap-after-${theme}-${input}`);
+      expect(immediate).toMatchObject({ scroll: before.scroll, card: before.card, hit: true, focus: "dag-graph-node" });
+      expect(settled).toEqual(immediate);
+      const action = ".dag-detail-open";
+      const actionBox = await browser.evaluate<number[]>(`(() => {
+        const button = document.querySelector("${action}");
+        if (!button) return [];
+        const {x,y,width,height} = button.getBoundingClientRect();
+        return [width,height,+button.contains(document.elementFromPoint(x + width / 2, y + height / 2))];
+      })()`);
+      expect(actionBox[0]).toBeGreaterThanOrEqual(44);
+      expect(actionBox.slice(1)).toEqual([44, 1]);
+      await clickAt(browser, action, false);
+      const detailSelector = '.runtime-execution[data-selected-node="1"] > summary';
+      expect(await browser.evaluate(`(() => {
+        const summary = document.querySelector('${detailSelector}'), flow = document.querySelector("#details-scroll");
+        const box = summary.getBoundingClientRect(), outer = flow.getBoundingClientRect();
+        return [document.activeElement === summary, box.top >= outer.top, box.bottom <= outer.bottom,
+          document.querySelector('${target}').getAttribute("aria-pressed"), document.querySelector(".dag-graph-map").scrollLeft];
+      })()`)).toEqual([true, true, true, "true", 240]);
+      await auditCapture(browser, `tap-detail-${theme}-${input}`);
+      await browser.press("Enter");
+      expect(await browser.evaluate(`[
+        document.activeElement.matches("${action}"), document.querySelector('${target}').getAttribute("aria-pressed"),
+        document.querySelector("#details-scroll").scrollTop, document.querySelector(".dag-graph-map").scrollLeft,
+        document.querySelector(".dag-graph-map").scrollTop
+      ]`)).toEqual([true, "true", 0, 240, 0]);
+      expect(requests).toEqual([currentDagRead]);
+    }, { height: 844, theme, motion, releaseAudit: true });
+  }, 15_000);
+}
+
+for (const [theme, motion] of [["light", "no-preference"], ["dark", "reduce"]] as const) {
+  browserTest(`release audit keyboard reads the running node immediately without a flash (${motion})`, async () => {
+    await withWorkbench(1440, [() => auditGraph], async browser => {
+      await clickAt(browser, ".dag-canvas-open");
+      await browser.evaluate(`document.querySelector(".dag-graph-map").addEventListener("click", event => {
+        const detail = document.querySelector(".dag-selected-node");
+        window.auditKeyboard = { input: [event.isTrusted, event.detail], text: detail.querySelector("summary")?.innerText,
+          focused: detail.contains(document.activeElement),
+          animations: detail.getAnimations({subtree: true}).map(animation => animation.animationName),
+          animationName: getComputedStyle(detail.querySelector("summary"), "::after").animationName };
+      }, {once: true})`);
+      for (let i = 0; i < 12 && !await browser.evaluate(
+        `document.activeElement.matches('.dag-graph-node[data-node="1"]:focus-visible')`); i++) await browser.press("Tab");
+      expect(await browser.evaluate(`document.activeElement.matches('.dag-graph-node[data-node="1"]:focus-visible')`)).toBe(true);
+      await browser.press("Enter");
+      const keyboard = await browser.evaluate("window.auditKeyboard");
+      auditReceipt(`keyboard-${motion}`, keyboard);
+      await auditCapture(browser, `keyboard-${theme}`);
+      expect(keyboard).toMatchObject({ input: [true, 0], text: expect.stringContaining(auditTitle), focused: true,
+        animations: [], animationName: "none" });
+    }, { height: 900, theme, motion, releaseAudit: true });
+  }, 15_000);
+}
+
+for (const [width, height, theme] of [[390, 844, "light"], [390, 844, "dark"],
+  [1440, 900, "light"], [1440, 900, "dark"], [390, 420, "light"], [390, 420, "dark"], [320, 640, "dark"]] as const) {
+  browserTest(`release audit keeps compact wave and fan-in geometry readable at ${width}×${height} (${theme})`, async () => {
+    await withWorkbench(width, [() => auditGraph], async browser => {
+      await visible(browser, '.dag-graph-map .dag-graph-node[data-node="5"]');
+      if (height === 420) {
+        await clickAt(browser, ".dag-canvas-open");
+        await browser.evaluate(`(() => {
+          document.querySelector(".dag-graph-map").scrollTo(240, 0);
+          document.querySelector("#details-scroll").scrollTop = 0;
+        })()`);
+        await clickAt(browser, '.dag-graph-node[data-node="1"]', false);
+        expect(await browser.evaluate(`[
+          document.querySelector("#details-scroll").scrollTop, document.querySelector(".dag-graph-map").scrollLeft,
+          document.activeElement.getAttribute("data-node")
+        ]`)).toEqual([0, 240, "1"]);
+        await auditCapture(browser, `short-selection-${theme}`);
+        await clickAt(browser, ".dag-detail-open", false);
+        expect(await browser.evaluate(`(() => {
+          const title = document.querySelector('.runtime-execution[data-selected-node="1"] > summary');
+          const outer = document.querySelector("#details-scroll").getBoundingClientRect();
+          const box = title.getBoundingClientRect();
+          return [title === document.activeElement, box.top >= outer.top, box.bottom <= outer.bottom];
+        })()`)).toEqual([true, true, true]);
+        await auditCapture(browser, `short-detail-${theme}`);
+        await clickAt(browser, "#dag-canvas-back");
+      }
+      await browser.evaluate(`(() => {
+        const map = document.querySelector(".dag-graph-map");
+        map.scrollIntoView({block: "center", behavior: "instant"});
+        map.scrollTo(0, 0);
+      })()`);
+      const sample = () => browser.evaluate<{
+        x: number; max: number; y: number; endpointXs: number[]; clearance: number[];
+        crossings: string[]; waves: string[]; edgeCovers: string[]; blockedNodes: string[];
+      }>(`(() => {
+        const map = document.querySelector(".dag-graph-map"), canvas = map.querySelector(".dag-graph-canvas");
+        const paths = [...map.querySelectorAll("path[data-from]")];
+        const incoming = ["0", "1", "2"].map(id => paths.find(path => path.dataset.from === id && path.dataset.to === "5"));
+        const samples = path => Array.from({length: 301}, (_, i) => path.getPointAtLength(path.getTotalLength() * i / 300));
+        const [a,b] = incoming.map(samples);
+        const side = (a,b,c) => (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
+        const crossings = [];
+        for (let i=1;i<a.length;i++) for (let j=1;j<b.length;j++) {
+          if (side(a[i-1],a[i],b[j-1])*side(a[i-1],a[i],b[j]) < 0 &&
+              side(b[j-1],b[j],a[i-1])*side(b[j-1],b[j],a[i]) < 0) crossings.push("0→5 × 1→5");
+        }
+        const mapBox = map.getBoundingClientRect(), layer = canvas.getBoundingClientRect();
+        const target = map.querySelector('[data-node="5"]').getBoundingClientRect();
+        const ends = incoming.map(path => path.getPointAtLength(path.getTotalLength()));
+        const labels = [...map.querySelectorAll(".dag-graph-wave")].map(node => [node.innerText, node.getBoundingClientRect()]);
+        const contains = (rect,x,y) => x > rect.left && x < rect.right && y > rect.top && y < rect.bottom;
+        const points = paths.flatMap(samples);
+        return { x: map.scrollLeft, max: map.scrollWidth - map.clientWidth, y: map.scrollTop,
+          endpointXs: ends.map(point => point.x),
+          clearance: ends.map(point => Math.round(target.top - layer.top - point.y)), crossings,
+          waves: labels.filter(([,box]) => box.left >= mapBox.left && box.right <= mapBox.left + map.clientWidth &&
+            box.top >= mapBox.top && box.bottom <= mapBox.top + map.clientHeight).map(([label]) => label),
+          edgeCovers: labels.filter(([,box]) => points.some(point => contains(box, point.x+layer.left, point.y+layer.top)))
+            .map(([label]) => label),
+          blockedNodes: [...map.querySelectorAll(".dag-graph-node")].filter(node => {
+            const box = node.getBoundingClientRect(), x = (box.left + box.right) / 2, y = (box.top + box.bottom) / 2;
+            const outer = document.querySelector("#details-scroll").getBoundingClientRect();
+            return contains(mapBox,x,y) && contains(outer,x,y) && !node.contains(document.elementFromPoint(x,y));
+          }).map(node => node.dataset.node) };
+      })()`);
+      await raf(browser);
+      const left = await sample();
+      await auditCapture(browser, `compact-left-${width}x${height}-${theme}`);
+      await browser.evaluate(`(() => {
+        const map = document.querySelector(".dag-graph-map");
+        map.scrollLeft = map.scrollWidth / 3;
+      })()`);
+      await raf(browser);
+      const middle = await sample();
+      await browser.evaluate(`(() => {
+        const map = document.querySelector(".dag-graph-map");
+        map.scrollLeft = map.scrollWidth;
+      })()`);
+      await raf(browser);
+      const right = await sample();
+      await auditCapture(browser, `compact-right-${width}x${height}-${theme}`);
+      await browser.evaluate(`(() => {
+        const map = document.querySelector(".dag-graph-map");
+        map.scrollTop = map.scrollHeight;
+      })()`);
+      await raf(browser);
+      const bottomRight = await sample();
+      auditReceipt(`compact-${width}x${height}-${theme}`, { left, middle, right, bottomRight });
+      expect(left.x).toBe(0);
+      expect(right.x).toBe(right.max);
+      expect(right.x).toBeGreaterThan(0);
+      expect(middle.x).toBeLessThan(right.x);
+      expect([left.crossings, middle.crossings, right.crossings]).toEqual([[], [], []]);
+      for (const frame of [left, middle, right]) {
+        expect(frame.endpointXs).toEqual([152, 164, 176]);
+        expect(frame.clearance).toEqual([4, 4, 4]);
+        expect(frame.waves).toEqual(height === 420 ? ["波次 01", "波次 02"] : ["波次 01", "波次 02", "波次 03"]);
+        expect(frame.edgeCovers).toEqual([]);
+        expect(frame.blockedNodes).toEqual([]);
+      }
+      expect(bottomRight.waves).toContain("波次 03");
+      expect(bottomRight.edgeCovers).toEqual([]);
+      expect(bottomRight.blockedNodes).toEqual([]);
+      if (height === 844 || height === 900) {
+        await browser.evaluate(`document.querySelector(".dag-graph-map").scrollLeft = 0`);
+        await clickAt(browser, '.dag-graph-node[data-node="5"]');
+        expect(await browser.evaluate(`Array.from(document.querySelectorAll("path[data-related]"),
+          path => path.dataset.from + "→" + path.dataset.to)`)).toEqual(["0→5", "1→5", "2→5"]);
+        const selected = await sample();
+        expect(selected).toMatchObject({ endpointXs: [152, 164, 176], crossings: [], clearance: [4, 4, 4], edgeCovers: [] });
+        auditReceipt(`compact-selected-${width}x${height}-${theme}`, selected);
+        await auditCapture(browser, `compact-selected-${width}x${height}-${theme}`);
+      }
+    }, { height, theme, releaseAudit: true });
+  }, 15_000);
+}
+
 for (const width of [390, 1440]) browserTest(`keeps subagent actions in the exact task reader at ${width}px`, async () => {
   const writes: Record<string, unknown>[] = [];
   await withWorkbench(width, [() => workbenchGraph], async browser => {
@@ -225,9 +468,10 @@ browserTest("routes the real fan-in through separate ports and brings the select
         new Set(fromPrepare.map(edge => edge.getPointAtLength(0).y)).size,
         new Set(toPublish.map(edge => edge.getPointAtLength(edge.getTotalLength()).y)).size,
         bridgeY > wave.offsetTop + wave.offsetHeight && bridgeY < middleCard.offsetTop,
+        getComputedStyle(skip).strokeDasharray !== getComputedStyle(fromPrepare.find(edge => edge !== skip)).strokeDasharray,
       ];
     })()`);
-    expect(geometry).toEqual([["0:1", "0:2", "0:5", "1:5", "2:5"], 3, 3, true]);
+    expect(geometry).toEqual([["0:1", "0:2", "0:5", "1:5", "2:5"], 3, 3, true, true]);
     await clickAt(browser, '.dag-graph-node[data-node="1"]');
     expect(await browser.evaluate(`(() => {
       const edges = [...document.querySelectorAll(".dag-graph-edges path[data-from]")];
@@ -236,6 +480,15 @@ browserTest("routes the real fan-in through separate ports and brings the select
         return [edge.dataset.from + ":" + edge.dataset.to, getComputedStyle(marker).fill === getComputedStyle(edge).stroke];
       });
     })()`)).toEqual([["0:1", true], ["1:5", true]]);
+    await browser.cdp("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
+    expect(await browser.evaluate(`(() => {
+      const [base, selected] = [
+        document.querySelector('.dag-graph-edges path[data-from]:not([data-related])'),
+        document.querySelector('.dag-graph-edges path[data-from][data-related]'),
+      ].map(edge => getComputedStyle(edge));
+      return [matchMedia("(forced-colors: active)").matches, base.stroke !== selected.stroke,
+        parseFloat(selected.strokeWidth) > parseFloat(base.strokeWidth)];
+    })()`)).toEqual([true, true, true]);
   }, { theme: "light" });
 });
 
@@ -266,7 +519,7 @@ browserTest("keeps all validated edges finite and in bounds at the 64-node cap",
 }, 15_000);
 
 for (const [width, height, theme] of [[1440, 900, "light"], [1440, 900, "dark"], [390, 844, "light"],
-  [390, 844, "dark"], [390, 420, "light"]] as const) {
+  [390, 844, "dark"], [390, 420, "light"], [390, 420, "dark"]] as const) {
   browserTest(`expanded DAG and focused agent reading at ${width}×${height} (${theme})`, async () => {
     let hold!: (value: unknown) => void;
     let started!: () => void;
@@ -276,13 +529,38 @@ for (const [width, height, theme] of [[1440, 900, "light"], [1440, 900, "dark"],
       if (++requested === 1) return new Promise(resolve => { hold = resolve; started(); });
       if (requested === 2) return { status: "unavailable" };
       const secondPage = query === `?cursor=${cursor}`;
-      return { status: "ok", coverage: "full", taskStatus: "running",
+      return { status: "ok", coverage: "recent", taskStatus: "running", filtered: true,
         effectiveModel: { provider: "fixture", modelId: "output-observed", reasoning: "high" },
         next: secondPage ? undefined : cursor, previous: secondPage ? previousCursor : undefined,
         rows: [{ kind: "assistant", text: secondPage ? "Manifest entries match." : "Inspecting the release archive." }] };
     };
     await withWorkbench(width, [() => workbenchGraph, () => workbenchGraph, () => workbenchGraph], async (browser, requests) => {
       const evidence = process.env.EXECUTION_LANE_EVIDENCE;
+      const checkCardFacts = async (compact: boolean) => {
+        expect(await browser.evaluate(`(() => {
+          const card = document.querySelector('.dag-graph-node[data-node="1"]');
+          return [".dag-graph-node-route", ".dag-graph-node-model", ".dag-graph-node-reasoning"].map(selector => {
+            const row = card.querySelector(selector);
+            return row?.getClientRects().length && row.getBoundingClientRect().bottom <= card.getBoundingClientRect().bottom
+              && row.scrollHeight <= row.clientHeight && row.scrollWidth <= row.clientWidth
+              ? row.textContent : "";
+          });
+        })()`)).toEqual([expect.stringContaining("Agent"), "Effective: fixture/observed", "Thinking: high"]);
+        expect(await browser.evaluate(`document.querySelector('.dag-graph-node[data-node="2"] .dag-graph-node-reasoning').textContent`))
+          .toBe("Thinking: Not reported");
+        expect(await browser.evaluate(`(() => {
+          const card = document.querySelector('.dag-graph-node[data-node="1"]');
+          const status = card.querySelector(".dag-graph-node-status").getBoundingClientRect();
+          const thinking = card.querySelector(".dag-graph-node-reasoning").getBoundingClientRect();
+          const empty = document.querySelector('.dag-graph-node[data-node="0"]');
+          const model = card.querySelector(".dag-graph-node-model").getBoundingClientRect();
+          const style = getComputedStyle(card);
+          const bottomInset = parseFloat(style.paddingBottom) + parseFloat(style.borderBottomWidth);
+          return [Math.abs(status.top - thinking.top) < 3 && status.right <= thinking.left,
+            empty.offsetHeight < card.offsetHeight,
+            Math.abs(card.getBoundingClientRect().bottom - model.bottom - bottomInset) < 1];
+        })()`)).toEqual([compact, compact, compact]);
+      };
       const capture = async (name: string) => {
         if (!evidence) return;
         await browser.evaluate("document.fonts.ready.then(() => true)");
@@ -290,9 +568,11 @@ for (const [width, height, theme] of [[1440, 900, "light"], [1440, 900, "dark"],
         await Bun.write(`${evidence}/${name}-${width}x${height}-${theme}.png`, await browser.screenshot());
       };
       await visible(browser, ".dag-graph-node[data-node='1']");
+      await checkCardFacts(true);
       await capture("dag-preview");
       await clickAt(browser, ".dag-canvas-open");
       await visible(browser, "#dag-canvas-back");
+      await checkCardFacts(false);
       const layout = await browser.evaluate(`(() => {
         const inspector = document.querySelector("#details-dialog");
         const scroll = document.querySelector("#details-scroll");
@@ -324,12 +604,34 @@ for (const [width, height, theme] of [[1440, 900, "light"], [1440, 900, "dark"],
       })()`)).toEqual(["tabular-nums", "13px", "2", true, "fixture/observed", "ltr", "isolate"]);
       expect(requests).toEqual([currentDagRead]);
       await capture("dag-canvas");
+      await browser.evaluate(`document.querySelector(".dag-graph-map").focus({ preventScroll: true })`);
+      await browser.press("Tab");
+      expect(await browser.evaluate('document.activeElement.matches(`.dag-graph-node[data-node="0"]:focus-visible`)')).toBe(true);
+      await capture("dag-keyboard");
+      for (let i = 0; i < 5; i++) await browser.press("Tab");
+      expect(await browser.evaluate('document.activeElement.matches(`.dag-graph-node[data-node="5"]:focus-visible`)')).toBe(true);
+      await browser.press("Enter");
+      expect(await browser.evaluate(`[
+        document.activeElement.closest("[data-selected-node]")?.dataset.selectedNode,
+        [...document.querySelectorAll("path[data-related]")].map(edge => edge.dataset.from + ":" + edge.dataset.to)
+      ]`)).toEqual(["5", ["0:5", "1:5", "2:5"]]);
+      // Reframe within the same scroll owners to capture the three inlets at the right edge.
+      await browser.evaluate(`(() => {
+        const map = document.querySelector(".dag-graph-map");
+        map.scrollTo({left: map.scrollWidth, top: 0, behavior: "instant"});
+        if (innerHeight <= 420) map.scrollIntoView({block: "start", behavior: "instant"});
+      })()`);
+      await capture("dag-fan-in");
       await clickAt(browser, ".dag-graph-node[data-node='1']");
       await visible(browser, ".dag-selected-node", "fixture/observed");
       expect(await browser.evaluate(`[
-        document.activeElement.matches(".dag-selected-node summary"),
+        document.activeElement.matches(${JSON.stringify(width === 390 ? ".dag-graph-node[data-node='1']" : ".dag-selected-node summary")}),
         [...document.querySelectorAll("path[data-related]")].map(edge => edge.dataset.from + ":" + edge.dataset.to)
       ]`)).toEqual([true, ["0:1", "1:5"]]);
+      if (width === 390) {
+        await clickAt(browser, ".dag-detail-open");
+        expect(await browser.evaluate(`document.activeElement.matches(".dag-selected-node summary")`)).toBe(true);
+      }
       expect(await browser.evaluate(`document.querySelector(".dag-selected-node").innerText`)).toContain(taskTitle!);
       expect(await browser.evaluate(`(() => {
         const detail = document.querySelector(".dag-selected-node");
@@ -408,6 +710,7 @@ for (const [width, height, theme] of [[1440, 900, "light"], [1440, 900, "dark"],
       }
       await clickAt(browser, refreshOutput, height !== 420);
       await visible(browser, ".task-output", "Inspecting the release archive.");
+      await visible(browser, ".task-output [role=status]", "Recent host records · Some content omitted");
       await visible(browser, agent, "fixture/output-observed");
       expect(await browser.evaluate(`document.activeElement.matches(${JSON.stringify(refreshOutput)})`)).toBe(true);
       await clickAt(browser, '[aria-label="Next page"]');
@@ -444,7 +747,12 @@ for (const motion of ["no-preference", "reduce"] as const) {
         getComputedStyle(document.querySelector("#runtime-dag")).animationName,
         getComputedStyle(document.querySelector(".dag-run .dag-content")).animationName
       ]`)).toEqual([motion === "reduce", "none", "none"]);
+      await browser.evaluate(`document.querySelector(".dag-graph-map").addEventListener("click", () => {
+        const detail = document.querySelector(".dag-selected-node");
+        window.selectionAnimations = detail.getAnimations({subtree:true}).map(animation => animation.effect.getTiming().iterations);
+      }, {once:true})`);
       await clickAt(browser, ".dag-graph-node[data-node='5']");
+      expect(await browser.evaluate("window.selectionAnimations")).toEqual(motion === "reduce" ? [] : [1]);
       const capture = async (name: string) => {
         const evidence = process.env.EXECUTION_LANE_EVIDENCE;
         if (!evidence || motion === "reduce") return;
@@ -486,7 +794,7 @@ for (const motion of ["no-preference", "reduce"] as const) {
         return [document.activeElement.id, flow.querySelector(".dag-graph-map").scrollLeft,
           [...flow.querySelectorAll(".dag-content, .dag-graph-map, .dag-selected-node .fold-body")]
             .every(element => getComputedStyle(element).animationName === "none"),
-          flow.getAnimations({subtree:true}).filter(animation => animation instanceof CSSAnimation).length];
+          flow.getAnimations({subtree:true}).length];
       })()`)).toEqual(["dag-canvas-back", previousLeft, true, 0]);
       await capture("dag-anchor-refreshed");
       if (motion === "reduce") await browser.press("Escape");
@@ -522,7 +830,8 @@ for (const size of [320, 400]) {
       const graph = await browser.evaluate<{
         edges: number[][]; directions: boolean[]; ys: number[]; states: string[];
         collapsed: boolean; outsideOverflow: boolean; localOverflow: boolean;
-        panelWidth: number; mapFits: boolean; firstNodeFits: boolean; privateText: boolean;
+        panelWidth: number; mapFits: boolean; firstNodeFits: boolean; crossWaveFits: boolean;
+        compactHeight: number; privateText: boolean;
       }>(`(() => {
         const map = document.querySelector(".dag-graph-map");
         const panel = document.querySelector("#details-dialog");
@@ -534,8 +843,11 @@ for (const size of [320, 400]) {
           directions: edges.map(path => {
             const length = path.getTotalLength();
             const marker = document.querySelector(path.getAttribute("marker-end").slice(4, -1));
+            const source = map.querySelector('[data-node="' + path.dataset.from + '"]');
+            const start = path.getPointAtLength(0);
             return marker?.getAttribute("orient") === "auto" &&
-              path.getPointAtLength(length).y > path.getPointAtLength(0).y;
+              Math.abs(start.y - source.offsetTop - source.offsetHeight) < 1 &&
+              path.getPointAtLength(length).y > start.y;
           }),
           ys: nodes.map(node => node.getBoundingClientRect().top),
           states: nodes.map(node => node.innerText),
@@ -547,6 +859,17 @@ for (const size of [320, 400]) {
           panelWidth: panel.getBoundingClientRect().width,
           mapFits: map.getBoundingClientRect().right <= panel.getBoundingClientRect().right,
           firstNodeFits: nodes[0].getBoundingClientRect().right <= map.getBoundingClientRect().right,
+          crossWaveFits: edges.filter(path => path.hasAttribute("data-cross-wave")).every(path => {
+            const bounds = path.getBBox();
+            const canvas = path.ownerSVGElement.getBoundingClientRect();
+            const headings = [...map.querySelectorAll(".dag-graph-wave")].map(heading => heading.getBoundingClientRect());
+            const length = path.getTotalLength();
+            return bounds.x >= 0 && canvas.left + bounds.x + bounds.width <= map.getBoundingClientRect().right &&
+              Array.from({length: 101}, (_, i) => path.getPointAtLength(length * i / 100)).every(point =>
+                headings.every(heading => point.x + canvas.left < heading.left || point.x + canvas.left > heading.right ||
+                  point.y + canvas.top < heading.top || point.y + canvas.top > heading.bottom));
+          }),
+          compactHeight: nodes[0].getBoundingClientRect().height,
           privateText: readout.textContent.includes("not projected into the DOM"),
         };
       })()`);
@@ -562,6 +885,8 @@ for (const size of [320, 400]) {
       expect(graph.localOverflow).toBe(true);
       expect(graph.mapFits).toBe(true);
       expect(graph.firstNodeFits).toBe(true);
+      expect(graph.crossWaveFits).toBe(true);
+      expect(graph.compactHeight).toBeLessThanOrEqual(104);
       expect(graph.privateText).toBe(false);
       if (process.env.OMO_DAG_GRAPH_EVIDENCE) {
         await Bun.write(`${process.env.OMO_DAG_GRAPH_EVIDENCE}/dag-graph-${size}.png`, await browser.screenshot());

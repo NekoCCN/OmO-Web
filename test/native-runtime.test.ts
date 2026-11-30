@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { projectTaskOutput } from "../src/native-runtime-task-output.ts";
 import { startApp } from "../src/server.ts";
 
 const owned = { status: "ownership_changed" };
@@ -789,5 +790,28 @@ realRuntime("reads two real Web bindings and seeded DAG/task records through iso
     console.log("Native runtime HTTP verified: Senpi 2026.11.23, two private stdio bindings, seeded read-only topology");
   } finally {
     try { await app?.stop(); } finally { await rm(root, { recursive: true, force: true }); }
+  }
+});
+
+test("task output keeps a genuine allowlisted tool failure marker and nothing else", () => {
+  const expected = { parent: "native-private-durable", taskId: "st_12345678", mode: "full" } as const;
+  const snapshot = { task_id: "st_12345678", parent_session_id: "native-private-durable", status: "completed" as const,
+    final_response: "Done" };
+  const projected = projectTaskOutput({ kind: "transcript", mode: "full", source: "event-log", truncated: false,
+    snapshot,
+    transcript: ["assistant: Working", "tool: read", "tool[error]: bash",
+      "tool[error]: exfiltrate", "assistant: After failure"].join("\n") }, expected);
+  expect(projected.status).toBe("ok");
+  if (projected.status !== "ok") throw new Error("projection must stay ok for a genuine failure marker");
+  // Final answer stays first; transcript order is unchanged; the unknown tool is dropped.
+  expect(projected.rows).toEqual([{ kind: "final", text: "Done" },
+    { kind: "assistant", text: "Working" },
+    { kind: "tool", text: "read" },
+    { kind: "tool", text: "bash", failed: true },
+    { kind: "assistant", text: "After failure" }]);
+  expect(projected.filtered).toBe(true);
+  expect(JSON.stringify(projected)).not.toContain("exfiltrate");
+  for (const row of projected.rows) {
+    if (row.kind !== "tool") expect(row).not.toHaveProperty("failed");
   }
 });

@@ -30,19 +30,21 @@ async function change(browser: Bun.WebView, id: string, value: string, event = "
   })()`);
 }
 
-async function withWorkbench(width: number, run: (browser: Bun.WebView, writes: { path: string; body: unknown }[]) => Promise<void>): Promise<void> {
+async function withWorkbench(width: number, run: (browser: Bun.WebView, writes: { path: string; body: unknown }[]) => Promise<void>,
+  sessionName?: string): Promise<void> {
   const built = await Bun.build({ entrypoints: ["src/web/app.ts"], target: "browser" });
   const bundle = built.outputs[0];
   if (!built.success || !bundle) throw new Error("Could not bundle the workbench");
   const writes: { path: string; body: unknown }[] = [];
-  const sessions = [...entries];
+  const sessions = entries.map(entry => sessionName && entry.id === "alpha" ? { ...entry, name: sessionName } : entry);
   const asset = (path: string) => () => new Response(Bun.file(`public/${path}`));
   using server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     routes: {
       "/": asset("index.html"),
       "/styles.css": asset("styles.css"), "/workbench.css": asset("workbench.css"),
-      "/tool-ledger.css": asset("tool-ledger.css"), "/dag-graph.css": asset("dag-graph.css"),
+    "/tool-ledger.css": asset("tool-ledger.css"), "/dag-graph.css": asset("dag-graph.css"),
+    "/agent-journal.css": asset("agent-journal.css"),
       "/icons.svg": asset("icons.svg"), "/app.js": () => new Response(bundle),
       "/api/bootstrap": () => Response.json({ sessions, workspaces: roots, fileBrowser: { platform: "posix" }, engine: { online: true } }),
       "/api/cli-history": request => Response.json({ available: true, sessions: roots.flatMap((cwd, i) =>
@@ -141,21 +143,128 @@ browserTest("Directory filtering and browsing leave the active conversation and 
   });
 }, 12000);
 
+browserTest("Audit: the 360→361 resize retains title space, real picker focus and the current draft", async () => {
+  const sessionName = "发布验收 · 界面预览";
+  const evidence = process.env.OMO_SHELL_AUDIT_EVIDENCE;
+  await withWorkbench(360, async (browser, writes) => {
+    await browser.resize(360, 640);
+    await browser.click("#open-navigation");
+    await openSession(browser, "alpha");
+    await browser.click("#prompt");
+    await browser.type("Draft survives the settings and resize.");
+    const read = () => browser.evaluate<{
+      width: number; title: string; free: number; natural: number; inView: boolean; hit: boolean;
+      focus: string; open: boolean; draft: string; footer: boolean; direction: string; touch: boolean;
+      trigger: number[]; panel: number[];
+    }>(`(async () => {
+      await document.fonts.ready;
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const trigger = document.querySelector("#preferences-button"), panel = document.querySelector("#workspace-preferences");
+      const button = trigger.getBoundingClientRect(), popover = panel.getBoundingClientRect();
+      const title = document.querySelector("#session-title"), range = new Range();
+      range.selectNodeContents(title);
+      return { width: innerWidth, title: title.innerText, free: title.clientWidth, natural: range.getBoundingClientRect().width,
+        inView: popover.left >= 0 && popover.right <= innerWidth && popover.top >= 0 && popover.bottom <= innerHeight,
+        hit: trigger.contains(document.elementFromPoint(button.x + button.width / 2, button.y + button.height / 2)),
+        focus: document.activeElement.id, open: panel.matches(":popover-open"), draft: document.querySelector("#prompt").value,
+        footer: !!trigger.closest("#compact-preferences-slot"), touch: button.width >= 44 && button.height >= 44,
+        trigger: [button.x, button.y, button.width, button.height], panel: [popover.x, popover.y, popover.width, popover.height],
+        direction: popover.bottom <= button.top ? "up" : popover.top >= button.bottom ? "down" : "overlap" };
+    })()`);
+    await browser.click("#preferences-button");
+    await browser.press("Tab");
+    const before = await read();
+    expect(before).toMatchObject({ width: 360, title: sessionName, focus: "language-select", open: true, footer: true,
+      direction: "up", draft: "Draft survives the settings and resize." });
+    if (evidence) await Bun.write(`${evidence}/360-resize-before.png`, await browser.screenshot());
+    await browser.resize(361, 640);
+    const after = await read();
+    expect(after).toEqual({ ...before, width: 361, free: after.free, trigger: after.trigger, panel: after.panel });
+    expect(after.free).toBeGreaterThanOrEqual(before.free);
+    expect(after.free).toBeGreaterThanOrEqual(Math.ceil(after.natural));
+    if (evidence) await Bun.write(`${evidence}/361-resize-after.png`, await browser.screenshot());
+    await browser.press("Escape");
+    expect(await read()).toMatchObject({ focus: "preferences-button", open: false, draft: before.draft });
+    const samples = [];
+    for (const [width, height] of [[320, 640], [360, 640], [361, 640], [390, 844], [1440, 900]] as const) {
+      await browser.resize(width, height);
+      expect(await read()).toMatchObject({ width, footer: width <= 390 });
+      for (const theme of ["light", "dark"]) {
+        await browser.click("#preferences-button");
+        await change(browser, "theme", theme);
+        const sample = await read();
+        expect(sample).toMatchObject({ width, title: sessionName, focus: "theme", open: true, inView: true, hit: true, draft: before.draft });
+        expect(sample.direction).toBe(sample.footer ? "up" : "down");
+        if (width <= 760) expect(sample.touch).toBe(true);
+        if (width >= 360) expect(sample.free).toBeGreaterThanOrEqual(Math.ceil(sample.natural));
+        if (evidence) await Bun.write(`${evidence}/${width}-${theme}-preferences.png`, await browser.screenshot());
+        await browser.press("Escape");
+        const closed = await read();
+        expect(closed).toMatchObject({ open: false, focus: "preferences-button", draft: before.draft });
+        if (evidence) await Bun.write(`${evidence}/${width}-${theme}-shell.png`, await browser.screenshot());
+        samples.push({ width, theme, open: sample, closed });
+      }
+    }
+    await browser.resize(390, 844);
+    const long = await read();
+    await browser.click("#open-navigation");
+    await openSession(browser, "beta");
+    const short = await read();
+    expect(long).toMatchObject({ footer: true, draft: before.draft });
+    expect(short).toMatchObject({ footer: false, draft: "", title: entries[1]!.name });
+    await browser.click("#open-navigation");
+    await openSession(browser, "alpha");
+    expect(await read()).toMatchObject({ footer: true, draft: before.draft, title: sessionName });
+    expect(writes).toEqual([]);
+    if (evidence) await Bun.write(`${evidence}/preferences-geometry.json`, JSON.stringify({ before, after, samples, long, short }, null, 2));
+  }, sessionName);
+}, 20_000);
+
 browserTest("Changing UI language keeps the session and does not translate its content", async () => {
-  for (const width of process.env.OMO_SESSION_LOCALE_EVIDENCE ? [1440, 320] : [1440]) {
+  for (const width of [1440, 320]) {
     await withWorkbench(width, async browser => {
       const mobile = width < 760;
       if (mobile) await browser.click("#open-navigation");
       await openSession(browser, "alpha");
+      const openPreferences = async () => {
+        await browser.click("#preferences-button");
+        await waitFor(browser, 'document.querySelector("#workspace-preferences").matches(":popover-open")');
+      };
       await change(browser, "prompt", "Don't discard this", "input");
-      if (mobile) await browser.click("#open-navigation");
+      await openPreferences();
+      expect(await browser.evaluate(`(() => {
+        const trigger = document.querySelector("#preferences-button");
+        const panel = document.querySelector("#workspace-preferences");
+        const button = trigger.getBoundingClientRect(), box = panel.getBoundingClientRect();
+        return [
+          document.querySelector("#navigation").contains(panel),
+          document.activeElement.id,
+          box.left >= 0 && box.right <= innerWidth,
+          (innerWidth <= 360 ? box.bottom <= button.top : box.top >= button.bottom) && Math.abs(box.right - button.right) < 2,
+          document.elementFromPoint(button.x + button.width / 2, button.y + button.height / 2)?.closest("button") === trigger,
+          document.documentElement.scrollWidth === innerWidth,
+        ];
+      })()`)).toEqual([false, "theme", true, true, true, true]);
+      const appearance = async (mode: string) => {
+        await change(browser, "theme", mode);
+        expect(await browser.evaluate(`localStorage.getItem("omo-web-theme")`)).toBe(mode);
+      };
+      await appearance("dark");
+      expect(await browser.evaluate(`getComputedStyle(document.querySelector("#preferences-button .preference-moon")).display`)).not.toBe("none");
+      await appearance("light");
+      expect(await browser.evaluate(`getComputedStyle(document.querySelector("#preferences-button .preference-sun")).display`)).not.toBe("none");
+      await appearance("system");
       await change(browser, "language-select", "en");
       expect(await browser.evaluate(`[document.documentElement.lang, document.querySelector("#prompt").value, document.querySelector("#language-feedback").hidden]`))
         .toEqual(["zh-CN", "Don't discard this", false]);
-      if (mobile) await browser.click("#close-navigation");
+      await browser.press("Escape");
+      expect(await browser.evaluate(`[
+        document.querySelector("#workspace-preferences").matches(":popover-open"),
+        document.activeElement.id, document.querySelector("#details-dialog").open
+      ]`)).toEqual([false, "preferences-button", !mobile]);
       await change(browser, "prompt", "", "input");
       const switchTo = async (locale: string) => {
-        if (mobile) await browser.click("#open-navigation");
+        await openPreferences();
         const loaded = Promise.withResolvers<void>();
         browser.onNavigated = () => loaded.resolve();
         await change(browser, "language-select", locale);
@@ -181,6 +290,9 @@ browserTest("Changing UI language keeps the session and does not translate its c
       const evidence = process.env.OMO_SESSION_LOCALE_EVIDENCE;
       if (evidence) {
         await Bun.write(`${evidence}/${width}-english.png`, await browser.screenshot());
+        await openPreferences();
+        await Bun.write(`${evidence}/${width}-preferences-light.png`, await browser.screenshot());
+        await browser.press("Escape");
         if (mobile) {
           await browser.click("#open-navigation");
           await browser.evaluate(`Promise.allSettled(document.getAnimations().map(animation => animation.finished))`);
@@ -197,9 +309,10 @@ browserTest("Changing UI language keeps the session and does not translate its c
       }
       if (mobile) await browser.click("#details-dialog [data-close]");
       if (evidence) {
-        if (mobile) await browser.click("#open-navigation");
-        await change(browser, "theme", "dark");
-        if (mobile) await browser.click("#close-navigation");
+        await openPreferences();
+        await appearance("dark");
+        await Bun.write(`${evidence}/${width}-preferences-dark.png`, await browser.screenshot());
+        await browser.press("Escape");
         await Bun.write(`${evidence}/${width}-english-dark.png`, await browser.screenshot());
       }
       await switchTo("zh-CN");

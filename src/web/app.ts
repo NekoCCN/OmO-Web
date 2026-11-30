@@ -15,6 +15,7 @@ import { renderCapabilities, renderLocalCompatibility } from "./capabilities.ts"
 import { canShowSnapshot, renderJournal, renderRuntimePane, runtimeTaskIndex } from "./runtime-summary.ts";
 import type { DagRuntimeOptions } from "./runtime-summary.ts";
 import { createTaskOutput } from "./task-output.ts";
+import { floatingTaskReader } from "./task-reader.ts";
 import { createTaskControls } from "./task-controls.ts";
 import { focusExecution, revealDagNode } from "./dag-readout.ts";
 import { dagNodeLabel } from "./dag-graph.ts";
@@ -372,6 +373,44 @@ function startTheme(): void {
   apply();
 }
 
+function startPreferences(): void {
+  const trigger = btn("preferences-button");
+  const panel = box("workspace-preferences");
+  const composer = box("composer-shell");
+  const slot = box("compact-preferences-slot");
+  const title = box("session-title");
+  const actions = panel.parentElement!;
+  const head = actions.parentElement!;
+  const name = new Range();
+  const place = () => {
+    const open = panel.matches(":popover-open");
+    if (open && !composer.hidden) return;
+    const inFooter = trigger.parentElement === slot;
+    const hasActions = [...actions.children].some(node => node instanceof HTMLButtonElement && node.offsetWidth > 0);
+    const gap = hasActions ? parseFloat(getComputedStyle(actions).columnGap) : 0;
+    // Compute the header budget with the trigger present, regardless of where it is now.
+    const available = title.getBoundingClientRect().width - (inFooter ? trigger.offsetWidth + gap : 0);
+    name.selectNodeContents(title);
+    const compact = !composer.hidden && name.getBoundingClientRect().width > available;
+    if (compact === inFooter) return;
+    const refocus = document.activeElement === trigger || panel.contains(document.activeElement);
+    if (open) panel.hidePopover();
+    if (compact) slot.append(trigger);
+    else panel.before(trigger);
+    if (refocus) trigger.focus({ preventScroll: true });
+  };
+  trigger.addEventListener("click", () => trigger.focus({ preventScroll: true }));
+  panel.addEventListener("toggle", place);
+  const sizes = new ResizeObserver(place);
+  sizes.observe(head);
+  for (const control of actions.querySelectorAll("button")) if (control !== trigger) sizes.observe(control);
+  const changes = new MutationObserver(place);
+  changes.observe(composer, { attributes: true, attributeFilter: ["hidden"] });
+  changes.observe(title, { childList: true });
+  void document.fonts.ready.then(place);
+  place();
+}
+
 function startLanguage(): void {
   const select = sel("language-select");
   const feedback = box("language-feedback");
@@ -577,6 +616,7 @@ function renderWorkspace(): void {
 }
 
 function leaveCurrentView(): void {
+  taskReader.close();
   if (current) {
     current.reads.abort();
     invalidateHistory(current);
@@ -1284,6 +1324,7 @@ function renderHeading(name: string, cwd: string): void {
   notice(path, cwd);
   path.title = cwd;
   notice(box("session-path-short"), cwd ? workspaceLabel(cwd) : "");
+  box("session-path-preview").hidden = !cwd;
   btn("session-path-trigger").hidden = !cwd;
   if (follow.active && cwd) path.dataset.workspaceLabel = workspaceLabel(cwd);
   else delete path.dataset.workspaceLabel;
@@ -2604,6 +2645,14 @@ let branchData: Wire | undefined;
 let memoryData: Wire | undefined;
 let nativeData: { tasks: Wire; dag: Wire; memory: Wire; taskIndex: ReturnType<typeof runtimeTaskIndex>; snapshot?: Wire } | undefined;
 const taskOutput = createTaskOutput();
+const taskReaderDialog = dialog("task-reader-dialog");
+const taskReader = floatingTaskReader(taskReaderDialog, box("task-reader-title"), box("task-reader-model"),
+  box("task-reader-content"), btn("task-reader-close"), compactInspector,
+  () => {
+    const tab = inspector.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    return tab?.getClientRects().length ? tab : btn("details-button").hidden ? box("conversation") : btn("details-button");
+  });
+taskReaderDialog.addEventListener("close", syncDetailsPresentation);
 const taskControls = createTaskControls();
 const canManageTask = (path: string) => Boolean(current &&
   current.status === "ready" && current.session.active && !current.session.archived && connection === "online" &&
@@ -2672,6 +2721,7 @@ function resetRuntimeHistories(): void {
 function invalidateNativeBinding(): void {
   background.unavailable();
   taskOutput.reset();
+  taskReader.close();
   taskControls.reset();
   runtimeRequest?.abort();
   dagRequest?.abort();
@@ -3242,6 +3292,7 @@ function renderNativeDetails(view: View): void {
   const snapshot = fallback ? data.snapshot ?? "waiting" : undefined;
   const targets = taskDagTargets();
   taskOutput.keep(key => data.taskIndex.has(key));
+  taskReader.keep(key => data.taskIndex.has(key));
   taskControls.keep(key => data.taskIndex.has(key));
   const active = document.activeElement;
   const outputFocus = active instanceof HTMLElement && active.closest("#runtime-subagent .task-output") ? active : undefined;
@@ -3254,10 +3305,13 @@ function renderNativeDetails(view: View): void {
       () => current === view && canManageTask(path) && nativeData?.taskIndex.has(key) === true,
       (action, signal) => api.request(`${path}/background/actions`, action, signal, 200),
       () => { if (current === view && nativePanel() === "tasks") loadNativeDetails(view); });
-    taskOutput.bind(key, detail, host, actions, setModel, async (key, cursor, request) => {
+    const readOutput = async (key: string, cursor: string | undefined, request: AbortSignal) => {
       const signal = AbortSignal.any([request, AbortSignal.timeout(28_000)]);
       const query = cursor ? `?${new URLSearchParams({ cursor })}` : "";
       return api.request(`${sessionPath(view.session.id)}/native-runtime/task/${key}/output${query}`, undefined, signal);
+    };
+    taskOutput.bind(key, detail, host, actions, setModel, readOutput, (trigger, keyboard) => {
+      if (current === view && nativeData?.taskIndex.has(key)) taskReader.open(key, trigger, readOutput, keyboard);
     });
   } }));
   if (outputFocus?.getClientRects().length && document.activeElement === document.body) outputFocus.focus({ preventScroll: true });
@@ -3429,8 +3483,17 @@ function listen(): void {
   };
   document.addEventListener("click", dismissOptionsOutside);
   document.addEventListener("focusin", dismissOptionsOutside);
+  const workbenchEscape = (event: KeyboardEvent) => event.key === "Escape" && !event.defaultPrevented &&
+    !event.isComposing && !document.querySelector("dialog:modal, #workspace-preferences:popover-open");
   document.addEventListener("keydown", event => {
-    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || document.querySelector("dialog:modal")) return;
+    // The non-modal reader is above the workbench even when focus is outside it.
+    if (workbenchEscape(event) && taskReader.dismiss()) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }, true);
+  document.addEventListener("keydown", event => {
+    if (!workbenchEscape(event)) return;
     if (navOpen) toggleNav(false, true);
     else if (optionsOpen()) {
       setComposeOptions(false);
@@ -3468,6 +3531,8 @@ function listen(): void {
   btn("session-path-trigger").addEventListener("click", () => {
     const cwd = box("session-path").textContent;
     if (!cwd || pathDialog.open) return;
+    const title = box("session-title");
+    notice(box("session-path-session"), title.scrollWidth > title.clientWidth ? title.textContent ?? "" : "");
     box("session-path-full").textContent = cwd;
     notice(box("session-path-status"));
     pathDialog.showModal();
@@ -3682,6 +3747,7 @@ function listen(): void {
 }
 
 startTheme();
+startPreferences();
 startLanguage();
 listen();
 void bootstrap();
