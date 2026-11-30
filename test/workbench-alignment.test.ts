@@ -372,7 +372,7 @@ for (const [width, height, docked, compact] of [
       }
       await captureAlignment(browser, `alignment-${width}x${height}`);
       const layout = await browser.evaluate<{
-        titleFits: boolean; toolbarRows: number; metaRows: number; options: boolean; model: boolean;
+        approvalAbsent: boolean; titleFits: boolean; toolbarRows: number; metaRows: number; options: boolean; model: boolean;
         titleX: number; ledgerX: number; editorX: number; hasTrace: boolean; transcript: number;
         accessibleActions: boolean; touch: boolean; pageOverflow: [number, number]; overflowingShells: string[];
       }>(`(() => {
@@ -380,10 +380,11 @@ for (const [width, height, docked, compact] of [
         const rect = selector => find(selector).getBoundingClientRect();
         const shown = selector => Boolean(find(selector).getClientRects().length);
         const title = find("#session-title");
-        const controls = ["#compose-options-button", "#model", "#thinking", "#prompt-mode", "#approval", "#attach", "#send"];
+        const controls = ["#compose-options-button", "#model", "#thinking", "#prompt-mode", "#attach", "#send"];
         const header = ["#open-navigation", "#rail-toggle", "#details-button", "#web-branch-button", "#manage-button"];
         const rows = selectors => new Set(selectors.filter(shown).map(selector => Math.round(rect(selector).top + rect(selector).height / 2))).size;
         return {
+          approvalAbsent: !find("#approval"),
           titleFits: title.clientHeight <= parseFloat(getComputedStyle(title).lineHeight) + 1 && title.scrollWidth <= title.clientWidth,
           toolbarRows: rows(controls),
           metaRows: rows(["#current-todo", "#command-mode"]),
@@ -403,6 +404,7 @@ for (const [width, height, docked, compact] of [
       })()`);
       const directory = process.env.OMO_WORKBENCH_ALIGNMENT_EVIDENCE;
       if (directory) await Bun.write(`${directory}/alignment-${width}x${height}.json`, JSON.stringify(layout, null, 2));
+      expect(layout.approvalAbsent).toBe(true);
       expect(layout.titleFits).toBe(true);
       expect(layout.toolbarRows).toBe(1);
       expect(layout.metaRows).toBe(1);
@@ -601,7 +603,7 @@ browserTest("Audit: localized desktop actions show distinct complete Chinese lab
   });
 });
 
-browserTest("320px keeps stop, steer, attachment, approval and options reachable on one row", async () => {
+browserTest("320px keeps stop, steer, attachment and options reachable on one row", async () => {
   await workbench(320, 640, async (browser, actions) => {
     await browser.click("#prompt");
     await browser.type("先保留草稿");
@@ -614,7 +616,7 @@ browserTest("320px keeps stop, steer, attachment, approval and options reachable
     expect(await browser.evaluate(`document.activeElement.id`)).toBe("compose-options-button");
     await captureAlignment(browser, "busy-steer-320x640");
     const toolbar = await browser.evaluate<{ sameRow: boolean; reachable: boolean; labels: string[] }>(`(() => {
-      const controls = ["#compose-options-button", "#approval", "#attach", "#stop", "#send"]
+      const controls = ["#compose-options-button", "#attach", "#stop", "#send"]
         .map(id => document.querySelector(id));
       const boxes = controls.map(control => control.getBoundingClientRect());
       return {

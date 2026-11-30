@@ -86,13 +86,18 @@ const invalidPath = () => new WebError(400, "invalid_workspace", "请选择有�
 const refused = () => new WebError(403, "workspace_refused", "此工作目录未获授权或已不可用。");
 const stale = () => new WebError(409, "workspace_confirmation_stale", "目录确认已失效，请重新选择。");
 
+export type WorkspacePurpose = "workspace" | "browse";
 type Directory = NonNullable<Awaited<ReturnType<typeof canonicalDirectory>>>;
 type Entry = { readonly name: string; readonly path: string; readonly kind: "directory" | "file" };
-type Pending = { readonly directory: Directory; readonly expiresAt: number };
+type Pending = { readonly directory: Directory; readonly expiresAt: number; readonly purpose: WorkspacePurpose };
 
-/** Stable identity of an exact local directory, not a sandbox for the native runtime. */
+/** Stable identity of an exact local directory, not a sandbox for the native runtime.
+ * Workspace roots authorize inspecting and launching native sessions at the exact
+ * directory. Browse roots only authorize listing that directory's subtree; they
+ * never appear in paths() and never satisfy exact() for inspection or launch. */
 export class WorkspaceAccess {
   readonly #roots = new Map<string, string>();
+  readonly #browseRoots = new Map<string, string>();
   readonly #launchRoots: ReadonlyMap<string, string>;
   readonly #pending = new Map<string, Pending>();
 
@@ -135,11 +140,35 @@ export class WorkspaceAccess {
     return roots.filter((_, i) => keys[i] !== undefined);
   }
 
-  async prepare(input: string) {
+  async browseExact(path: string): Promise<string | undefined> {
+    const key = this.#browseRoots.get(path);
+    if (key === undefined) return undefined;
+    const current = await canonicalDirectory(path);
+    if (this.#browseRoots.get(path) !== key) return undefined;
+    if (current?.key === key) return key;
+    this.#browseRoots.delete(path);
+    return undefined;
+  }
+
+  private async browseableRoot(path: string): Promise<Directory | undefined> {
+    for (const root of [...this.#roots.keys(), ...this.#browseRoots.keys()]) {
+      if (!contains(root, path, true)) continue;
+      const key = await this.exact(root) ?? await this.browseExact(root);
+      if (key !== undefined) return { path: root, key };
+    }
+    return undefined;
+  }
+
+  async prepare(input: string, purpose: WorkspacePurpose = "workspace") {
+    if (purpose !== "workspace" && purpose !== "browse") throw invalidPath();
     const path = nativePath(input);
     const directory = path && await canonicalDirectory(path, true);
     if (!directory) throw invalidPath();
-    if (await this.exact(directory.path) === directory.key) {
+    if (purpose === "workspace") {
+      if (await this.exact(directory.path) === directory.key) {
+        return { status: "authorized", path: directory.path, workspaces: await this.paths() } as const;
+      }
+    } else if (await this.browseableRoot(directory.path)) {
       return { status: "authorized", path: directory.path, workspaces: await this.paths() } as const;
     }
     const now = Date.now();
@@ -151,7 +180,7 @@ export class WorkspaceAccess {
     }
     const confirmation = randomUUID();
     const expiresAt = now + CONFIRMATION_MS;
-    this.#pending.set(confirmation, { directory, expiresAt });
+    this.#pending.set(confirmation, { directory, expiresAt, purpose });
     return { status: "confirmation_required", path: directory.path, confirmation, expiresAt } as const;
   }
 
@@ -163,6 +192,10 @@ export class WorkspaceAccess {
     const { path, key } = pending.directory;
     await this.paths();
     if ((await canonicalDirectory(path))?.key !== key || pending.expiresAt <= Date.now()) throw stale();
+    if (pending.purpose === "browse") {
+      this.#browseRoots.set(path, key);
+      return { path, workspaces: [...this.#roots.keys()], purpose: "browse" as const };
+    }
     this.#roots.set(path, key);
     return { path, workspaces: [...this.#roots.keys()] };
   }
@@ -170,21 +203,24 @@ export class WorkspaceAccess {
   async browse(input: string) {
     const requested = nativePath(input);
     if (!requested) throw invalidPath();
-    const roots = [...this.#roots.keys()].filter(root => contains(root, requested, true)).sort((a, b) => a.length - b.length);
+    const roots = [...this.#roots.keys(), ...this.#browseRoots.keys()]
+      .filter(root => contains(root, requested, true)).sort((a, b) => a.length - b.length);
     for (const path of roots) {
-      const key = await this.exact(path);
+      const key = await this.exact(path) ?? await this.browseExact(path);
       if (key === undefined) continue;
       const target = await canonicalDirectory(requested, true);
       if (!target || !contains(path, target.path)) throw refused();
       const entries = await this.#list({ path, key }, target);
-      const parent = samePath(path, target.path) ? null : dirname(target.path);
+      const up = dirname(target.path);
+      const parent = samePath(up, target.path) ? null : up;
       return { path: target.path, parent, ...entries };
     }
     throw refused();
   }
 
   async #verify(root: Directory, target: Directory) {
-    if (await this.exact(root.path) !== root.key || (await canonicalDirectory(target.path))?.key !== target.key) {
+    const liveKey = await this.exact(root.path) ?? await this.browseExact(root.path);
+    if (liveKey !== root.key || (await canonicalDirectory(target.path))?.key !== target.key) {
       throw refused();
     }
   }

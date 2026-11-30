@@ -161,7 +161,6 @@ function activity(data: Wire, state: Wire, speed?: GenerationSpeed): HTMLElement
       [tr("缓存累计命中率", "Cumulative cache hit rate"), formatRate(cumulative) || (cache.status === "ok" ? NO_NUMBER : NO_SIGNAL)],
     ]),
     metricGroup(tr("其他设置", "Other settings"), [
-      [tr("权限预设", "Permission preset"), str(settings.effectivePermissionPreset) || str(settings.permissionPreset) || NO_SIGNAL],
       [tr("自动压缩", "Auto-compaction"), bool(settings.autoCompactionEnabled) || NO_SIGNAL],
     ]),
     metricGroup(tr("流量与费用", "Usage and cost"), [

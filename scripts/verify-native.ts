@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startApp } from "../src/server.ts";
@@ -10,11 +10,9 @@ const profile = join(directory, "profile");
 const workspace = join(directory, "workspace");
 const answer = "Native RPC stream verified.";
 const modelId = "web-smoke";
-const permissionMarker = "Please test the write approval flow.";
 const cliMarker = "CLI history smoke test.";
 const commandMarker = "Native template expansion for workbench smoke.";
 const compactMarker = "Keep the isolated compaction verification marker.";
-const blockedFile = join(workspace, "should-not-exist.txt");
 let received = 0;
 let expandedCommand = false;
 let compactInstructionsSeen = false;
@@ -32,16 +30,6 @@ const provider = Bun.serve({
       id: "chatcmpl-web-smoke", object: "chat.completion.chunk", created: 1795460000, model: modelId,
       choices: [{ index: 0, delta, finish_reason }],
     })}\n\n`;
-    if (JSON.stringify(params.messages.at(-1)).includes(permissionMarker)) {
-      const write = params.tools.find((tool: { function: { name: string } }) => tool.function.name === "write");
-      assert(write, "The real engine must publish its write tool");
-      const pathKey = Object.hasOwn(write.function.parameters.properties, "path") ? "path" : "file_path";
-      return new Response(data({ role: "assistant", tool_calls: [{
-        index: 0, id: "call_web_smoke_write", type: "function",
-        function: { name: "write", arguments: JSON.stringify({ [pathKey]: blockedFile, content: "not approved" }) },
-      }] }, null) + data({}, "tool_calls") + "data: [DONE]\n\n",
-      { headers: { "Content-Type": "text/event-stream" } });
-    }
     return new Response(data({ role: "assistant", content: "Native RPC " }, null)
       + data({ content: "stream verified." }, null) + data({}, "stop") + "data: [DONE]\n\n",
     { headers: { "Content-Type": "text/event-stream" } });
@@ -115,37 +103,22 @@ try {
   assert(wire.includes(answer), "Expected the final text in the stream");
   assert.equal(received, 1);
   const initial = await first.get(path);
-  assert.equal(initial.state.permissionPreset, "ask");
+  assert(!Object.hasOwn(initial.state, "permissionPreset"), "Web must not project a permission preset");
+  assert(!Object.hasOwn(initial.state, "effectivePermissionPreset"), "Web must not project an effective preset");
   assert(initial.messages.some((m: { role: string; content: { text?: string }[] }) =>
     m.role === "assistant" && m.content.some(block => block.text === answer)));
+  const presetAction = await first.post(`${path}/actions`, { action: "preset", preset: "auto" }, 400);
+  assert(presetAction, "Preset action must be rejected");
+  const messages = initial.messages;
 
-  const approvalEvents = await fetch(`${first.origin}/api/events`, { signal: AbortSignal.timeout(20_000) });
-  const approvalReader = approvalEvents.body?.pipeThrough(new TextDecoderStream()).getReader();
-  assert(approvalReader);
   let approvalWire = "";
-  async function readUntil(reader: NonNullable<typeof approvalReader>, marker: string) {
+  async function readUntil(reader: ReadableStreamDefaultReader<string>, marker: string) {
     while (!approvalWire.includes(marker)) {
       const chunk = await reader.read();
       assert(!chunk.done, `Expected ${marker} before the stream closed`);
       approvalWire += chunk.value;
     }
   }
-  try {
-    await first.post(`${path}/actions`, { action: "prompt", message: permissionMarker });
-    await readUntil(approvalReader, '"type":"extension_ui_request"');
-    const pending = await first.get(path);
-    const approval = pending.state.pendingDialogs.find((entry: { method: string }) => entry.method === "select");
-    assert(approval?.options.includes("Deny"), "Expected an explicit native approval");
-    await first.post(`${path}/actions`, { action: "answer", requestId: approval.id, value: "not an offered choice" }, 400);
-    await first.post(`${path}/actions`, { action: "answer", requestId: approval.id, value: "Deny" });
-    await readUntil(approvalReader, '"type":"agent_settled"');
-    await assert.rejects(access(blockedFile), { code: "ENOENT" });
-  } finally {
-    await approvalReader.cancel();
-  }
-  const messages = (await first.get(path)).messages;
-  assert(messages.some((m: { role: string; content: { text?: string }[] }) =>
-    m.role === "assistant" && m.content.some(block => block.text === answer)));
   await first.post(`${path}/actions`, { action: "rename", name: "Native persisted" });
   await first.post(`${path}/actions`, { action: "archive", enabled: true });
   await first.connection.stop();
@@ -191,7 +164,7 @@ try {
   assert(cliSnapshot.messages.some((m: { role: string; content: { text?: string }[] }) =>
     m.role === "assistant" && m.content.some(block => block.text === answer)));
   assert(!(await later.get("/api/sessions")).sessions.some((row: { name: string }) => row.name === "CLI smoke history"));
-  console.log(`NATIVE PASS · ${later.boot.engine.version} · stream, explicit tool denial, restart and resume, template execution, manual compaction, CLI-created read-only history`);
+  console.log(`NATIVE PASS · ${later.boot.engine.version} · stream, no approval override, restart and resume, template execution, manual compaction, CLI-created read-only history`);
 } finally {
   await app?.stop();
   await provider.stop(true);

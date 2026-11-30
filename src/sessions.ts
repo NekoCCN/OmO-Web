@@ -311,7 +311,6 @@ export class Sessions {
     const fields: WireObject = {
       cwd: row.cwd,
       ...(sessionPath === undefined ? {} : { sessionPath }),
-      permissionPreset: "ask",
       kind: "interactive",
       retain_on_disconnect: true,
       auto_title: false,
@@ -339,12 +338,6 @@ export class Sessions {
         }
         throw new WebError(502, "resume_unverified", "OmO 返回的会话身份与来源不一致，未打开该会话。");
       }
-    }
-    if (result.permissionPreset !== "ask" || result.permissionPresetStatus !== "applied") {
-      if (bound === undefined || (result.attached !== true && !trackedElsewhere)) {
-        await this.engine.requestExisting("close_session", { sessionId: route }).catch(() => undefined);
-      }
-      throw new WebError(409, "permission_mode_unconfirmed", "OmO 未确认 ask 权限模式，未开放该会话。");
     }
     if (opts.nativePlaced !== undefined) {
       const bucket = join(opts.nativePlaced.profileDir, "sessions", sessionDirName(row.cwd));
@@ -1429,8 +1422,7 @@ export class Sessions {
     return {
       stats: pick(stats, ["userMessages", "assistantMessages", "toolCalls", "toolResults", "totalMessages", "tokens", "cost", "contextUsage", "failures"]),
       state: safeState && {
-        ...pick(safeState, ["model", "thinkingLevel", "thinkingLevelSource", "fastMode", "autoCompactionEnabled",
-          "permissionPreset", "effectivePermissionPreset"]),
+        ...pick(safeState, ["model", "thinkingLevel", "thinkingLevelSource", "fastMode", "autoCompactionEnabled"]),
         ...(typeof pendingCount === "number" && Number.isSafeInteger(pendingCount) && pendingCount >= 0
           ? { pendingMessageCount: pendingCount } : {}),
         contextUsage: pick(safeState.contextUsage, ["tokens", "contextWindow", "percent"]),
@@ -1558,30 +1550,6 @@ export class Sessions {
         break;
       case "model":
       case "thinking": await this.#changeModelOptions(id, action); break;
-      case "preset": {
-        // Per-session preset only: open_session always pins ask, so every
-        // reopen/ownership change reverts to ask until the user explicitly
-        // switches again. Never touches the global profile or project trust
-        // flags (`--no-approve` stays a launch-level project-trust setting).
-        if (action.preset === "auto" && !this.engine.capabilities.has("permission_preset_auto")) {
-          throw new WebError(409, "unsupported", "此 OmO 版本不支持自动批准。");
-        }
-        const applied = record(await request("set_permission_preset", { permissionPreset: action.preset }));
-        if (applied.permissionPreset !== action.preset || applied.permissionPresetStatus !== "applied") {
-          throw new WebError(502, "preset_unconfirmed", "OmO 未确认审批模式，请刷新检查生效状态。");
-        }
-        const current = state(await request("get_state"));
-        const effective = current.effectivePermissionPreset;
-        if (effective !== action.preset) {
-          throw new WebError(502, "preset_unconfirmed", "OmO 未确认请求的审批模式已生效，请刷新检查。");
-        }
-        // Structured questions stay explicit under every preset: pendingQuestions
-        // is still projected and the answer path still requires `answers` for
-        // method question (see case "answer"). Secret/private prompts never
-        // reach the browser (see dialog()).
-        result = { preset: effective };
-        break;
-      }
       case "fast": await request("set_fast_mode", { enabled: action.enabled }); break;
       case "autoCompaction": await request("set_auto_compaction", { enabled: action.enabled }); break;
       case "compact": {

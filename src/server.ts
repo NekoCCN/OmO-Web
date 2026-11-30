@@ -50,7 +50,7 @@ const LIVE_TRANSCRIPT_EVENTS = new Set([
   "tool_execution_start", "tool_execution_update", "tool_execution_end",
 ]);
 const encoder = new TextEncoder();
-const workspacePath = z.strictObject({ path: z.string().min(1).max(4096) });
+const workspacePath = z.strictObject({ path: z.string().min(1).max(4096), purpose: z.enum(["workspace", "browse"]).optional() });
 const workspaceDecision = z.strictObject({ confirmation: z.uuid(), allow: z.boolean() });
 const cliLiveActions = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("connect") }),
@@ -432,8 +432,8 @@ export async function startApp(settings: AppSettings) {
         const { path } = workspacePath.parse(await payload(request));
         return apiJson(await workspaces.browse(path));
       } else if (pathname === "/api/workspaces/prepare") {
-        const { path } = workspacePath.parse(await payload(request));
-        return json(await workspaces.prepare(path));
+        const { path, purpose } = workspacePath.parse(await payload(request));
+        return json(await workspaces.prepare(path, purpose ?? "workspace"));
       } else if (pathname === "/api/workspaces/confirm") {
         const { confirmation, allow } = workspaceDecision.parse(await payload(request));
         return json(await workspaces.confirm(confirmation, allow));

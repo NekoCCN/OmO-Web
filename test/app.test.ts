@@ -91,10 +91,13 @@ describe("local Web bridge", () => {
     const path = `/api/sessions/${id}`;
     const response = await fetch(`${client.origin}${path}`);
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      session: { id, active: true }, state: { permissionPreset: "ask", pendingDialogs: [{ id: "synthetic-confirm", method: "confirm" }] },
+    const snapshot = await response.json();
+    expect(snapshot).toMatchObject({
+      session: { id, active: true }, state: { pendingDialogs: [{ id: "synthetic-confirm", method: "confirm" }] },
       messages: [], transcript: { status: "unavailable" },
     });
+    expect(Object.hasOwn(snapshot.state, "permissionPreset")).toBe(false);
+    expect(Object.hasOwn(snapshot.state, "effectivePermissionPreset")).toBe(false);
     expect((await fetch(`${client.origin}/api/sessions/${other}`)).status).toBe(200);
     expect((await client.post(`${path}/actions`, { action: "rename", name: "After read limit" })).status).toBe(200);
     const after = await (await fetch(`${client.origin}${path}`)).json();

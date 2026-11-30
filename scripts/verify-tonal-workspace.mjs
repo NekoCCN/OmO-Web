@@ -330,7 +330,7 @@ try {
   await capture("phone-approval-actions");
   await click("#compose-options-button");
   await visible("#model");
-  await visible("#approval");
+  assert.equal(await page.evaluate(() => document.querySelector("#approval")), null);
   await page.locator("#compose-options-button").press("Escape");
   assert.equal(await page.evaluate(() => document.activeElement.id), "compose-options-button");
   await open();

@@ -266,16 +266,13 @@ export class SessionBranches {
       // The installed open_session constructs the SessionManager home from
       // dirname(sessionPath). All runtime replacement stays under this directory.
       const opened = await this.engine.request("open_session", { cwd: source.cwd, sessionPath,
-        permissionPreset: "ask", kind: "interactive", auto_title: false }, 30_000).catch(nativeBranchError);
+        kind: "interactive", auto_title: false }, 30_000).catch(nativeBranchError);
       const initial = record(opened.state);
       if (typeof opened.sessionId !== "string" || !opened.sessionId || opened.attached === true ||
         this.isWebRoute(opened.sessionId) || initial.sessionFile !== sessionPath ||
         initial.sessionId !== scratchId || initial.cwd !== source.cwd) throw invalidOutput();
       const scratchRoute = opened.sessionId;
       route = scratchRoute;
-      if (opened.permissionPreset !== "ask" || opened.permissionPresetStatus !== "applied") {
-        throw new WebError(409, "permission_mode_unconfirmed", "OmO 未确认分支的 ask 权限模式。");
-      }
       const request = (method: string, fields: WireObject = {}) =>
         this.engine.requestExisting(method, { ...fields, sessionId: scratchRoute }, 15_000).catch(nativeBranchError);
       const host = this.engine.status;

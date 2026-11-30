@@ -90,16 +90,6 @@ const thinkingSources: Readonly<Record<string, string>> = {
   "model-default": tr("模型默认", "Model default"), default: tr("默认设置", "Default"), fallback: tr("回退档位", "Fallback"),
   clamped: tr("按模型能力调整", "Adjusted for this model"),
 };
-const approvalLabels: Readonly<Record<string, string>> = {
-  ask: tr("审批：询问", "Ask first"),
-  auto: tr("审批：Auto", "Auto"),
-  "full-access": tr("审批：无审批", "No approval"),
-};
-const approvalChoices: ReadonlyArray<readonly [string, string]> = [
-  ["ask", approvalLabels.ask],
-  ["auto", approvalLabels.auto],
-  ["full-access", approvalLabels["full-access"]],
-];
 type Attachment = Image & { readonly name: string; readonly url: string };
 type Draft = {
   text: string; mode: Mode; images: Attachment[]; reading: number; error: string;
@@ -1248,17 +1238,6 @@ function renderView(): void {
   (mode.closest("label") ?? mode).hidden = commandMode;
   mode.disabled = blocked || busy;
   renderModelOptions(view, !canSend || view.running || busy || posting, online && active && !pending);
-  const preset = str(view.state.effectivePermissionPreset) || str(view.state.permissionPreset) || "ask";
-  syncSelect(sel("approval"), [...approvalChoices], approvalChoices.some(([value]) => value === preset) ? preset : "ask", tr("审批", "Approval"));
-  sel("approval").dataset.preset = sel("approval").value;
-  sel("approval").disabled = !canSend || busy || posting;
-  sel("approval").title = preset === "full-access"
-    ? tr("无审批：工具默认放行。原生权限规则仍有效，用户问题仍需回答。",
-      "Off: Tools are allowed by default. Native permission rules and user questions still apply.")
-    : preset === "auto" ? tr("Auto：原生确认安全的项目内操作自动放行，其余询问。",
-      "Auto: OmO allows safe project operations and asks about the rest.")
-      : tr("询问：未被原生权限规则处理的工具操作需要批准。恢复会话会回到此模式。",
-        "Ask: Approve tool calls not covered by native rules. Resuming a session returns to Ask.");
   const usage = projectContextUsage(view.state.contextUsage);
   const contextLabel = tr("上下文", "Context");
   notice(box("context-usage"), usage.status !== "ok" ? "" : usage.percent !== undefined ? `${contextLabel} ${countFormat.format(usage.percent)}%`
@@ -3716,19 +3695,6 @@ function listen(): void {
     if (view && level && !sel("thinking").disabled) void runAction(view, { action: "thinking", level }, tr("切换思考档", "Change thinking level"),
       text => { draftFor(view.session.id).error = text; renderView(); });
     else renderView();
-  });
-  sel("approval").addEventListener("change", () => {
-    const view = current;
-    const preset = sel("approval").value;
-    if (!view || (preset !== "ask" && preset !== "auto" && preset !== "full-access")) { renderView(); return; }
-    if (preset === "full-access" && !window.confirm(tr(
-      "关闭此会话的审批？工具默认放行，包括删除文件或对外发送数据。原生权限规则仍有效，用户问题仍需回答。",
-      "Turn off approval for this session? Tools can delete files or send data without asking. Native rules and user questions still apply."))) {
-      renderView();
-      return;
-    }
-    void runAction(view, { action: "preset", preset }, tr("切换审批模式", "Change approval mode"),
-      text => { draftFor(view.session.id).error = text; renderView(); });
   });
 }
 

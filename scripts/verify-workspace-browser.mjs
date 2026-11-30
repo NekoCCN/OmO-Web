@@ -14,6 +14,7 @@ const root = await mkdtemp(join(tmpdir(), "omo-file-browser-"));
 const approved = join(root, "approved");
 const child = join(approved, "child");
 const external = join(root, "需要确认的目录");
+const browseOnly = join(root, "仅浏览目录");
 const evidence = process.env.OMO_WORKSPACE_EVIDENCE;
 let app, browser;
 
@@ -31,11 +32,12 @@ function recordRequests() {
 
 try {
   const storage = join(root, "browser");
-  await Promise.all([mkdir(child, { recursive: true }), mkdir(external), mkdir(storage), evidence && mkdir(evidence, { recursive: true })]);
+  await Promise.all([mkdir(child, { recursive: true }), mkdir(external), mkdir(browseOnly), mkdir(storage), evidence && mkdir(evidence, { recursive: true })]);
   await Promise.all([
     writeFile(join(approved, "project-notes.txt"), "FILE_CONTENT_MUST_NOT_APPEAR"),
     writeFile(join(child, "child-notes.txt"), "CHILD_CONTENT_MUST_NOT_APPEAR"),
     writeFile(join(external, "external-notes.txt"), "UNAPPROVED_CONTENT_MUST_NOT_APPEAR"),
+    writeFile(join(browseOnly, "browse-notes.txt"), "BROWSE_CONTENT_MUST_NOT_APPEAR"),
   ]);
   app = await startApp({
     dataDir: join(root, "web"), workspaces: [approved], port: 0,
@@ -154,6 +156,45 @@ try {
   assert.equal(previousWrites.filter(row => row.path === "/api/workspaces/confirm" && row.body.allow === true).length, 1);
   assert.deepEqual(previousWrites.filter(row => row.path.startsWith("/api/sessions")), [], "Browsing switches view but opens no session");
 
+  // Browse-only consent through the explicit Browse/Open action: deny lists nothing,
+  // allow lists the subtree without changing workspaces or opening sessions.
+  const browsePanel = "#workspace-browser-browse-approval";
+  const browseConfirm = "#workspace-browser-browse-confirm";
+  const browseDeny = "#workspace-browser-browse-deny";
+  await click(browse);
+  await wait(panel);
+  await page.locator(field).fill(browseOnly);
+  await page.locator(field).press("Enter");
+  await wait(browsePanel, browseOnly);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "workspace-browser-browse-title");
+  assert(!await page.evaluate(() => document.querySelector("#workspace-browser-entries").textContent.includes("browse-notes.txt")));
+  assert.deepEqual(await roots(), [approved, external], "Browse preparation lists nothing and adds no workspace");
+  await capture("desktop-browse-confirm");
+  const browseRequests = await page.evaluate(() => window.directoryRequests);
+  assert(browseRequests.some(row => row.path === "/api/workspaces/prepare" && row.body.purpose === "browse"), "Browse consent uses the browse purpose");
+  await click(browseDeny);
+  await wait(`${field}:not(:disabled)`);
+  assert.deepEqual(await roots(), [approved, external], "Browse denial changes no workspace");
+  assert(!await exists(browsePanel));
+  await page.locator(field).fill(browseOnly);
+  await click("#workspace-browser-open:not(:disabled)");
+  await wait(browsePanel, browseOnly);
+  await click(browseConfirm);
+  await wait(entries, "browse-notes.txt");
+  assert.deepEqual(await roots(), [approved, external], "Browse approval never becomes a workspace");
+  assert(!await exists("#cli-history-dialog[open]"), "Browse approval opens no session dialog");
+  // Up from the browse root crosses the grant boundary and requests consent instead of listing.
+  await click("#workspace-browser-up:not(:disabled)");
+  await wait(browsePanel, root);
+  assert.deepEqual(await roots(), [approved, external], "Upward consent preparation changes nothing until allow");
+  await click(browseDeny);
+  await wait(`${field}:not(:disabled)`);
+  await wait(entries, "browse-notes.txt");
+  assert.equal(await value(field), browseOnly, "Canceling Up retains the previous directory");
+  assert.deepEqual(await roots(), [approved, external]);
+  await page.locator(field).press("Escape");
+  assert(!await exists(`${panel}[open]`));
+
   await click("#new-sidebar:not(:disabled)");
   assert.equal(await value("#new-cwd"), external);
   await page.locator("#new-name").fill("已确认工作区的会话");
@@ -185,7 +226,7 @@ try {
   await click("#session-list .session-link", "原工作区草稿");
   await wait("#prompt:enabled");
   assert.equal(await value("#prompt"), "这条草稿留在原工作区。");
-  console.log("WORKSPACE_FILE_BROWSER_OK approved files/child, exact grant, deny/allow, no auto-create, draft retained, 320px");
+  console.log("WORKSPACE_FILE_BROWSER_OK approved files/child, exact grant, deny/allow, browse-only consent subtree, up consent, no auto-create, draft retained, 320px");
 } finally {
   try { await browser?.close(); } finally {
     try { await app?.stop(); } finally { await rm(root, { recursive: true, force: true }); }

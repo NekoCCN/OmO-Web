@@ -8,7 +8,6 @@ import { startApp } from "../src/server.ts";
 const fixture = fileURLToPath(new URL("./approval-engine-fixture.ts", import.meta.url));
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
-  delete process.env.APPROVAL_FIXTURE_NO_AUTO;
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -36,65 +35,36 @@ async function launch() {
   return { post, get, cwd };
 }
 
-describe("approval presets", () => {
-  test("open defaults to ask and switches to auto/full-access with acknowledged effective state", async () => {
+describe("native questions have no web approval override", () => {
+  test("opens succeed when native omits approval receipts and preset action is rejected", async () => {
     const client = await launch();
-    const created = await client.post("/api/sessions", { cwd: client.cwd, name: "approval" });
+    const created = await client.post("/api/sessions", { cwd: client.cwd, name: "native-questions" });
     expect(created.status).toBe(201);
     const id = String((created.body.session as { id: string }).id);
     const initial = await client.get(`/api/sessions/${id}`);
     expect(initial.status).toBe(200);
     const state = initial.body.state as Record<string, unknown>;
-    expect(state.permissionPreset).toBe("ask");
-    expect(state.effectivePermissionPreset).toBe("ask");
+    expect(Object.hasOwn(state, "permissionPreset")).toBe(false);
+    expect(Object.hasOwn(state, "effectivePermissionPreset")).toBe(false);
     const pending = [...(state.pendingQuestions as unknown[]), ...(state.pendingDialogs as unknown[])] as Record<string, unknown>[];
     expect(pending.map(entry => entry.id).sort()).toEqual(["q-structured"]);
 
-    const auto = await client.post(`/api/sessions/${id}/actions`, { action: "preset", preset: "auto" });
-    expect(auto.status).toBe(200);
-    expect((await client.get(`/api/sessions/${id}`)).body.state).toMatchObject({
-      permissionPreset: "auto", effectivePermissionPreset: "auto",
-    });
-    const full = await client.post(`/api/sessions/${id}/actions`, { action: "preset", preset: "full-access" });
-    expect(full.status).toBe(200);
-    expect((await client.get(`/api/sessions/${id}`)).body.state).toMatchObject({
-      permissionPreset: "full-access", effectivePermissionPreset: "full-access",
-    });
-    const back = await client.post(`/api/sessions/${id}/actions`, { action: "preset", preset: "ask" });
-    expect(back.status).toBe(200);
-    const invalid = await client.post(`/api/sessions/${id}/actions`, { action: "preset", preset: "turbo" });
-    expect(invalid.status).toBe(400);
-  });
+    const preset = await client.post(`/api/sessions/${id}/actions`, { action: "preset", preset: "auto" });
+    expect(preset.status).toBe(400);
 
-  test("auto without the native capability is refused and a new session still defaults to ask", async () => {
-    process.env.APPROVAL_FIXTURE_NO_AUTO = "1";
-    const client = await launch();
-    const created = await client.post("/api/sessions", { cwd: client.cwd, name: "no-auto" });
-    expect(created.status).toBe(201);
-    const id = String((created.body.session as { id: string }).id);
-    const auto = await client.post(`/api/sessions/${id}/actions`, { action: "preset", preset: "auto" });
-    expect(auto.status).toBe(409);
-    expect(auto.body.code).toBe("unsupported");
-    expect((await client.get(`/api/sessions/${id}`)).body.state).toMatchObject({
-      permissionPreset: "ask", effectivePermissionPreset: "ask",
-    });
     const second = await client.post("/api/sessions", { cwd: client.cwd, name: "second" });
     expect(second.status).toBe(201);
     const other = String((second.body.session as { id: string }).id);
-    expect((await client.get(`/api/sessions/${other}`)).body.state).toMatchObject({
-      permissionPreset: "ask", effectivePermissionPreset: "ask",
-    });
+    expect((await client.get(`/api/sessions/${other}`)).status).toBe(200);
   });
 
-  test("structured questions stay explicit under full-access and secrets never surface", async () => {
+  test("structured questions stay answerable and secrets never surface", async () => {
     const client = await launch();
     const created = await client.post("/api/sessions", { cwd: client.cwd, name: "questions" });
     expect(created.status).toBe(201);
     const id = String((created.body.session as { id: string }).id);
-    expect((await client.post(`/api/sessions/${id}/actions`, { action: "preset", preset: "full-access" })).status).toBe(200);
     const snapshot = await client.get(`/api/sessions/${id}`);
     const state = snapshot.body.state as Record<string, unknown>;
-    expect(state.effectivePermissionPreset).toBe("full-access");
     const ids = [...(state.pendingQuestions as unknown[]), ...(state.pendingDialogs as unknown[])] as Record<string, unknown>[];
     expect(ids.map(entry => entry.id)).toEqual(["q-structured"]);
 

@@ -260,12 +260,12 @@ test.skipIf(!chromium)("overflow defers transcript correction until settlement, 
     f.emit("agent_start");
     f.emit("message_update", { message: row("live", "Stream text") });
     await visible(view, "#messages article", "Stream text");
-    f.data.state = { isStreaming: true, permissionPreset: "auto" };
+    f.data.state = { isStreaming: true, contextUsage: { percent: 31 } };
     f.data.messages = [row("premature", "DO NOT APPLY UNTIL SETTLED")];
     f.emit("transcript_refresh_required");
     f.emit("transcript_refresh_required");
     f.emit("state_refresh_required");
-    await visible(view, '#approval[data-preset=auto]');
+    await visible(view, "#context-usage", "31%");
     expect(f.reads).toEqual(["snapshot", "snapshot"]);
     expect(await view.evaluate(`({
       stream: document.querySelector("#messages").textContent.includes("Stream text"),

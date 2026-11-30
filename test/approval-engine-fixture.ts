@@ -1,15 +1,12 @@
 import { createInterface } from "node:readline";
 
 /**
- * Approval-lane stdio fixture: per-session ask/auto/full-access with
- * acknowledged effective state, plus one structured question and one secret
- * question in every get_state. Secret entries are the native shape; the Web
- * projection (protocol.state -> dialog) must filter them before display.
- * set_permission_preset without a session route is refused, proving the Web
- * never performs a global preset change.
+ * Native-questions fixture: mirrors installed Native, which opens sessions
+ * with no Web-sent permissionPreset and omits approval receipts. The Web
+ * must open sessions without sending permissionPreset or calling
+ * set_permission_preset, and must still surface Native structured questions
+ * while filtering secret/private ones (protocol.state -> dialog).
  */
-const noAuto = process.env.APPROVAL_FIXTURE_NO_AUTO === "1";
-const presets = new Map<string, string>();
 let sequence = 0;
 const lines = createInterface({ input: process.stdin });
 const send = (value: unknown) => process.stdout.write(`${JSON.stringify(value)}\n`);
@@ -32,44 +29,28 @@ for await (const line of lines) {
   const route = String(request.sessionId ?? "");
   switch (request.type) {
     case "get_protocol_info":
-      ok(request.id, { protocolVersion: 1, mode: "multi", serverVersion: "approval-fixture",
-        capabilities: noAuto ? ["multi_session", "session_model_scope"]
-          : ["multi_session", "session_model_scope", "permission_preset_auto"] }, request.type);
+      ok(request.id, { protocolVersion: 1, mode: "multi", serverVersion: "native-questions-fixture",
+        capabilities: ["multi_session", "session_model_scope"] }, request.type);
       break;
     case "set_client_info":
       ok(request.id, {}, request.type);
       break;
     case "open_session": {
-      if (request.permissionPreset !== "ask") {
-        refused(request.id, request.type, "permission_mode_unconfirmed", "fixture requires ask on open");
+      if (Object.hasOwn(request, "permissionPreset")) {
+        refused(request.id, request.type, "invalid_launch_profile", "fixture forbids Web permissionPreset on open");
         break;
       }
       const sessionId = `rpc-${++sequence}`;
-      presets.set(sessionId, "ask");
-      ok(request.id, { sessionId, permissionPreset: "ask", permissionPresetStatus: "applied" }, request.type);
+      ok(request.id, { sessionId }, request.type);
       break;
     }
-    case "set_permission_preset": {
-      if (!route || !presets.has(route)) {
-        refused(request.id, request.type, "unknown_session", "fixture requires a session route (no global preset)");
-        break;
-      }
-      const preset = String(request.permissionPreset ?? "");
-      if (!["ask", "auto", "full-access"].includes(preset)) {
-        refused(request.id, request.type, "invalid_launch_profile", `unknown permissionPreset "${preset}"`);
-        break;
-      }
-      presets.set(route, preset);
-      ok(request.id, { permissionPreset: preset, permissionPresetSource: "client", permissionPresetStatus: "applied" }, request.type);
+    case "set_permission_preset":
+      refused(request.id, request.type, "unsupported", "fixture forbids Web set_permission_preset");
       break;
-    }
-    case "get_state": {
-      const preset = presets.get(route) ?? "ask";
-      ok(request.id, { sessionId: route, isStreaming: false, permissionPreset: preset,
-        effectivePermissionPreset: preset, permissionPresetStatus: "applied",
+    case "get_state":
+      ok(request.id, { sessionId: route, isStreaming: false,
         pendingQuestions: [structured, secret], pendingDialogs: [] }, request.type);
       break;
-    }
     case "extension_ui_response":
     case "set_session_name":
     case "set_session_archived":
@@ -98,7 +79,6 @@ for await (const line of lines) {
       ok(request.id, { tree: [], leafId: null }, request.type);
       break;
     case "close_session":
-      presets.delete(route);
       ok(request.id, {}, request.type);
       break;
     default:

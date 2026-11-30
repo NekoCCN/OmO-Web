@@ -47,7 +47,8 @@ class BranchEngine extends Engine {
   override async probe(): Promise<void> {}
 
   override async request(type: string, fields: WireObject): Promise<WireObject> {
-    if (type !== "open_session" || typeof fields.sessionPath !== "string" || typeof fields.cwd !== "string") {
+    if (type !== "open_session" || typeof fields.sessionPath !== "string" || typeof fields.cwd !== "string" ||
+      Object.hasOwn(fields, "permissionPreset")) {
       throw new Error(`Unexpected fixture open ${type}`);
     }
     const path = fields.sessionPath;
@@ -62,7 +63,7 @@ class BranchEngine extends Engine {
       entries, busy: false };
     const route = crypto.randomUUID();
     this.runtimes.set(route, runtime);
-    return { sessionId: route, state: this.#state(runtime), permissionPreset: "ask", permissionPresetStatus: "applied" };
+    return { sessionId: route, state: this.#state(runtime) };
   }
 
   override async requestExisting(type: string, fields: WireObject): Promise<WireObject> {

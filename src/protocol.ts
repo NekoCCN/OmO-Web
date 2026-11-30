@@ -62,7 +62,6 @@ export const actions = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("settle"), enabled: z.boolean() }),
   z.strictObject({ action: z.literal("model"), provider: z.string().min(1).max(120), modelId: z.string().min(1).max(250) }),
   z.strictObject({ action: z.literal("thinking"), level: z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]) }),
-  z.strictObject({ action: z.literal("preset"), preset: z.enum(["ask", "auto", "full-access"]) }),
   z.strictObject({ action: z.literal("fast"), enabled: z.boolean() }),
   z.strictObject({ action: z.literal("autoCompaction"), enabled: z.boolean() }),
   z.strictObject({ action: z.literal("compact"), instructions: z.string().max(6000).optional() }),
@@ -174,7 +173,7 @@ export function dialog(value: unknown): WireObject | undefined {
 
 export function state(value: unknown): WireObject {
   const s = pick(value, ["thinkingLevel", "fastMode", "isStreaming", "isCompacting", "currentTurnId", "pendingMessageCount",
-    "permissionPreset", "effectivePermissionPreset", "autoCompactionEnabled", "contextUsage", "usageTotals", "pendingModelSwitch"]);
+    "autoCompactionEnabled", "contextUsage", "usageTotals", "pendingModelSwitch"]);
   const raw = record(value);
   const thinkingLevelSource = safeLabel.safeParse(raw.thinkingLevelSource);
   if (thinkingLevelSource.success) s.thinkingLevelSource = thinkingLevelSource.data;

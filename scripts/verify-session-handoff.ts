@@ -276,7 +276,7 @@ try {
   const view = async () => request(target);
   const includes = async (marker: string) => array((await view()).messages).some(msg => textOf(msg).includes(`Reply ${marker}`));
   assert(await includes(seed));
-  assert.equal(record((await view()).state).permissionPreset, "ask");
+  assert(!Object.hasOwn(record((await view()).state), "permissionPreset"), "Web must not project a permission preset");
   if (browser && process.argv.includes("--slash")) await browser.proveBuiltins(webName);
   else await request(`${target}/actions`, { action: "rename", name: webName });
   assert.equal(record((await view()).session).name, webName);

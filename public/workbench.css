@@ -642,8 +642,6 @@ button.workspace-entry { color: var(--accent); }
   }
 }
 
-#approval { color: var(--ink); background: var(--inset); font-size: var(--small); font-weight: 650; border-radius: var(--pill); }
-#approval:hover:not(:disabled) { background: var(--hover); }
 
 .composer-shell { padding: var(--s1) var(--workbench-inset); }
 .composer { container: compose / inline-size; gap: var(--s1); }
@@ -680,8 +678,7 @@ button.workspace-entry { color: var(--accent); }
 .compose-options > .stack { min-inline-size: 0; inline-size: 100%; gap: var(--s1); }
 .compose-selectors > label { flex: none; max-inline-size: calc(var(--s8) * 4); }
 .compose-selectors > label:has(#model) { flex: 0 1 auto; max-inline-size: 13rem; }
-.compose-selectors select, #approval { text-overflow: ellipsis; }
-.approval-control { flex: none; max-inline-size: min(40%, 13rem); }
+.compose-selectors select { text-overflow: ellipsis; }
 #compose-options-button {
   display: none;
   flex: none;
@@ -761,9 +758,6 @@ button.workspace-entry { color: var(--accent); }
 .dag-content { padding: var(--s2); }
 .dag-wave { padding: var(--s2); border: var(--stroke) solid var(--line); border-radius: var(--r1); background: var(--surface); }
 .dag-wave .inline-list { padding-inline-start: var(--s3); }
-#approval:disabled { color: var(--muted); opacity: 1; border-color: var(--line); }
-#approval[data-preset="full-access"] { color: var(--warning); background: var(--warning-tint); border-color: var(--warning-edge); }
-#approval[data-preset="full-access"]:hover:not(:disabled) { background: color-mix(in srgb, var(--warning-tint), var(--warning) 8%); }
 #compose-options-button[aria-expanded="true"] { color: var(--accent); background: var(--accent-tint); }
 
 #handoff-receipt { min-inline-size: 0; inline-size: 100%; }
@@ -958,26 +952,6 @@ button.workspace-entry { color: var(--accent); }
 @container compose (inline-size < 22rem) {
   .compose-signals:has(#current-todo:not([hidden])) #context-usage { display: none; }
   .compose-toolbar:has(#stop:not([hidden]) ~ .button:not([hidden])) { column-gap: 0; }
-  .compose-toolbar:has(#stop:not([hidden]) ~ .button:not([hidden])) .approval-control {
-    position: relative;
-    flex: 0 1 auto;
-  }
-  .compose-toolbar:has(#stop:not([hidden]) ~ .button:not([hidden])) #approval {
-    appearance: none;
-    padding-inline: var(--s1) var(--s4);
-  }
-  .compose-toolbar:has(#stop:not([hidden]) ~ .button:not([hidden])) .approval-control::after {
-    content: "";
-    position: absolute;
-    inset-inline-end: var(--s2);
-    inset-block-start: calc(50% - var(--s1));
-    inline-size: var(--s1);
-    block-size: var(--s1);
-    border-inline-end: var(--stroke) solid currentColor;
-    border-block-end: var(--stroke) solid currentColor;
-    transform: rotate(45deg);
-    pointer-events: none;
-  }
   :is(.compose-submit:has(#stop:not([hidden]) ~ .button:not([hidden])) .button, #send-command) {
     inline-size: var(--control);
     padding-inline: 0;
@@ -1009,7 +983,6 @@ button.workspace-entry { color: var(--accent); }
   #messages > .message--tool { margin-inline-start: 0; }
   #messages > .message--tool-only > .message-body { grid-column: 1; }
   .request-form :is(h2.request-kind, .request-title) { font-size: var(--h3); line-height: 1.25; }
-  #approval { padding-inline: var(--s1); min-inline-size: var(--touch); }
   .workspace-actions .button:not(#cli-follow-stop) { inline-size: var(--touch); }
   #open-navigation svg, .workspace-actions svg { inline-size: var(--s5); block-size: var(--s5); }
   .workspace-actions .action-label {

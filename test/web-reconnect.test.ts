@@ -30,7 +30,7 @@ async function fixture(holdSnapshot?: (sessionId: string, message: string) => Pr
   let engine = { online: true, error: "" };
   let message = "Initial authoritative snapshot";
   let transcript: "truncated" | "unavailable" | undefined;
-  let permissionPreset = "ask";
+  let contextPercent = 10;
   let rejectNextStream: number | undefined;
   let rejectNextSnapshot: number | undefined;
   const bootstrapReplies: number[] = [];
@@ -99,7 +99,7 @@ async function fixture(holdSnapshot?: (sessionId: string, message: string) => Pr
       const selected = holdSnapshot && target.id === id ? { ...target, name: content } : target;
       await holdSnapshot?.(target.id, content);
       return Response.json({
-        session: selected, state: { isStreaming: false, permissionPreset },
+        session: selected, state: { isStreaming: false, contextUsage: { percent: contextPercent } },
         messages: status === "unavailable" ? [] : [
           ...Array.from({ length: status === "truncated" ? 52 : 0 }, (_, i) =>
             ({ role: "user", content: `Synthetic recent row ${i + 1}`, timestamp: 100 + i })),
@@ -119,7 +119,7 @@ async function fixture(holdSnapshot?: (sessionId: string, message: string) => Pr
     url: server.url.href, replies, posted, reads, snapshotTimes,
     close() { clearInterval(pulse); server.stop(true); },
     setTranscript(status?: typeof transcript) { transcript = status; },
-    setPermission(preset: string) { permissionPreset = preset; },
+    setContextPercent(percent: number) { contextPercent = percent; },
     emit(event: object) {
       for (const stream of streams) stream.enqueue(frame({ sessionId: id, ...event }));
     },
@@ -292,9 +292,9 @@ test.skipIf(!chromium)("scopes incomplete transcript to the current binding with
     f.emit({ type: "message_end", message: { role: "assistant", timestamp: 3, content: liveText } });
     await visible(view, "#messages article", liveText);
     // A settled refresh still has no history; an event observed on this binding survives it.
-    f.setPermission("full-access");
+    f.setContextPercent(32);
     f.emit({ type: "agent_settled" });
-    await visible(view, '#approval[data-preset="full-access"]');
+    await visible(view, "#context-usage", "32%");
     await visible(view, "#messages article", liveText);
     f.emit({ type: "session_replaced" });
     await view.evaluate(`new Promise(resolve => {

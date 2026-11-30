@@ -230,7 +230,6 @@
                   <option value="prompt" data-en="Normal">普通发送</option><option value="steer" data-en="Steer">引导当前轮</option><option value="follow_up" data-en="Queue">本轮后发送</option>
                 </select></label>
               </div>
-              <label class="approval-control"><span class="sr-only" data-en="Approval">审批</span><select id="approval" title="审批模式：询问 / 自动 / 无审批" data-en-title="Approval mode: Ask / Auto / No approvals" disabled><option value="审批" data-en="Approval">审批</option></select></label>
               <button class="button button--quiet" id="attach" type="button" title="添加图片" data-en-title="Attach images">
                 <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#attach"/></svg><span class="sr-only" data-en="Attach images">添加图片</span>
               </button>
@@ -378,7 +377,8 @@
             <span data-en="Absolute directory path">目录的绝对路径</span>
             <input id="workspace-browser-path" class="path" type="text" dir="ltr" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="workspace-browser-hint">
           </label>
-          <button type="submit" id="workspace-browser-use" class="button button--primary" data-en="Use for next session">用于新会话</button>
+          <button type="submit" id="workspace-browser-open" class="button button--primary" data-en="Open directory">打开目录</button>
+          <button type="button" id="workspace-browser-use" class="button" data-en="Use for next session">用于新会话</button>
           <p id="workspace-browser-hint" class="small muted" data-en="Enter a new directory; contents appear after approval.">可输入新目录，获准后才显示内容。</p>
         </form>
         <section class="subpanel stack stack--tight" aria-label="已授权目录浏览" data-en-aria-label="Authorized directory browser">
@@ -400,6 +400,15 @@
         <footer class="row">
           <button type="button" id="workspace-browser-deny" class="button" data-en="Deny">拒绝</button>
           <button type="button" id="workspace-browser-confirm" class="button button--primary" data-en="Allow and use">允许使用</button>
+        </footer>
+      </section>
+      <section class="workspace-approval stack" id="workspace-browser-browse-approval" aria-labelledby="workspace-browser-browse-title" hidden>
+        <h3 id="workspace-browser-browse-title" tabindex="-1" aria-describedby="workspace-browser-browse-path workspace-browser-browse-consequence" data-en="Allow browsing this directory?">允许浏览此目录？</h3>
+        <p id="workspace-browser-browse-path" class="path workspace-full-path" dir="ltr"></p>
+        <p id="workspace-browser-browse-consequence" class="small" data-en="Until the Web service restarts, you can browse this directory and its subdirectories. No session is created, resumed, or discovered in it, and existing workspaces and native permissions stay unchanged.">授权在 Web 服务重启前有效，可浏览此目录及其子目录。不创建、恢复或发现其中会话，不更改工作区或原生权限。</p>
+        <footer class="row">
+          <button type="button" id="workspace-browser-browse-deny" class="button" data-en="Deny">拒绝</button>
+          <button type="button" id="workspace-browser-browse-confirm" class="button button--primary" data-en="Allow browsing">允许浏览</button>
         </footer>
       </section>
     </div>

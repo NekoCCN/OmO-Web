@@ -39,7 +39,7 @@ async function launch(separateEngineRoot = false) {
 }
 
 test("browse is POST-only, token-bound, names-only and confined to the configured tree", async () => {
-  const { bootstrap, get, post, root, child, outside } = await launch();
+  const { base, bootstrap, get, post, root, child, outside } = await launch();
   expect(bootstrap.fileBrowser).toEqual({ platform: windows ? "win32" : "posix" });
   await writeFile(join(root, "private.txt"), "a fixture secret that must not appear in any response");
   expect((await get("workspaces/browse")).status).toBe(404);
@@ -47,7 +47,7 @@ test("browse is POST-only, token-bound, names-only and confined to the configure
   expect((await post("workspaces/browse", { path: root, include: "content" })).status).toBe(400);
   expect((await post("workspaces/browse", { path: outside })).status).toBe(403);
   const result = await (await post("workspaces/browse", { path: root })).json();
-  expect(result).toEqual({ path: root, parent: null, truncated: false, entries: [
+  expect(result).toEqual({ path: root, parent: base, truncated: false, entries: [
     { name: "child space", path: child, kind: "directory" },
     { name: "private.txt", path: join(root, "private.txt"), kind: "file" },
   ] });
@@ -199,7 +199,7 @@ test("prepare rejects invalid paths before interpreting them with the host files
 });
 
 test("confirmation and native listings never display direction or control characters", async () => {
-  const { post, root, child, outside } = await launch();
+  const { base, post, root, child, outside } = await launch();
   const controls = ["\u007f", "\u0085", "\u061c", "\u200b", "\u200f", "\u2028", "\u202e", "\u2066"];
   for (const character of controls) {
     await mkdir(join(outside, `approve${character}directory`));
@@ -210,7 +210,7 @@ test("confirmation and native listings never display direction or control charac
   }
   await writeFile(join(root, "正常.txt"), "");
   expect(await (await post("workspaces/browse", { path: root })).json()).toEqual({
-    path: root, parent: null, truncated: false, entries: [
+    path: root, parent: base, truncated: false, entries: [
       { name: "child space", path: child, kind: "directory" },
       { name: "正常.txt", path: join(root, "正常.txt"), kind: "file" },
     ],
@@ -247,4 +247,83 @@ test("out-of-tree aliases cannot be listed or used to approve a different direct
   expect(await (await post("workspaces/browse", { path: root })).json()).toMatchObject({
     entries: [{ name: "child space", kind: "directory" }],
   });
+});
+
+test("browse consent grants the subtree for listing without workspace or native access", async () => {
+  const { app, base, get, post, root, outside, start } = await launch();
+  const nested = join(outside, "nested");
+  const leaf = join(nested, "leaf");
+  await mkdir(leaf, { recursive: true });
+  await writeFile(join(outside, "outside-notes.txt"), "fixture names only");
+  expect((await post("workspaces/prepare", { path: outside, purpose: "launch" })).status).toBe(400);
+  const prepared = await (await post("workspaces/prepare", { path: outside, purpose: "browse" })).json();
+  expect(prepared).toMatchObject({ status: "confirmation_required", path: outside });
+  expect((await post("workspaces/browse", { path: outside })).status).toBe(403);
+  const allowed = await (await post("workspaces/confirm", { confirmation: prepared.confirmation, allow: true })).json();
+  expect(allowed).toMatchObject({ path: outside, workspaces: [root], purpose: "browse" });
+  expect((await (await get("bootstrap")).json()).workspaces).toEqual([root]);
+  expect((await post("workspaces/browse", { path: outside })).status).toBe(200);
+  expect((await post("workspaces/browse", { path: nested })).status).toBe(200);
+  expect((await post("workspaces/browse", { path: leaf })).status).toBe(200);
+  expect((await post("workspaces/browse", { path: base })).status).toBe(403);
+  expect(await (await post("workspaces/prepare", { path: nested, purpose: "browse" })).json()).toMatchObject({ status: "authorized", path: nested });
+  expect((await post("sessions", { cwd: outside })).status).toBe(403);
+  expect((await post("sessions", { cwd: nested })).status).toBe(403);
+  expect((await get(`cli-history?cwd=${outside}`)).status).toBe(403);
+  expect(await (await post("workspaces/prepare", { path: outside })).json()).toMatchObject({ status: "confirmation_required" });
+  await app.stop();
+  const restarted = await start();
+  expect(restarted.bootstrap.workspaces).toEqual([root]);
+  expect((await restarted.post("workspaces/browse", { path: outside })).status).toBe(403);
+});
+
+test("browse denial leaves no listing and no workspace change", async () => {
+  const { get, post, root, outside } = await launch();
+  const prepared = await (await post("workspaces/prepare", { path: outside, purpose: "browse" })).json();
+  expect(prepared).toMatchObject({ status: "confirmation_required", path: outside });
+  expect(await (await post("workspaces/confirm", { confirmation: prepared.confirmation, allow: false })).json()).toEqual({ status: "cancelled" });
+  expect((await post("workspaces/confirm", { confirmation: prepared.confirmation, allow: true })).status).toBe(409);
+  expect((await post("workspaces/browse", { path: outside })).status).toBe(403);
+  expect((await (await get("bootstrap")).json()).workspaces).toEqual([root]);
+  expect((await post("sessions", { cwd: outside })).status).toBe(403);
+});
+
+test("browse confirmation cannot grant an expired or replaced directory", async () => {
+  const { base, post, outside } = await launch();
+  const prior = await (await post("workspaces/prepare", { path: outside, purpose: "browse" })).json();
+  const clock = spyOn(Date, "now").mockReturnValue(prior.expiresAt + 1);
+  try {
+    expect((await post("workspaces/confirm", { confirmation: prior.confirmation, allow: true })).status).toBe(409);
+  } finally { clock.mockRestore(); }
+  const prepared = await (await post("workspaces/prepare", { path: outside, purpose: "browse" })).json();
+  await rename(outside, join(base, "formerly browseable"));
+  await mkdir(outside);
+  expect((await post("workspaces/confirm", { confirmation: prepared.confirmation, allow: true })).status).toBe(409);
+  expect((await post("workspaces/browse", { path: outside })).status).toBe(403);
+});
+
+test("browse grants support upward navigation with consent at the boundary", async () => {
+  const { base, post, outside, root } = await launch();
+  const nested = join(outside, "nested");
+  await mkdir(nested, { recursive: true });
+  const prepared = await (await post("workspaces/prepare", { path: nested, purpose: "browse" })).json();
+  expect((await post("workspaces/confirm", { confirmation: prepared.confirmation, allow: true })).status).toBe(200);
+  expect(await (await post("workspaces/browse", { path: nested })).json()).toEqual({
+    path: nested, parent: outside, entries: [], truncated: false,
+  });
+  expect((await post("workspaces/browse", { path: outside })).status).toBe(403);
+  const parentPrepared = await (await post("workspaces/prepare", { path: outside, purpose: "browse" })).json();
+  expect(parentPrepared).toMatchObject({ status: "confirmation_required", path: outside });
+  expect((await post("workspaces/confirm", { confirmation: parentPrepared.confirmation, allow: true })).status).toBe(200);
+  expect(await (await post("workspaces/browse", { path: outside })).json()).toMatchObject({
+    path: outside, parent: base,
+  });
+  expect((await (await post("workspaces/browse", { path: root })).json()).parent).toBe(base);
+  expect((await post("workspaces/browse", { path: base })).status).toBe(403);
+});
+
+test("browse inside an authorized workspace subtree needs no consent", async () => {
+  const { child, post, root } = await launch();
+  expect(await (await post("workspaces/prepare", { path: root, purpose: "browse" })).json()).toMatchObject({ status: "authorized", path: root });
+  expect(await (await post("workspaces/prepare", { path: child, purpose: "browse" })).json()).toMatchObject({ status: "authorized", path: child });
 });

@@ -8,7 +8,7 @@ API 成功返回 JSON（SSE 除外），其余错误为非 2xx `{error: string, 
 
 - `GET /api/bootstrap` → `{ token, engine: {online,version?,error?}, workspaces: string[], sessions: Session[], handoff: {supported,reason?}, fileBrowser: {platform:"win32"|"posix"} }`。旧服务没有 `fileBrowser` 时不显示浏览入口。`handoff.supported` 表示当前配置有私有认证宿主、同一 CLI profile 和必需的原生能力；不是具体会话的释放承诺。
 - `GET /api/sessions` → `{sessions: Session[]}`。与 bootstrap 一样，只列当前目录身份仍获授权的记录。`Session = { id, name, cwd, updatedAt, archived, settled, active, running }`；`id` 是 Web 端 UUID，与临时路由句柄无关。`updatedAt` 为毫秒。
-- `GET /api/sessions/:id` → `{ session: Session, state, messages, handoff: {eligible,reason?} }`，原生状态经字段筛选后返回：`model`, `thinkingLevel`, `fastMode`, `isStreaming`, `isCompacting`, `currentTurnId`, `pendingDialogs`, `pendingQuestions`, `pendingMessageCount`, `permissionPreset`, `effectivePermissionPreset`, `autoCompactionEnabled`, `contextUsage`, `usageTotals`。审批选择器显示 `effectivePermissionPreset || permissionPreset`；每次恢复/重开会话都回到 `ask`，不会自动沿用上次的 `auto`/`full-access`。``model` 至多包含 `{id,provider,name,contextWindow,maxTokens,reasoning,input,supportedThinkingLevels}`。`messages` 保持原生 `role/content/timestamp/toolName/toolCallId/isError/stopReason/errorMessage` 形状。未加载的历史会话先显式执行 `resume`，然后读取。`handoff.eligible` 是当前状态提示；实际释放时原生引擎会再次判断。
+- `GET /api/sessions/:id` → `{ session: Session, state, messages, handoff: {eligible,reason?} }`，原生状态经字段筛选后返回：`model`, `thinkingLevel`, `fastMode`, `isStreaming`, `isCompacting`, `currentTurnId`, `pendingDialogs`, `pendingQuestions`, `pendingMessageCount`, `autoCompactionEnabled`, `contextUsage`, `usageTotals`。`model` 至多包含 `{id,provider,name,contextWindow,maxTokens,reasoning,input,supportedThinkingLevels}`。`messages` 保持原生 `role/content/timestamp/toolName/toolCallId/isError/stopReason/errorMessage` 形状。未加载的历史会话先显式执行 `resume`，然后读取。`handoff.eligible` 是当前状态提示；实际释放时原生引擎会再次判断。
   - 历史完整时省略 `transcript`。`transcript: {status:"truncated"}` 表示 `messages` 是当前原生上下文的有界近期窗口，不支持从此接口分页取回被省略的历史。窗口最多保留 240 条可见消息及 5 MiB 的行预算，单条超过 2 MiB 或结构预算时也可省略。
   - `transcript: {status:"unavailable"}` 表示本地读取器达到上限（物理帧最多 64 MiB，另有深度和解析工作量上限），`messages: []` 不代表没有历史。只有同一会话绑定的原生状态仍可核验时才返回此状态；原生拒绝、无效回复和连接丢失仍按错误返回。读取不提交或重发任何操作。
 - `GET /api/sessions/:id/last-assistant` → `{text: string | null}`，只读取当前已加载会话的原生最后一条可复制助手文本。
@@ -40,9 +40,9 @@ CLI 实时的事件仅为 `{type:"cli-live", id}`；客户端只刷新当前已�
 
 ## 工作区浏览与授权
 
-- `POST /api/workspaces/browse` `{path}` → `{path, parent: string|null, entries: [{name, path, kind:"directory"|"file"}], truncated: boolean}`。只列已授权根及其规范子目录；没有可浏览的上级时 `parent:null`。每次从目录迭代器至多处理 256 项（另取一项判断是否截断），跳过符号链接、目录联接等非普通条目。不打开所列文件，不返回文件内容，不提供下载或执行。
-- `POST /api/workspaces/prepare` `{path}` → `{status:"authorized", path, workspaces: string[]}`（已授权的精确根）或 `{status:"confirmation_required", path, confirmation: string, expiresAt: number}`（`expiresAt` 为毫秒时间戳）。只校验目录，不枚举内容、不授权。路径使用宿主绝对路径；Windows 仅接受本机盘符绝对路径，不接受 UNC、设备、盘符相对路径或备用数据流。路径及浏览条目不接受控制字符、Unicode 格式控制（含双向格式字符）和行／段分隔符。不展开 `~` 或环境变量。
-- `POST /api/workspaces/confirm` `{confirmation, allow: boolean}` → 同意返回 `{path, workspaces: string[]}`；拒绝返回 `{status:"cancelled"}`。确认编号两分钟内有效，两种决定都只可提交一次；过期、重放或目录身份已变化返回 `409`。不接受路径。
+- `POST /api/workspaces/browse` `{path}` → `{path, parent: string|null, entries: [{name, path, kind:"directory"|"file"}], truncated: boolean}`。只列工作区或已明确允许浏览的目录及其规范子目录。`parent` 是路径，不代表上级已有许可；文件系统根目录返回 `parent:null`。每次从目录迭代器至多处理 256 项（另取一项判断是否截断），跳过符号链接、目录联接等非普通条目。不打开所列文件，不返回文件内容，不提供下载或执行。
+- `POST /api/workspaces/prepare` `{path, purpose?: "workspace"|"browse"}` → `{status:"authorized", path, workspaces: string[]}` 或 `{status:"confirmation_required", path, confirmation: string, expiresAt: number}`（`expiresAt` 为毫秒时间戳）。缺省为 `workspace`，检查精确工作区；`browse` 检查目录是否已在允许浏览的范围内。只校验目录，不枚举、不授权。路径使用宿主绝对路径；Windows 仅接受本机盘符绝对路径，不接受 UNC、设备、盘符相对路径或备用数据流。路径及浏览条目不接受控制字符、Unicode 格式控制（含双向格式字符）和行／段分隔符。不展开 `~` 或环境变量。
+- `POST /api/workspaces/confirm` `{confirmation, allow: boolean}` → 同意返回 `{path, workspaces: string[]}`；若确认的是浏览，回执另含 `purpose:"browse"`，`workspaces` 不会加入该目录。拒绝返回 `{status:"cancelled"}`。确认编号绑定目标和用途，两分钟内有效，两种决定都只可提交一次；过期、重放或目录身份已变化返回 `409`。不接受路径。
 
 Bun 1.4.5 的 `opendir().read()` 可在首次读取时将整个目录的条目载入内存。256 项限制的是应用处理和响应大小，不是运行时枚举或内存的硬上限。
 
@@ -68,9 +68,8 @@ Bun 1.4.5 的 `opendir().read()` 可在首次读取时将整个目录的条目�
 | `clearQueue` | — |
 | `navigate` | `targetId`，`expectedLeafId?: string \| null`；把树页的叶节点（包括 `null`）交给原生比较后切换。省略时先用有界 `get_entries` 读取权威叶节点，不用最后追加条目的 ID。只操作当前 Web 会话，忙碌或存在待处理输入/问题时拒绝；叶节点过期返回 `409`。切换不发送消息；原生返回的编辑草稿至多 200,000 UTF-8 字节，超出则省略而不截断。 |
 | `answer` | `requestId` 和 `value` / `confirmed` / `cancelled` / `answers` 中的一种；按照原生问题约定回传 |
-| `preset` | `preset: "ask" \| "auto" \| "full-access"`；按会话调用原生 `set_permission_preset`，须回执 `applied` 且 `get_state.effectivePermissionPreset` 一致才算成功。`auto` 要求原生能力 `permission_preset_auto`，否则 `409`；`full-access` 须用户显式选择（界面有风险确认），不改全局 profile 与项目信任（`--no-approve` 只是启动期项目信任，不是用户审批）。结构化问题（`method: question`）在任何预设下仍需显式 `answers`，私密/secret 输入永不投射到浏览器 |
 
-附件最多 4 张，限 PNG/JPEG/GIF/WebP。工具批准、衍生动作或提问一律展示给操作者，不替操作者选值。
+附件最多 4 张，限 PNG/JPEG/GIF/WebP。Web 不设置原生工具审批预设。原生结构化提问（`method: question`）仍需显式提交 `answers`，私密输入不投射到浏览器。
 
 ### 同一会话顺序换端
 
@@ -93,4 +92,4 @@ Bun 1.4.5 的 `opendir().read()` 可在首次读取时将整个目录的条目�
 
 ### 独立分支与复制
 
-`POST /api/{sessions|cli-history|cli-live}/:id/branches` 接受 `{kind:"fork", entryId}` 或 `{kind:"clone"}`，来源只由 URL 对应的 Web 选择键解析，不接受路径或 leaf。成功 `201 {session: Session, editorText?}`；新会话已在 Web 应用原生权限预设，来源仍独立可选。Fork 从选中用户消息之前开始，`editorText` 只用于填充新会话的草稿，不自动发送；Clone 保留所选来源的当前上下文。原生取消为 `200 {cancelled:true}`。
+`POST /api/{sessions|cli-history|cli-live}/:id/branches` 接受 `{kind:"fork", entryId}` 或 `{kind:"clone"}`，来源只由 URL 对应的 Web 选择键解析，不接受路径或 leaf。成功 `201 {session: Session, editorText?}`；来源仍独立可选。Fork 从选中用户消息之前开始，`editorText` 只用于填充新会话的草稿，不自动发送；Clone 保留所选来源的当前上下文。原生取消为 `200 {cancelled:true}`。

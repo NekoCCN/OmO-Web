@@ -5,7 +5,8 @@ import type { Wire } from "./dom.ts";
 import { tr } from "./locale.ts";
 
 type Platform = "posix" | "win32";
-type Approval = { readonly token: string; readonly path: string; readonly expiresAt: number };
+type Purpose = "workspace" | "browse";
+type Approval = { readonly token: string; readonly path: string; readonly expiresAt: number; readonly purpose: Purpose };
 type Operation = { readonly kind: "browse" | "prepare" | "decision"; readonly controller: AbortController };
 
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -40,6 +41,12 @@ export function workspaceBrowser(
   const approvalPath = byId("workspace-browser-approval-path", HTMLElement);
   const confirm = byId("workspace-browser-confirm", HTMLButtonElement);
   const deny = byId("workspace-browser-deny", HTMLButtonElement);
+  const openDir = byId("workspace-browser-open", HTMLButtonElement);
+  const browseApprovalPanel = byId("workspace-browser-browse-approval", HTMLElement);
+  const browseApprovalTitle = byId("workspace-browser-browse-title", HTMLElement);
+  const browseApprovalPath = byId("workspace-browser-browse-path", HTMLElement);
+  const browseConfirm = byId("workspace-browser-browse-confirm", HTMLButtonElement);
+  const browseDeny = byId("workspace-browser-browse-deny", HTMLButtonElement);
   let platform: Platform | undefined;
   let operation: Operation | undefined;
   let approval: Approval | undefined;
@@ -56,14 +63,18 @@ export function workspaceBrowser(
     const deciding = operation?.kind === "decision";
     const preparing = operation?.kind === "prepare";
     navigation.hidden = Boolean(approval);
-    approvalPanel.hidden = !approval;
+    approvalPanel.hidden = approval?.purpose !== "workspace";
+    browseApprovalPanel.hidden = approval?.purpose !== "browse";
     approvalPath.textContent = approval?.path ?? "";
+    browseApprovalPath.textContent = approval?.path ?? "";
     use.disabled = !input.value || preparing || deciding;
+    openDir.disabled = !input.value || preparing || deciding;
     roots.disabled = preparing;
     up.disabled = !parent || preparing;
     close.setAttribute("aria-disabled", String(deciding));
-    confirm.setAttribute("aria-disabled", String(deciding));
-    deny.setAttribute("aria-disabled", String(deciding));
+    for (const action of [confirm, deny, browseConfirm, browseDeny]) {
+      action.setAttribute("aria-disabled", String(deciding));
+    }
   }
 
   function setApproval(value?: Approval): void {
@@ -78,8 +89,13 @@ export function workspaceBrowser(
   }
 
   function expire(): void {
+    const browsing = approval?.purpose === "browse";
     setApproval();
-    message(tr("审批已过期。请重新选择「使用此目录」，发起新的审批。", "Approval expired. Choose “Use this directory” to request approval again."), true);
+    if (browsing) {
+      message(tr("浏览审批已过期。请重新选择「打开目录」，发起新的审批。", "Browse approval expired. Choose “Browse directory” to request approval again."), true);
+    } else {
+      message(tr("审批已过期。请重新选择「使用此目录」，发起新的审批。", "Approval expired. Choose “Use this directory” to request approval again."), true);
+    }
     use.focus();
   }
 
@@ -185,12 +201,21 @@ export function workspaceBrowser(
     onSelect(path, allowed, fromSidebar);
   }
 
-  function prepare(path: string): void {
+  function prepare(path: string, purpose: Purpose = "workspace"): void {
     if (!path || approval || operation?.kind === "prepare") return;
     if (operation?.kind === "browse") status.textContent = tr("目录读取已取消。", "Directory read canceled.");
     message(tr("正在核验目录…", "Verifying directory…"));
-    void request("prepare", "prepare", { path }, data => {
-      if (data.status === "authorized") { select(data); return; }
+    void request("prepare", "prepare", { path, purpose }, data => {
+      if (data.status === "authorized") {
+        const canonical = str(data.path);
+        if (purpose === "browse") {
+          if (!canonical) throw new Error("Invalid browse receipt");
+          browse(canonical, false);
+          return;
+        }
+        select(data);
+        return;
+      }
       const canonical = str(data.path);
       const token = str(data.confirmation);
       const expiresAt = num(data.expiresAt);
@@ -198,8 +223,8 @@ export function workspaceBrowser(
       input.value = canonical;
       if (expiresAt <= Date.now()) { expire(); return; }
       message();
-      setApproval({ token, path: canonical, expiresAt });
-      approvalTitle.focus();
+      setApproval({ token, path: canonical, expiresAt, purpose });
+      (purpose === "browse" ? browseApprovalTitle : approvalTitle).focus();
     }, error => {
       message(isTimeout(error) ? tr("核验目录超时。路径已保留，请重试。", "Directory verification timed out. The path is retained; try again.")
         : tr("无法核验目录。请检查绝对路径、目录是否仍存在及本机 Web 服务是否可用。", "Could not verify the directory. Check the absolute path, whether the directory still exists, and whether the local Web server is running."), true);
@@ -208,25 +233,41 @@ export function workspaceBrowser(
 
   function decide(allow: boolean, closeAfter = false): void {
     if (!approval || operation?.kind === "decision") return;
-    const { token, expiresAt } = approval;
+    const { token, expiresAt, purpose, path: approvedPath } = approval;
     if (expiresAt <= Date.now()) { expire(); return; }
     clearTimeout(expiry);
     message(allow ? tr("正在提交允许决定…", "Granting access…") : tr("正在提交拒绝决定…", "Denying access…"));
     void request("decision", "confirm", { confirmation: token, allow }, data => {
-      if (allow) { select(data); return; }
+      if (allow) {
+        if (purpose === "browse") {
+          const canonical = str(data.path);
+          if (!canonical || canonical !== approvedPath || data.purpose !== "browse") throw new Error("Invalid browse receipt");
+          setApproval();
+          browse(canonical, false);
+          return;
+        }
+        select(data);
+        return;
+      }
       if (data.status !== "cancelled") throw new Error("Invalid denial receipt");
       setApproval();
       if (closeAfter) modal.close();
       else {
-        message(tr("已拒绝。工作区未切换。", "Access denied. The selected directory did not change."));
-        use.focus();
+        if (purpose === "browse" && current.textContent) input.value = current.textContent;
+        message(purpose === "browse"
+          ? tr("已取消，未打开目标目录。", "Canceled. The target directory was not opened.")
+          : tr("已拒绝。工作区未切换。", "Access denied. The selected directory did not change."));
+        render();
+        (purpose === "browse" ? openDir : use).focus();
       }
     }, error => {
       setApproval();
       const stale = error instanceof RequestError && (error.code === "workspace_confirmation_stale" || error.status === 410);
       message(stale
         ? tr("审批已失效：可能已过期或目录已变更。请重新核验路径。", "Approval expired or the directory changed. Verify the path again.")
-        : tr("未能确认审批结果，未切换工作区。请重新核验路径。", "Could not confirm the approval result. The selected directory did not change. Verify the path again."), true);
+        : purpose === "browse"
+          ? tr("未能确认浏览审批结果，未浏览目录。请重新核验路径。", "Could not confirm the browse approval result. The directory was not browsed. Verify the path again.")
+          : tr("未能确认审批结果，未切换工作区。请重新核验路径。", "Could not confirm the approval result. The selected directory did not change. Verify the path again."), true);
       use.focus();
     });
   }
@@ -270,8 +311,9 @@ export function workspaceBrowser(
   launch.addEventListener("click", () => open());
   form.addEventListener("submit", event => {
     event.preventDefault();
-    prepare(input.value);
+    prepare(input.value, "browse");
   });
+  use.addEventListener("click", () => prepare(input.value));
   input.addEventListener("input", () => {
     if (operation?.kind === "browse" || operation?.kind === "prepare") {
       if (operation.kind === "browse") status.textContent = tr("目录读取已取消。", "Directory read canceled.");
@@ -281,9 +323,11 @@ export function workspaceBrowser(
     render();
   });
   roots.addEventListener("change", () => browse(roots.value));
-  up.addEventListener("click", () => browse(parent));
+  up.addEventListener("click", () => prepare(parent, "browse"));
   confirm.addEventListener("click", () => decide(true));
   deny.addEventListener("click", () => decide(false));
+  browseConfirm.addEventListener("click", () => decide(true));
+  browseDeny.addEventListener("click", () => decide(false));
   close.addEventListener("click", dismiss);
   modal.addEventListener("cancel", event => {
     event.preventDefault();
