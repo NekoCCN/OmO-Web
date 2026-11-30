@@ -711,19 +711,6 @@ function requireSignIn(): void {
 }
 
 byId("auth-recovery", HTMLDialogElement).addEventListener("cancel", event => event.preventDefault());
-btn("auth-sign-out").addEventListener("click", async () => {
-  const button = btn("auth-sign-out");
-  const errorBox = box("auth-sign-out-error");
-  button.disabled = true;
-  notice(errorBox, "");
-  try {
-    await api.request("/auth/logout", {});
-    location.replace("/");
-  } catch (error) {
-    notice(errorBox, tr(`无法退出登录：${errorText(error)}`, `Couldn't sign out: ${errorText(error)}`));
-    button.disabled = false;
-  }
-});
 
 function retryableRead(error: unknown): boolean {
   if (error instanceof RequestError) return error.status === 408 || error.status === 429 ||
@@ -769,7 +756,6 @@ async function bootstrap(reconcile = false): Promise<void> {
     api.token = token;
     engine = object(data.engine);
     unprotected = data.unprotected === true;
-    btn("auth-sign-out").hidden = data.cookieSignIn !== true;
     handoffSupport = object(data.handoff);
     const fileBrowser = object(data.fileBrowser);
     windowsWorkspaceLabels = fileBrowser.platform === "win32";

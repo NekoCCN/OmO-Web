@@ -10,7 +10,7 @@ const initialSession = {
 
 async function workbench(width: number, height: number, run: (browser: Bun.WebView, actions: readonly unknown[]) => Promise<void>,
   running = false, beforeDetails?: (read: number) => Promise<void>, ledger = false,
-  identity?: Pick<typeof initialSession, "cwd" | "name">) {
+  identity?: Pick<typeof initialSession, "cwd" | "name">, cookieSignIn = false) {
   const session = { ...initialSession, ...(ledger ? { name: "会话 · 工作台检查", cwd: "/fixture/workbench" } : {}),
     ...identity, running };
   const bundle = await Bun.build({ entrypoints: ["src/web/app.ts"], target: "browser" });
@@ -29,7 +29,7 @@ async function workbench(width: number, height: number, run: (browser: Bun.WebVi
       "/agent-journal.css": () => new Response(Bun.file("public/agent-journal.css")),
       "/icons.svg": () => new Response(Bun.file("public/icons.svg")),
       "/app.js": () => new Response(script),
-      "/api/bootstrap": Response.json({ sessions: [session], workspaces: [session.cwd], engine: { online: true }, token: "fixture" }),
+      "/api/bootstrap": Response.json({ sessions: [session], workspaces: [session.cwd], engine: { online: true }, token: "fixture", cookieSignIn }),
       "/api/cli-history": Response.json({ available: true, sessions: [] }),
       "/api/events": () => new Response(new ReadableStream<string>({
         start(controller) { controller.enqueue(": fixture\n\n"); },
@@ -140,6 +140,27 @@ async function captureAlignment(browser: Bun.WebView, name: string) {
     })()`);
     await Bun.write(`${directory}/${name}-${theme}.png`, await browser.screenshot());
   }
+}
+
+for (const [width, height] of [[320, 420], [390, 844], [1440, 900]] as const) {
+  browserTest(`signed-in sidebar keeps its space and usable controls at ${width}×${height}`, async () => {
+    await workbench(width, height, async browser => {
+      if (width <= 760) await browser.click("#open-navigation");
+      await captureAlignment(browser, `signed-in-rail-${width}`);
+      const result = await browser.evaluate<{ signOut: boolean; head: number; controls: number[] }>(`({
+        signOut: Boolean(document.querySelector("#auth-sign-out")),
+        head: document.querySelector(".sidebar-head").getBoundingClientRect().height,
+        controls: [...document.querySelectorAll(".sidebar-head button:not([hidden]), #search, .session-rail .session-link")]
+          .filter(el => el.getClientRects().length).map(el => el.getBoundingClientRect().height)
+      })`);
+      if (width <= 760) {
+        expect(result.head).toBeLessThanOrEqual(270);
+        expect(result.controls.length).toBeGreaterThanOrEqual(8);
+        expect(result.controls.every(height => height >= 44)).toBe(true);
+      }
+      expect(result.signOut).toBe(false);
+    }, false, undefined, false, undefined, true);
+  });
 }
 
 for (const [width, height] of [[320, 420], [390, 420], [390, 844]] as const) {

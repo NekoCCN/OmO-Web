@@ -468,6 +468,8 @@ legend { padding-inline: var(--s1); font-size: var(--small); color: var(--muted)
 
 @media (max-width: 760px) {
   :root { --control: var(--touch); }
+  .sidebar-head { padding-block-start: var(--s3); gap: var(--s1); }
+  .sidebar-footer { padding-block: var(--s2); }
   .workspace { grid-template-columns: minmax(0, 1fr); }
   .sidebar {
     display: none;
