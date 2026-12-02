@@ -17,16 +17,19 @@ type Page = { readonly nextCursor: string | null };
 
 async function fixture() {
   const root = await realpath(await mkdtemp(join(tmpdir(), "ov-")));
-  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  let app: Awaited<ReturnType<typeof startApp>> | undefined;
+  onTestFinished(async () => {
+    try { await app?.stop(); }
+    finally { await rm(root, { recursive: true, force: true }); }
+  });
   const profile = join(root, "profile");
   const workspace = join(root, "allowed");
   const base = join(profile, "sessions");
   const bucket = (cwd: string) => join(base, sessionDirName(cwd));
   await mkdir(workspace);
   await mkdir(base, { recursive: true, mode: 0o700 });
-  const app = await startApp({ dataDir: join(root, "web"), workspaces: [workspace], cliAgentDir: profile,
+  app = await startApp({ dataDir: join(root, "web"), workspaces: [workspace], cliAgentDir: profile,
     engineCommand: [process.execPath, engine], port: 0, terminalObserver: false });
-  onTestFinished(() => app.stop());
   const origin = app.url.origin;
   const get = (path: string) => fetch(origin + path);
   const token: string = (await (await get("/api/bootstrap")).json()).token;
