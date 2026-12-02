@@ -3,6 +3,7 @@ name: Remote access and launcher
 on:
   push:
     paths:
+      - "docs/releases/**"
       - ".github/workflows/remote-access.yml"
       - "packaging/npm/**"
       - "public/**"

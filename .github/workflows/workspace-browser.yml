@@ -3,6 +3,7 @@ name: Workspace file browser
 on:
   push:
     paths:
+      - "docs/releases/**"
       - ".github/workflows/workspace-browser.yml"
       - "public/**"
       - "src/**"
