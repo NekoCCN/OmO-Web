@@ -174,6 +174,8 @@ browserTest("Audit: the 360→361 resize retains title space, real picker focus 
     })()`);
     await browser.click("#preferences-button");
     await browser.press("Tab");
+    expect((await read()).focus).toBe("palette");
+    await browser.press("Tab");
     const before = await read();
     expect(before).toMatchObject({ width: 360, title: sessionName, focus: "language-select", open: true, footer: true,
       direction: "up", draft: "Draft survives the settings and resize." });

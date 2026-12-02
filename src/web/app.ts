@@ -347,24 +347,29 @@ function composerCommand(text: string): boolean {
   return parseBuiltinInput(text).kind !== "plain" || commandToken.test(text.split(/\s/, 1)[0] ?? "");
 }
 
-function startTheme(): void {
-  const theme = sel("theme");
+function rememberAppearance(select: HTMLSelectElement, key: string, apply: () => void): void {
   try {
-    const saved = localStorage.getItem("omo-web-theme");
-    if (saved === "dark" || saved === "light") theme.value = saved;
+    const saved = localStorage.getItem(key);
+    if (saved !== null && [...select.options].some(option => option.value === saved)) select.value = saved;
   } catch (error) {
     if (!(error instanceof DOMException)) throw error;
   }
-  const apply = () => {
-    document.documentElement.dataset.theme = theme.value === "system" ? (system.matches ? "dark" : "light") : theme.value;
-  };
-  theme.addEventListener("change", () => {
+  select.addEventListener("change", () => {
     apply();
-    try { localStorage.setItem("omo-web-theme", theme.value); }
+    try { localStorage.setItem(key, select.value); }
     catch (error) { if (!(error instanceof DOMException)) throw error; }
   });
-  system.addEventListener("change", apply);
   apply();
+}
+
+function startTheme(): void {
+  const theme = sel("theme");
+  const palette = sel("palette");
+  const root = document.documentElement;
+  const apply = () => { root.dataset.theme = theme.value === "system" ? (system.matches ? "dark" : "light") : theme.value; };
+  rememberAppearance(theme, "omo-web-theme", apply);
+  rememberAppearance(palette, "omo-web-palette", () => { root.dataset.palette = palette.value; });
+  system.addEventListener("change", apply);
 }
 
 function startPreferences(): void {

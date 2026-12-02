@@ -124,6 +124,70 @@
   --shadow: 0 var(--s3) var(--s8) #090d178c;
 }
 
+/* Each palette sets its canvas, accent and readable foregrounds. The same
+   semantic surfaces and status colors are used across palettes. */
+:root[data-palette="sakura"] {
+  --palette-page: #faf3f6; --palette-surface: #fffcfd; --palette-wash: #df96b1;
+  --ink: #35232e; --muted: #634b59; --edge: #927687;
+  --accent: #85274f; --accent-bg: #913458;
+}
+:root[data-palette="teal"] {
+  --palette-page: #eff7f4; --palette-surface: #fbfefc; --palette-wash: #80bda9;
+  --ink: #17332d; --muted: #395d52; --edge: #617e74;
+  --accent: #0d6356; --accent-bg: #116b5d;
+}
+:root[data-palette="lavender"] {
+  --palette-page: #f5f2fa; --palette-surface: #fdfcff; --palette-wash: #aa98d6;
+  --ink: #302640; --muted: #574d6c; --edge: #837896;
+  --accent: #5d408a; --accent-bg: #684d98;
+}
+:root[data-palette="glacier"] {
+  --palette-page: #f0f4f7; --palette-surface: #fbfdfe; --palette-wash: #95afc7;
+  --ink: #263544; --muted: #465b6c; --edge: #6b8092;
+  --accent: #315773; --accent-bg: #3a607d;
+}
+:root[data-theme="dark"][data-palette="sakura"] {
+  --palette-page: #211820; --palette-surface: #302430; --palette-wash: #915c79;
+  --ink: #faedf4; --muted: #d4bac8; --edge: #b499aa;
+  --accent: #f2afcc; --accent-bg: #f2b0cc; --accent-on: #3b1b2e;
+}
+:root[data-theme="dark"][data-palette="teal"] {
+  --palette-page: #11231f; --palette-surface: #1d302a; --palette-wash: #4f947e;
+  --ink: #e8f5ef; --muted: #accbbd; --edge: #87ab9b;
+  --accent: #91dcc3; --accent-bg: #91dcc3; --accent-on: #142d25;
+}
+:root[data-theme="dark"][data-palette="lavender"] {
+  --palette-page: #1d1929; --palette-surface: #2b253b; --palette-wash: #806ba8;
+  --ink: #f1ecfc; --muted: #c5badc; --edge: #a194bf;
+  --accent: #d1bdfb; --accent-bg: #ccb9f4; --accent-on: #2c1e43;
+}
+:root[data-theme="dark"][data-palette="glacier"] {
+  --palette-page: #202832; --palette-surface: #2c3845; --palette-wash: #66879c;
+  --ink: #edf4f9; --muted: #bacad7; --edge: #95aabb;
+  --accent: #abd3e8; --accent-bg: #a4cce1; --accent-on: #203340;
+}
+:root:is([data-palette="sakura"], [data-palette="teal"], [data-palette="lavender"], [data-palette="glacier"]) {
+  --page: var(--palette-page);
+  --surface: var(--palette-surface);
+  --rail: color-mix(in srgb, var(--page), var(--palette-wash) 10%);
+  --inset: color-mix(in srgb, var(--surface), var(--palette-wash) 15%);
+  --hover: color-mix(in srgb, var(--surface), var(--palette-wash) 25%);
+  --field-surface: color-mix(in srgb, var(--surface), var(--page) 30%);
+  --user-surface: color-mix(in srgb, var(--surface), var(--palette-wash) 29%);
+  --turn-surface: color-mix(in srgb, var(--surface), var(--page) 20%);
+  --tool-surface: color-mix(in srgb, var(--surface), var(--palette-wash) 14%);
+  --inspect-surface: var(--rail);
+  --selection-surface: color-mix(in srgb, var(--surface), var(--palette-wash) 27%);
+  --session-selected-surface: var(--selection-surface);
+  --inspect-selected-surface: var(--accent-bg);
+  --inspect-selected-ink: var(--accent-on);
+  --line: color-mix(in srgb, var(--surface), var(--edge) 35%);
+  --accent-tint: color-mix(in srgb, var(--surface), var(--palette-wash) 23%);
+  --running-surface: color-mix(in srgb, var(--surface), var(--palette-wash) 40%);
+  --brand-fill: var(--accent-bg);
+  --brand-ink: var(--accent-on);
+}
+
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; color: var(--ink); background: var(--page); font: var(--body)/1.55 var(--font); overflow-wrap: anywhere; -webkit-font-smoothing: antialiased; }

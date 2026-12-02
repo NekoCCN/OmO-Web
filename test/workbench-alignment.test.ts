@@ -145,6 +145,100 @@ async function captureAlignment(browser: Bun.WebView, name: string) {
   }
 }
 
+for (const [width, height] of [[1440, 900], [390, 420]] as const) {
+  browserTest(`palettes cover workbench surfaces and persist separately from appearance at ${width}px`, async () => {
+    await workbench(width, height, async (browser, actions) => {
+      await browser.evaluate(`(() => {
+        const draft = document.querySelector("#prompt");
+        draft.value = "Keep this draft";
+        draft.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await browser.click("#preferences-button");
+      await visible(browser, "#palette");
+      const set = (id: string, value: string) => browser.evaluate(`(() => {
+        const select = document.getElementById(${JSON.stringify(id)});
+        select.value = ${JSON.stringify(value)};
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      for (const mode of ["light", "dark"]) {
+        await set("theme", mode);
+        const fingerprints = new Set<string>();
+        for (const palette of ["default", "sakura", "teal", "lavender", "glacier"]) {
+          await set("palette", palette);
+          const result = await browser.evaluate<{ mode: string; page: string; accent: string; failed: string[]; fits: boolean }>(`(() => {
+            const root = document.documentElement;
+            const css = getComputedStyle(root);
+            const rgb = value => {
+              const canvas = document.createElement("canvas");
+              canvas.width = canvas.height = 1;
+              const ctx = canvas.getContext("2d");
+              ctx.fillStyle = value;
+              ctx.fillRect(0, 0, 1, 1);
+              return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3);
+            };
+            const value = token => css.getPropertyValue("--" + token).trim();
+            const luminance = token => rgb(value(token)).reduce((sum, v, i) => {
+              v /= 255;
+              return sum + [0.2126, 0.7152, 0.0722][i] * (v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+            }, 0);
+            const ratio = (ink, surface) => {
+              const a = luminance(ink), b = luminance(surface);
+              return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+            };
+            const checks = [
+              ...["page", "surface", "user-surface", "tool-surface", "session-selected-surface"]
+                .flatMap(bg => [["ink", bg, 4.5], ["muted", bg, 4.5]]),
+              ["accent", "page", 4.5], ["accent-on", "accent-bg", 4.5], ["inspect-selected-ink", "inspect-selected-surface", 4.5],
+              ["inspect-selected-surface", "inspect-surface", 3], ["edge", "field-surface", 3],
+              ["warning", "warning-tint", 4.5], ["error", "error-tint", 4.5], ["success", "success-tint", 4.5],
+            ];
+            const box = document.querySelector("#workspace-preferences").getBoundingClientRect();
+            return { mode: root.dataset.theme, page: getComputedStyle(document.body).backgroundColor, accent: value("accent"),
+              failed: checks.filter(([fg, bg, min]) => ratio(fg, bg) < min)
+                .map(([fg, bg]) => fg + "/" + bg + " " + ratio(fg, bg).toFixed(2)),
+              fits: box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight };
+          })()`);
+          expect(result.mode).toBe(mode);
+          expect(result.failed).toEqual([]);
+          expect(result.fits).toBe(true);
+          fingerprints.add(`${result.page}:${result.accent}`);
+          const evidence = process.env.OMO_PALETTE_EVIDENCE;
+          if (evidence && (width > 760 || palette === "sakura" || palette === "teal")) {
+            await Bun.write(`${evidence}/${width}-${mode}-${palette}.png`, await browser.screenshot());
+          }
+        }
+        expect(fingerprints.size).toBe(5);
+      }
+      await set("palette", "teal");
+      expect(await browser.evaluate('document.querySelector("#prompt").value')).toBe("Keep this draft");
+      await browser.press("Escape");
+      if (width <= 760) await browser.click("#details-button");
+      await browser.click("#runtime-open-dag");
+      await visible(browser, "#runtime-dag .dag-run > summary");
+      await browser.click("#runtime-dag .dag-run > summary");
+      await visible(browser, "#runtime-dag .dag-graph-map");
+      expect(await browser.evaluate('document.documentElement.dataset.palette')).toBe("teal");
+      const evidence = process.env.OMO_PALETTE_EVIDENCE;
+      if (evidence) await Bun.write(`${evidence}/${width}-dark-teal-dag.png`, await browser.screenshot());
+      expect(actions).toEqual([]);
+      await browser.reload();
+      await visible(browser, "#preferences-button");
+      expect(await browser.evaluate('["palette", "theme"].map(id => document.getElementById(id).value)')).toEqual(["teal", "dark"]);
+      await set("theme", "system");
+      await browser.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
+      await browser.evaluate(`new Promise(resolve => {
+        const watcher = new MutationObserver(check);
+        function check() {
+          if (document.documentElement.dataset.theme !== "light") return;
+          watcher.disconnect(); resolve(true);
+        }
+        watcher.observe(document.documentElement, { attributes: true }); check();
+      })`);
+      expect(await browser.evaluate('document.documentElement.dataset.palette')).toBe("teal");
+    }, false, undefined, true);
+  }, 30000);
+}
+
 for (const [width, height] of [[320, 420], [390, 844], [1440, 900]] as const) {
   browserTest(`signed-in sidebar keeps its space and usable controls at ${width}×${height}`, async () => {
     await workbench(width, height, async browser => {

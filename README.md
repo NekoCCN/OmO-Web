@@ -79,6 +79,7 @@ Private input stays in the local CLI and is never sent through the browser.
 
 - **Tool ledger**: expand a probe group to read receipts in order, with details and raw parameters on demand.
 - **Todos and subagents**: see the current todo, inspect the dependency graph, or open a subagent’s Markdown output in the floating reader.
+- **Appearance**: five palettes, each with light and dark variants. Open **Appearance and language** to choose one.
 - **Session sidebar**: context, cache hit rates, tokens and cost, session tree, project rules, and memory counts. The Capabilities tab lists commands, extensions, and MCP servers.
 
 ## Shortcuts

@@ -224,6 +224,15 @@
   font-weight: 600;
 }
 .preference-row .icon { inline-size: var(--s5); block-size: var(--s5); color: var(--accent); }
+.palette-swatch {
+  inline-size: var(--s4);
+  block-size: var(--s4);
+  margin-inline-start: 2px;
+  border: var(--stroke) solid var(--edge);
+  border-radius: var(--pill);
+  background: linear-gradient(135deg, var(--accent-bg) 50%, var(--accent-tint) 50%);
+}
+@media (forced-colors: active) { .palette-swatch { border-color: ButtonText; } }
 .preference-row select { min-inline-size: 0; font-size: inherit; font-weight: 400; }
 #language-feedback { grid-column: 1 / -1; padding-block: var(--s1); }
 .workspace-path-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s2); align-items: end; }

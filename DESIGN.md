@@ -54,7 +54,7 @@ Layout: 目录浏览入口与工作区选择器共行；短桌面用带无障碍
 
 ## 颜色与排版
 
-颜色以表面及其上的文字成对定义；不套用系统组件的外观。浅/深主题可跟随系统或手动切换。
+颜色以表面及其上的文字成对定义。外观（跟随系统／浅色／深色）与配色独立保存。原色保留下面的默认值；樱花粉、青瓷、薰衣草和冰川蓝分别为浅色和深色定义画布、强调色和文字，再用语义色阶统一生成表面。不随配色改变成功、失败和待回应的颜色。配色参考 [Catppuccin Palette](https://catppuccin.com/palette/)、[Nord Colors and Palettes](https://www.nordtheme.com/docs/colors-and-palettes/) 和 [Radix Colors 色阶](https://www.radix-ui.com/colors/docs/palette-composition/understanding-the-scale)。
 
 | 角色（CSS） | 浅色 | 深色 | 用途 |
 | --- | --- | --- | --- |
