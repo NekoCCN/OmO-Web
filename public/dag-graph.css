@@ -13,6 +13,7 @@
 .dag-graph-map {
   max-block-size: min(var(--code-height), 55dvh);
   overflow: auto;
+  overflow-anchor: none;
   overscroll-behavior-inline: contain;
   border: var(--stroke) solid var(--line);
   border-radius: var(--r1);
@@ -30,7 +31,7 @@
   background-size: var(--s4) var(--s4), 100% var(--s8);
   background-attachment: local;
 }
-.dag-graph-map[data-wide] > .dag-graph-canvas { margin-inline: 0; isolation: isolate; }
+.dag-graph-map[data-wide] > .dag-graph-canvas { isolation: isolate; }
 
 @media (width > 1000px) {
   .dag-graph-map:not([data-wide]) { max-block-size: 52dvh; }
@@ -88,14 +89,13 @@
   color: var(--muted);
   font-size: var(--caption);
   line-height: 1.2;
-}
-.dag-graph-map:not([data-wide]) .dag-graph-wave {
   pointer-events: none;
   white-space: nowrap;
 }
+.dag-graph-wave[data-occluded] { visibility: hidden; }
 
 .dag-graph-wave-lane { display: none; }
-.dag-graph-map[data-wide] .dag-graph-wave-lane {
+.dag-graph-map[data-wide][data-horizontal] .dag-graph-wave-lane {
   display: block;
   border-radius: var(--r3);
   background: color-mix(in srgb, var(--inset) 34%, transparent);
@@ -103,23 +103,26 @@
 .dag-graph-wave-progress { display: none; white-space: nowrap; }
 .dag-graph-map[data-wide] .dag-graph-wave {
   display: flex;
-  justify-content: space-between;
   align-items: center;
   gap: var(--s2);
+}
+.dag-graph-map[data-wide][data-horizontal] .dag-graph-wave {
+  justify-content: space-between;
   min-block-size: var(--touch);
   padding: var(--s1) var(--s2);
   border-block-end: var(--stroke) solid var(--edge);
   border-radius: var(--r2) var(--r2) 0 0;
   background: var(--page);
 }
-.dag-graph-map[data-wide] .dag-graph-wave strong {
+.dag-graph-map[data-wide][data-horizontal] .dag-graph-wave strong {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: var(--s1);
   color: var(--ink);
   font-size: var(--small);
 }
-.dag-graph-map[data-wide] .dag-graph-wave-index {
+.dag-graph-map[data-wide][data-horizontal] .dag-graph-wave-index {
   display: inline-grid;
   place-items: center;
   min-inline-size: var(--s8);
@@ -130,11 +133,14 @@
   font-size: var(--body);
   font-weight: 700;
 }
-.dag-graph-map[data-wide] .dag-graph-wave.dag-wave-running .dag-graph-wave-index {
+.dag-graph-map[data-wide][data-horizontal] .dag-graph-wave.dag-wave-running .dag-graph-wave-index {
   background: var(--accent-bg);
   color: var(--accent-on);
 }
-.dag-graph-map[data-wide] .dag-graph-wave-progress { display: inline; }
+.dag-graph-map[data-wide] .dag-graph-wave:not([data-hide-progress]) .dag-graph-wave-progress {
+  display: inline;
+  flex: none;
+}
 
 .dag-graph-node {
   --dag-node-paper: var(--surface);
@@ -153,7 +159,7 @@
   text-align: start;
 }
 
-.dag-graph-map[data-wide] .dag-graph-node {
+.dag-graph-map[data-wide][data-horizontal] .dag-graph-node {
   border-color: var(--edge);
   padding-inline: var(--s3);
 }
@@ -168,7 +174,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.dag-graph-map:not([data-wide]) .dag-graph-node {
+.dag-graph-map:not([data-wide][data-horizontal]) .dag-graph-node {
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-rows: auto 1lh;
   align-content: start;
@@ -178,8 +184,8 @@
   border-radius: var(--r2);
   line-height: 1.15;
 }
-.dag-graph-map:not([data-wide]) .dag-graph-node :is(strong, .dag-graph-node-route, .dag-graph-node-model) { grid-column: 1 / -1; }
-.dag-graph-map:not([data-wide]) .dag-graph-node-reasoning {
+.dag-graph-map:not([data-wide][data-horizontal]) .dag-graph-node :is(strong, .dag-graph-node-route, .dag-graph-node-model) { grid-column: 1 / -1; }
+.dag-graph-map:not([data-wide][data-horizontal]) .dag-graph-node-reasoning {
   grid-row: 2;
   grid-column: 2;
   max-inline-size: 7ch;
@@ -187,8 +193,7 @@
   border-radius: var(--r1);
   background: var(--inset);
 }
-.dag-graph-map:not([data-wide]) .dag-graph-node-reasoning[data-unreported]::after { content: "—" / ""; }
-.dag-graph-map:not([data-wide]) :is(.dag-graph-thinking-label, .dag-graph-thinking-empty) {
+.dag-graph-map:not([data-wide][data-horizontal]) .dag-graph-thinking-label {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -196,14 +201,14 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
-.dag-graph-map:not([data-wide]) .dag-graph-node :is(.dag-graph-node-route, .dag-graph-node-model) {
+.dag-graph-map:not([data-wide][data-horizontal]) .dag-graph-node :is(.dag-graph-node-route, .dag-graph-node-model) {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.dag-graph-map[data-wide] .dag-graph-node strong {
+.dag-graph-map[data-wide][data-horizontal] .dag-graph-node strong {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;

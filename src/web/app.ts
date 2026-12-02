@@ -175,6 +175,7 @@ const sending = new Set<string>();
 const drafts = new Map<string, Draft>();
 const releases = new Map<string, Release>();
 const railClosures = new Map<string, RailCloseState>();
+const railFailures = new Map<string, string>();
 const railClosePending = (id: string) => railClosures.get(id)?.status === "pending";
 const sessionTransitionPending = (id: string) => railClosePending(id) || releases.get(id)?.status === "pending";
 const mobile = matchMedia("(max-width: 760px)");
@@ -183,7 +184,10 @@ const system = matchMedia("(prefers-color-scheme: dark)");
 const countFormat = new Intl.NumberFormat(uiLocale);
 const rateFormat = new Intl.NumberFormat(uiLocale, { maximumFractionDigits: 2 });
 const focusCliLauncher = (id: string) => btn(mobile.matches ? "open-navigation" : railCollapsed ? "rail-toggle" : id).focus();
-const rail = sessionRail(box("session-list"), { open: openSession, close: closeRailSession, fallback: inp("search") });
+const rail = sessionRail(box("session-list"), {
+  open: openSession, pause: id => void closeRailSession(id, false),
+  close: id => void closeRailSession(id, true), retry: retryRailSession, changed: renderSessions, fallback: inp("search"),
+});
 const webBranchViews = new WeakMap<BranchSource, View>();
 const showBranch = branchDialog(api, (session, text, source) => {
   if (source.kind === "web" && webBranchViews.get(source) !== current) {
@@ -517,10 +521,9 @@ function updateConnection(): void {
     connecting: tr("正在连接", "Connecting") }[connection];
   const version = str(engine.version);
   notice(box("engine-version"), version && tr(`引擎 ${version}`, `Engine ${version}`));
-  const message = bootError || (!navigator.onLine ? tr("浏览器已离线。恢复网络后会自动重连。", "Browser offline. Reconnecting when the network returns.")
-    : engine.online === false ? str(engine.error) || tr("Senpi 引擎未连接。检查引擎后再重连。",
-    "The Senpi engine is offline. Check it and reconnect.")
-    : transport === "lost" ? tr("实时连接已断开。正在重连，草稿会保留。", "Connection lost. Reconnecting; your drafts are kept.") : listError);
+  const message = bootError || (!navigator.onLine ? tr("浏览器已离线。", "Browser offline.")
+    : engine.online === false ? str(engine.error) || tr("Senpi 未连接。", "Senpi offline.")
+    : transport === "lost" ? tr("实时连接已断开，正在重连。", "Connection lost. Reconnecting.") : listError);
   box("banner").toggleAttribute("data-unprotected", unprotected);
   box("access-warning").hidden = !unprotected;
   btn("retry").hidden = !message;
@@ -530,8 +533,8 @@ function updateConnection(): void {
   btn("new-welcome").disabled = !available;
   box("welcome-copy").textContent = bootstrapped && !workspaces.length
     ? btn("workspace-browser-button").hidden
-      ? tr("没有可用目录。请检查 OmO Web 的启动配置。", "No directories are available. Check your OmO Web startup settings.")
-      : tr("还没有可用目录。打开侧栏的「目录」添加。", "No directories yet. Open Directories in the sidebar to add one.")
+      ? tr("暂无目录，请检查启动设置。", "No directories. Check startup settings.")
+      : tr("从侧栏选择目录。", "Choose a directory from the sidebar.")
     : tr("打开会话或选择目录。", "Open a session or choose a directory.");
   btn("create").disabled = !available || createPending;
   history.update();
@@ -543,10 +546,7 @@ function updateConnection(): void {
 
 function applySessions(items: readonly Session[]): void {
   sessions = new Map(items.map(session => [session.id, session]));
-  rail.retain(id => {
-    const session = sessions.get(id);
-    return Boolean(session && hasDirectory(session.cwd));
-  });
+  rail.update(items.filter(session => hasDirectory(session.cwd)));
   if (current) {
     const session = sessions.get(current.session.id);
     if (!session || !hasDirectory(session.cwd)) clearCurrentView();
@@ -566,6 +566,7 @@ function applySessions(items: readonly Session[]): void {
 function remember(session: Session): void {
   mutation++;
   sessions.set(session.id, session);
+  if (hasDirectory(session.cwd)) rail.update([session]);
   if (current?.session.id === session.id) current.session = session;
   renderSessions();
 }
@@ -635,10 +636,6 @@ function clearCurrentView(): void {
 }
 
 function restrictRailDirectories(): void {
-  rail.retain(id => {
-    const session = sessions.get(id);
-    return !session || hasDirectory(session.cwd);
-  });
   if (current && !hasDirectory(current.session.cwd)) clearCurrentView();
 }
 
@@ -834,26 +831,40 @@ function renderSessions(): void {
     if (!directoryFilter || cwd === directoryFilter) groups.set(cwd, []);
   }
   let anyOpened = false;
-  for (const session of sessions.values()) {
-    if (!rail.has(session.id) || !hasDirectory(session.cwd)) continue;
+  for (const [id, saved] of rail.entries()) {
+    const session = sessions.get(id) ?? saved ?? {
+      id, name: id, cwd: "", updatedAt: 0, archived: false, active: false, running: false, settled: false,
+    };
+    const directory = hasDirectory(session.cwd) ? session.cwd : "";
+    if (!directory && directoryFilter) continue;
+    if (!directory && !groups.has("")) groups.set("", []);
     anyOpened = true;
-    if (session.archived !== archived || (query && !matchesRailQuery(session, query))) continue;
-    groups.get(session.cwd)?.push(session);
+    const entry = directory ? session : { ...session, cwd: "", active: false, running: false };
+    if (entry.archived !== archived || (query && !matchesRailQuery(entry, query))) continue;
+    groups.get(directory)?.push(entry);
   }
   const directories = [...groups].flatMap(([cwd, items]) =>
     items.length || !query || cwd.toLocaleLowerCase().includes(query)
-      ? [{ cwd, label: workspaceLabel(cwd), sessions: items.sort((a, b) => b.updatedAt - a.updatedAt) }] : []);
-  rail.render(directories, follow.active ? undefined : current?.session.id, session => ({
-    close: railClosures.get(session.id),
-    label: releases.get(session.id)?.status === "released" ? tr("已释放", "Released")
-      : session.running ? tr("运行中", "Running") : session.settled ? tr("已结清", "Done")
-        : session.active ? tr("可继续", "Ready") : tr("待恢复", "Resume"),
-  }));
+      ? [{ cwd, label: cwd ? workspaceLabel(cwd) : tr("目录不可用", "Directory unavailable"), sessions: items.sort((a, b) => b.updatedAt - a.updatedAt) }] : []);
+  rail.render(directories, follow.active ? undefined : current?.session.id, session => {
+    const available = Boolean(session.cwd && sessions.has(session.id));
+    const error = railFailures.get(session.id);
+    return {
+      close: railClosures.get(session.id),
+      canPause: available && session.active && releases.get(session.id)?.status !== "released",
+      retry: !available || Boolean(error),
+      error: available ? error : undefined,
+      label: !available ? tr("不可用", "Unavailable")
+        : releases.get(session.id)?.status === "released" ? tr("已释放", "Released")
+        : session.running ? tr("运行中", "Running") : session.settled ? tr("已完成", "Done")
+          : session.active ? tr("空闲", "Idle") : tr("待恢复", "Resume"),
+    };
+  });
   notice(box("list-empty"), directories.some(group => group.sessions.length) ? ""
     : !bootstrapped ? bootError ? tr("暂时无法读取会话", "Couldn't load sessions") : tr("正在读取会话…", "Loading sessions…")
-      : query ? tr("没有匹配的已打开会话", "No matching opened sessions")
-        : !anyOpened ? tr("暂无打开的会话。可打开或新建会话。", "No open sessions. Open one or start a new one.")
-          : archived ? tr("没有已打开的归档会话", "No archived sessions open") : tr("此筛选下没有打开的会话", "No opened sessions in this filter"));
+      : query ? tr("无匹配会话", "No matching sessions")
+        : !anyOpened ? tr("暂无会话", "No sessions yet")
+          : archived ? tr("暂无归档会话", "No archived sessions") : tr("无匹配会话", "No matching sessions"));
   btn("recent").setAttribute("aria-pressed", String(!archived));
   btn("archived").setAttribute("aria-pressed", String(archived));
   history.renderBookmarks();
@@ -863,12 +874,24 @@ function matchesRailQuery(session: Session, query: string): boolean {
   return [session.name, session.cwd].some(value => value.toLocaleLowerCase().includes(query));
 }
 
-async function closeRailSession(id: string): Promise<void> {
+async function closeRailSession(id: string, remove: boolean): Promise<void> {
   const session = sessions.get(id);
-  if (!session || !hasDirectory(session.cwd) || !rail.has(id) || sessionTransitionPending(id)) return;
-  railClosures.set(id, { status: "pending" });
+  if (!rail.has(id) || sessionTransitionPending(id)) return;
+  if (!session || !hasDirectory(session.cwd) || !session.active || releases.get(id)?.status === "released") {
+    if (remove) {
+      rail.remove(id);
+      railFailures.delete(id);
+      if (current?.session.id === id) clearCurrentView();
+      renderSessions();
+      renderView();
+    }
+    return;
+  }
+  railClosures.set(id, { status: "pending", remove });
   const announcement = box("rail-close-announcement");
-  announcement.textContent = tr(`正在关闭 ${session.name}…`, `Closing ${session.name}…`);
+  announcement.textContent = remove
+    ? tr(`正在移除 ${session.name}…`, `Removing ${session.name}…`)
+    : tr(`正在暂停 ${session.name}…`, `Pausing ${session.name}…`);
   renderSessions();
   if (current?.session.id === id) {
     wakeReconnectSnapshot?.();
@@ -879,7 +902,8 @@ async function closeRailSession(id: string): Promise<void> {
   try {
     closed = await api.closeSession(session);
   } catch {
-    const error = tr("无法确认会话已关闭，请重试。", "Couldn't confirm the session closed. Try again.");
+    const error = remove ? tr("无法安全移除，请重试。", "Couldn't safely remove. Try again.")
+      : tr("暂停失败，请重试。", "Couldn't pause. Try again.");
     if (rail.has(id)) railClosures.set(id, { status: "failed", error });
     else railClosures.delete(id);
     announcement.textContent = tr(`${session.name}：${error}`, `${session.name}: ${error}`);
@@ -894,20 +918,25 @@ async function closeRailSession(id: string): Promise<void> {
 
   railClosures.delete(id);
   if (sessions.get(id)?.cwd !== closed.cwd || !hasDirectory(closed.cwd)) { renderSessions(); return; }
-  rail.remove(id);
   releases.delete(id);
   const selected = current?.session.id === id;
-  if (selected) {
+  if (remove) { rail.remove(id); railFailures.delete(id); }
+  if (selected && remove) {
     clearCurrentView();
+  } else if (selected && current) {
+    current.session = closed;
+    markInactive(current);
   }
   remember(closed);
   if (selected) renderView();
-  announcement.textContent = tr(`已关闭 ${closed.name}。`, `Closed ${closed.name}.`);
+  announcement.textContent = remove
+    ? tr(`已从 Web 移除 ${closed.name}。`, `Removed ${closed.name} from Web.`)
+    : tr(`已暂停 ${closed.name}。`, `Paused ${closed.name}.`);
 }
 
 function openSession(id: string, focusComposer = false): void {
   const session = sessions.get(id);
-  if (!session || !hasDirectory(session.cwd)) return;
+  if (!session || !hasDirectory(session.cwd)) { void fetchSessions(); return; }
   rail.open(session);
   archived = session.archived;
   if (directoryFilter && directoryFilter !== session.cwd) {
@@ -916,6 +945,13 @@ function openSession(id: string, focusComposer = false): void {
   }
   if (!matchesRailQuery(session, railQuery())) inp("search").value = "";
   showSession(session, focusComposer, true);
+}
+
+function retryRailSession(id: string): void {
+  const session = sessions.get(id);
+  if (!session || !hasDirectory(session.cwd)) { void fetchSessions(); return; }
+  openSession(id);
+  btn("resume").click();
 }
 
 function showSession(session: Session, focusComposer: boolean, focusConversation: boolean): void {
@@ -1129,6 +1165,7 @@ function renderView(): void {
   const view = current;
   const session = view?.session;
   const release = session && releases.get(session.id);
+  const railTransition = session && railClosures.get(session.id);
   const closing = session !== undefined && railClosePending(session.id);
   const pending = closing || release?.status === "pending";
   const receipt = release?.status === "released" ? release : undefined;
@@ -1178,12 +1215,10 @@ function renderView(): void {
     : view.status === "failed" ? tr("无法读取会话", "Couldn't load session") : tr("继续此会话", "Continue this session");
   const showReceipt = Boolean(receipt && view.status !== "loading");
   box("inactive-title").hidden = showReceipt;
-  box("inactive-copy").hidden = showReceipt;
-  box("inactive-copy").textContent = closing ? tr("等本机引擎确认关闭。", "Waiting for the local engine to close the session.")
-    : pending ? tr("等本机引擎确认释放。", "Waiting for the local engine to release the session.")
-    : view.status === "loading" ? "" : view.status === "failed" ? tr("检查连接后重试。", "Check the connection and try again.")
-      : view.session.archived ? tr("恢复归档会话以继续对话。", "Restore this archived session to continue.")
-        : tr("恢复后可继续对话。", "Resume to continue.");
+  notice(box("inactive-copy"), showReceipt ? "" : closing ? railTransition?.status === "pending" && railTransition.remove
+    ? tr("正在移除…", "Removing…") : tr("正在暂停…", "Pausing…")
+    : pending ? tr("正在转到 CLI…", "Switching to CLI…")
+      : view.status !== "loading" && view.session.archived ? tr("已归档", "Archived") : "");
   box("handoff-receipt").hidden = !showReceipt;
   const code = box("handoff-command").firstElementChild;
   if (code && code.textContent !== (receipt?.command ?? "")) code.textContent = receipt?.command ?? "";
@@ -1245,8 +1280,9 @@ function renderView(): void {
   const cache = projectCacheRates(view.state.usageTotals);
   const latestCache = cache.status === "ok" && cache.latest !== undefined ? rateFormat.format(cache.latest * 100) : "";
   notice(box("cache-usage"), online && latestCache ? tr(`最新缓存 ${latestCache}%`, `Latest cache ${latestCache}%`) : "");
-  const hint = closing ? tr("正在关闭会话，草稿仍保留在此页。", "Closing session. Your draft stays on this page.")
-    : pending ? tr("正在换端，草稿不会发送。", "Switching clients. Your draft won't be sent.")
+  const hint = closing ? railTransition?.status === "pending" && railTransition.remove
+    ? tr("正在移除…", "Removing…") : tr("正在暂停…", "Pausing…")
+    : pending ? tr("正在转到 CLI…", "Switching to CLI…")
     : !online ? tr("离线时可以编辑，重连后再发送。", "Edit offline; send after reconnecting.")
       : blocked ? tr("先在会话管理里取消归档。", "Unarchive this session in Manage session.")
         : draft.commandStatus || (commandInput ? !readOnlyCommand && (view.running || view.compacting || view.queue)
@@ -1254,7 +1290,7 @@ function renderView(): void {
            : tr("Shift + Enter 执行命令；开头加空格就按文字发送。", "Shift + Enter runs the command. Add a leading space to send it as text.")
           : view.compacting ? tr("等压缩完成后再发送。", "Send after compaction finishes.") : draft.reading ? tr("正在读取图片…", "Loading images…")
             : view.running && chosenMode === "prompt" ? tr("停止本轮，或选引导或排队。", "Stop this turn, or choose Steer or Queue.")
-              : !view.running && chosenMode !== "prompt" ? tr("当前空闲，这条消息会在下一轮处理。", "No turn is running. This message will be handled in the next turn.")
+              : !view.running && chosenMode !== "prompt" ? tr("消息将进入下一轮。", "Starts in the next turn.")
                  : tr("Shift + Enter 发送", "Shift + Enter to send"));
   box("composer-hint").textContent = hint;
   box("composer-hint").classList.toggle("sr-only", !draft.commandStatus && online && !pending && !blocked &&
@@ -1472,6 +1508,8 @@ async function snapshot(view: View, bottom = false, reconnect = false): Promise<
     const becameReady = view.status !== "ready";
     view.status = "ready";
     view.error = "";
+    railFailures.delete(view.session.id);
+    renderSessions();
     renderView();
     renderMessages(view, bottom);
     renderLiveDetailsActivity(view);
@@ -1484,6 +1522,8 @@ async function snapshot(view: View, bottom = false, reconnect = false): Promise<
     if (view.status !== "ready" || !view.session.active) {
       view.status = "failed";
       view.error = errorText(error);
+      railFailures.set(view.session.id, view.error);
+      renderSessions();
     } else {
       draftFor(view.session.id).error = tr(`无法刷新会话：${errorText(error)}`, `Couldn't refresh the session: ${errorText(error)}`);
     }
@@ -2319,6 +2359,10 @@ async function runAction(view: View, action: Action, label: string, onError: (te
     if (inspector.open && action.action !== "abort") refreshVisibleDetails(view);
     return true;
   } catch (error) {
+    if (action.action === "resume" && rail.has(id)) {
+      railFailures.set(id, tr(`恢复失败：${errorText(error)}`, `Resume failed: ${errorText(error)}`));
+      renderSessions();
+    }
     if (view === current) onError(tr(`${label}失败：${errorText(error)}`, `${label} failed: ${errorText(error)}`), error);
     return false;
   } finally {
@@ -2611,8 +2655,10 @@ let memoryData: Wire | undefined;
 let nativeData: { tasks: Wire; dag: Wire; memory: Wire; taskIndex: ReturnType<typeof runtimeTaskIndex>; snapshot?: Wire } | undefined;
 const taskOutput = createTaskOutput();
 const taskReaderDialog = dialog("task-reader-dialog");
-const taskReader = floatingTaskReader(taskReaderDialog, box("task-reader-title"), box("task-reader-model"),
-  box("task-reader-content"), btn("task-reader-close"), compactInspector,
+const taskReader = floatingTaskReader(taskReaderDialog, {
+  title: box("task-reader-title"), model: box("task-reader-model"), state: box("task-reader-state"),
+  host: box("task-reader-content"), closeButton: btn("task-reader-close"),
+}, compactInspector,
   () => {
     const tab = inspector.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
     return tab?.getClientRects().length ? tab : btn("details-button").hidden ? box("conversation") : btn("details-button");
@@ -3058,7 +3104,7 @@ function replaceRuntimeRuns(host: HTMLElement, contents: readonly HTMLElement[],
   }));
   const focused = host.contains(active) ? active?.closest<HTMLElement>(rows) : undefined;
   const focusedKey = focused && keyOf(focused);
-  const focusedAction = active?.matches(".task-dag-jump") ? ".task-dag-jump" : active?.matches(".task-output-open") ? ".task-output-open" : "summary";
+  const focusedAction = [".task-dag-jump", ".task-output-open", ".task-reader-open"].find(selector => active?.matches(selector)) ?? "summary";
   host.replaceChildren(...contents);
   let nextFocus: HTMLElement | null = null;
   for (const run of host.querySelectorAll<HTMLDetailsElement>(rows)) {
@@ -3261,6 +3307,9 @@ function renderNativeDetails(view: View): void {
   taskControls.keep(key => data.taskIndex.has(key));
   const active = document.activeElement;
   const outputFocus = active instanceof HTMLElement && active.closest("#runtime-subagent .task-output") ? active : undefined;
+  const selection = document.getSelection();
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection ?? {};
+  const selectedText = anchorNode?.parentElement?.closest("#runtime-subagent .task-output");
   replaceRuntimeRuns(box("runtime-subagent"), renderRuntimePane("tasks", data.tasks, { snapshot, taskJump: key => {
     const target = targets.get(key);
     return target ? { label: target.label, open: () => openLinkedDag(view, target) } : undefined;
@@ -3276,10 +3325,15 @@ function renderNativeDetails(view: View): void {
       return api.request(`${sessionPath(view.session.id)}/native-runtime/task/${key}/output${query}`, undefined, signal);
     };
     taskOutput.bind(key, detail, host, actions, setModel, readOutput, (trigger, keyboard) => {
-      if (current === view && nativeData?.taskIndex.has(key)) taskReader.open(key, trigger, readOutput, keyboard);
+      const task = nativeData?.taskIndex.get(key);
+      if (current === view && task) taskReader.open({ key, task, trigger, read: readOutput, keyboard });
     });
   } }));
   if (outputFocus?.getClientRects().length && document.activeElement === document.body) outputFocus.focus({ preventScroll: true });
+  if (selection && anchorNode?.isConnected && focusNode?.isConnected && selectedText?.contains(focusNode) &&
+      anchorOffset !== undefined && focusOffset !== undefined) {
+    selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+  }
   if (!fallback || data.snapshot || activityRequest) return;
   const request = activityRequest = new AbortController();
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8_000)]);

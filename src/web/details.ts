@@ -394,21 +394,19 @@ export function renderTodoHistory(data?: Wire): HTMLElement[] {
   const status = el("p", "small muted");
   status.setAttribute("role", "status");
   if (!data) {
-    status.textContent = tr("正在读取已记录的待办列表…", "Loading recorded Todo lists…");
+    status.textContent = tr("读取待办历史…", "Loading todo history…");
     return [status];
   }
   if (data.status !== "ok" || !Array.isArray(data.snapshots) || typeof data.limitReached !== "boolean") {
     status.textContent = data.status === "ownership_changed"
-      ? tr("无法核验历史所属分支。可刷新重试。", "The branch for this history could not be verified. Refresh to try again.")
-      : tr("无法读取已记录的待办列表。可刷新重试。", "Recorded Todo lists are unavailable. Refresh to try again.");
+      ? tr("分支未核验，请刷新。", "Branch unverified. Refresh.")
+      : tr("读取待办历史失败，请刷新。", "Couldn't load todo history. Refresh.");
     return [status];
   }
   const snapshots = list(data.snapshots).map(object);
-  status.textContent = snapshots.length
-    ? tr("所选分支已记录的列表，按新到旧排列。", "Recorded lists for the selected branch, newest first.")
-    : data.limitReached
-      ? tr("在读取范围内未找到已记录的列表，更早的记录未知。", "No recorded lists in the read window. Older records are unknown.")
-      : tr("所选分支没有已记录的历史列表。", "No recorded lists for the selected branch.");
+  status.textContent = snapshots.length ? tr("最新记录在前。", "Newest first.") : data.limitReached
+    ? tr("近期无待办记录。", "No recent todo history.")
+    : tr("此分支无待办历史。", "No todo history on this branch.");
   const items = el("ol", "inline-list");
   for (const [index, snapshot] of snapshots.entries()) {
     const item = el("li", "stack stack--tight");
@@ -416,16 +414,16 @@ export function renderTodoHistory(data?: Wire): HTMLElement[] {
     items.append(item);
   }
   return [status, ...(snapshots.length ? [items] : []), ...(snapshots.length && data.limitReached ? [
-    el("p", "small muted", tr("已达历史读取上限，更早的记录可能未显示。", "The read limit was reached. Older records may not appear.")),
+    el("p", "small muted", tr("已达读取上限。", "Read limit reached.")),
   ] : [])];
 }
 
 function branchMemory(runtime: Wire): Node[] {
-  if (runtime.status === "loading") return [el("p", "small muted", tr("正在读取当前分支…", "Loading active branch…"))];
+  if (runtime.status === "loading") return [el("p", "small muted", tr("读取当前分支…", "Loading active branch…"))];
   if (runtime.status !== "ok") return [el("p", "small muted", tr("当前分支未确认", "Current branch unverified"))];
   const memory = object(runtime.memory);
   if (str(memory.status) !== "ok") {
-    return [el("p", "small muted", tr("当前分支没有召回记录；不代表未启用长期记忆。", "No recall record for this branch. Long-term memory may still be enabled."))];
+    return [el("p", "small muted", tr("此分支无召回记录。", "No recalls on this branch."))];
   }
   const recalled = num(memory.recalledCount);
   const recent = formatTime(memory.recentRecalledAt);
@@ -436,15 +434,15 @@ function branchMemory(runtime: Wire): Node[] {
       `${gate.status === "failed" ? "Failed" : "Skipped"} · Consecutive failures: ${format(gate.consecutiveFailures)} · Candidates: ${format(gate.candidateCount)}${formatTime(gate.at) ? ` · ${formatTime(gate.at)}` : ""}`) : "";
   const unavailableCount = num(unavailable.count);
   const rows = [
-    [tr("长期记忆召回条目（累计，仅计数）", "Long-term memory recalls (total count)"), recalled !== undefined ? format(recalled) : ""],
-    [tr("最近召回时间", "Last recall"), recent],
+    [tr("总召回数", "Total recalls"), recalled !== undefined ? format(recalled) : ""],
+    [tr("最近召回", "Last recall"), recent],
     [tr("召回门控", "Recall gate"), gateText],
-    [tr("记忆不可用记录（仅计数）", "Memory unavailability records (count only)"), unavailableCount !== undefined ? `${format(unavailableCount)}${formatTime(unavailable.at) ? ` · ${formatTime(unavailable.at)}` : ""}` : ""],
+    [tr("记忆不可用次数", "Memory outages"), unavailableCount !== undefined ? `${format(unavailableCount)}${formatTime(unavailable.at) ? ` · ${formatTime(unavailable.at)}` : ""}` : ""],
   ] as const;
   const filled = rows.filter(([, value]) => Boolean(value));
   return [
     el("p", "small muted", tr("当前分支 · 召回计数与状态", "Current branch · Recall counts and status")),
-    filled.length ? values(filled) : el("p", "small muted", tr("有记忆聚合记录，但暂无可显示的数值。", "Memory records exist, but have no values to show.")),
+    filled.length ? values(filled) : el("p", "small muted", tr("暂无统计。", "No statistics yet.")),
   ];
 }
 
@@ -522,9 +520,9 @@ export function branchDialog(api: Api, enter: (session: Session, editorText: str
   const box = (id: string) => byId(id, HTMLElement);
   const btn = (id: string) => byId(id, HTMLButtonElement);
   const context = {
-    web: tr("来源：Web 会话。新会话和原会话可分别继续。", "Source: Web session. You can continue the original and the new session separately."),
-    history: tr("来源：CLI 最后保存的上下文，不修改 CLI 记录。", "Source: Last saved CLI context. The CLI record will not change."),
-    live: tr("来源：CLI 当前上下文。无法校验实时位置时不会改用历史记录。", "Source: Current CLI context. If the live position cannot be verified, history will not be used instead."),
+    web: tr("来源：Web 会话", "Source: Web session"),
+    history: tr("来源：CLI 已保存上下文", "Source: Saved CLI context"),
+    live: tr("来源：CLI 当前上下文", "Source: Live CLI context"),
   } satisfies Record<BranchSource["kind"], string>;
   let selected: BranchSource | undefined;
   let request: AbortController | undefined;
@@ -547,7 +545,7 @@ export function branchDialog(api: Api, enter: (session: Session, editorText: str
     if (pending || request) return;
     const run = request = new AbortController();
     const status = box("branch-status");
-    notice(status, tr("正在读取可用分支与复制选项…", "Loading branch and clone options…"));
+    notice(status, tr("读取分支选项…", "Loading branch options…"));
     notice(box("branch-error"));
     render();
     try {
@@ -584,12 +582,12 @@ export function branchDialog(api: Api, enter: (session: Session, editorText: str
     if (!source || pending || request) return;
     pending = true;
     notice(box("branch-error"));
-    notice(box("branch-status"), tr("正在创建独立的 Web 会话…", "Creating a separate Web session…"));
+    notice(box("branch-status"), tr("创建 Web 会话…", "Creating Web session…"));
     render();
     try {
       const result = await api.request(`${branchPath(source)}/branches`, choice);
       if (result.cancelled === true) {
-        notice(box("branch-status"), tr("已取消，原会话没有修改。", "Canceled. The original session did not change."));
+        notice(box("branch-status"), tr("已取消。", "Canceled."));
         return;
       }
       const session = parseSession(result.session);

@@ -100,14 +100,14 @@ describe("native activity projection", () => {
     const view = await new NativeActivity(directory).read("session-without-export");
     expect(view).toEqual({ status: "unavailable", reason: "missing-projection" });
     const text = renderedText(view);
-    expect(text).toContain("不可用");
+    expect(text).toContain("此会话暂无快照");
     expect(text).not.toContain("没有任务");
     expect(text).not.toMatch(/任务.*0|0.*任务/);
   });
 
   test("reports unavailable without an agent directory", async () => {
     expect(await new NativeActivity(undefined).read("any-session")).toEqual({ status: "unavailable", reason: "no-agent-dir" });
-    expect(renderedText({ status: "unavailable", reason: "no-agent-dir" })).toContain("不可用");
+    expect(renderedText({ status: "unavailable", reason: "no-agent-dir" })).toContain("请配置原生目录");
   });
 
   test("isolates projections owned by other sessions", async () => {
@@ -175,7 +175,7 @@ describe("native activity projection", () => {
     const view = await new NativeActivity(directory).read("session-alpha");
     const text = renderedText(view);
     for (const visible of ["读取计划", "实现渲染器", "读取计划 → 实现读取器", "尝试 2 次", "上游：实现读取器",
-      "t2", "worker-b", "local · Fixture model", "快照时间", "非实时"]) {
+      "t2", "worker-b", "local · Fixture model", "保存于", "Herdr 快照", "已连接"]) {
       expect(text).toContain(visible);
     }
     for (const hidden of ["secret prompt text", "secret transcript", "credential.invalid"]) {

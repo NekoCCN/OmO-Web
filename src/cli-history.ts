@@ -1,7 +1,9 @@
-import { constants } from "node:fs";
-import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, opendirSync,
+  readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import type { BigIntStats } from "node:fs";
+import { lstat, open, opendir, readFile, readdir, realpath } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { WebError, record, transcriptMessage } from "./protocol.ts";
 import type { WireObject } from "./protocol.ts";
 import type { BranchSource } from "./session-branches.ts";
@@ -53,9 +55,20 @@ export type CliSessionDetail = {
 };
 
 type HistoryDirectory = { readonly root: string; readonly workspaceKey?: string };
-type FileRef = HistoryDirectory & { readonly path: string };
+type FileRef = HistoryDirectory & { readonly path: string; readonly bucketKey?: string };
 export type ScopedBranchSource = BranchSource & { readonly workspaceKey?: string };
-export type ScopedSummary = CliSessionSummary & { readonly nativeSessionId: string; readonly workspaceKey?: string };
+type JournalSelection = { readonly path: string; readonly stamp: string; readonly bucketKey: string };
+export type ScopedSummary = CliSessionSummary & { readonly nativeSessionId: string; readonly workspaceKey?: string;
+  readonly journal?: JournalSelection };
+export type HistoryDeleteStatus = "deleted" | "stale" | "unsafe" | "in_use" | "unverified" | "failed" | "outcome_unknown";
+export type HistoryOwner = { readonly nativeId?: string | null; readonly path?: string | null };
+type DeletionInventory = {
+  readonly bucket: string;
+  readonly identity: BigIntStats;
+  readonly journalCounts: ReadonlyMap<string, number>;
+  readonly mover: string;
+  stamp: string;
+};
 
 type LoadedContent = {
   readonly sessionId: string;
@@ -131,7 +144,7 @@ export class CliHistory {
     readonly sessions: readonly ScopedSummary[] }> {
     const scanned = await this.#scan(scope);
     if (!scanned.available) return { available: false, sessions: [] };
-    const candidates: { file: FileRef; mtimeMs: number; size: number; sessionId?: string }[] = [];
+    const candidates: { file: FileRef; mtimeMs: number; size: number; sessionId?: string; stamp?: string }[] = [];
     for (const file of scanned.files) {
       try {
         const target = await lstat(file.path);
@@ -140,7 +153,9 @@ export class CliHistory {
         // ignore journals for a colliding cwd before ranking or sampling.
         const header = scope === undefined ? undefined : await this.#headerOf(file.path);
         if (scope !== undefined && header?.cwd !== scope.root) continue;
+        const identity = scope === undefined ? undefined : await lstat(file.path, { bigint: true });
         candidates.push({ file, mtimeMs: target.mtimeMs, size: target.size,
+          ...(identity?.isFile() ? { stamp: fileStamp(identity) } : {}),
           ...(header === undefined ? {} : { sessionId: header.sessionId }) });
       } catch {
         continue;
@@ -176,7 +191,13 @@ export class CliHistory {
           !await this.#rootMatches(candidate.file)) continue;
         const { sessionId, cwd, updatedAt } = summary;
         const name = "entries" in summary ? nameOf(summary.entries, cwd) : summary.name;
+        const path = candidate.file.path;
+        const stamp = candidate.stamp;
+        const { bucketKey } = candidate.file;
+        const journal = stamp !== undefined && bucketKey !== undefined && fileStamp(await lstat(path, { bigint: true })) === stamp
+          ? { path, stamp, bucketKey } : undefined;
         sessions.push({ id: sessionId, name, cwd, updatedAt, nativeSessionId: sessionId,
+          ...(journal === undefined ? {} : { journal }),
           ...(candidate.file.workspaceKey === undefined ? {} : { workspaceKey: candidate.file.workspaceKey }) });
       } catch {
         continue;
@@ -230,6 +251,43 @@ export class CliHistory {
     return { cwd, nativeSessionId: id, sourcePath, ...(workspaceKey === undefined ? {} : { workspaceKey }) };
   }
 
+  /** One bounded exact-bucket identity pass per batch, not one transcript scan per selected row. */
+  async deletionInventory(cwd: string): Promise<DeletionInventory | "unsafe" | "unverified"> {
+    if (process.platform !== "linux" || process.getuid === undefined || this.#agentDir === undefined) return "unverified";
+    const bucket = join(this.#agentDir, "sessions", sessionDirName(cwd));
+    try {
+      const mover = await nativeMoverRecord();
+      if (!mover) return "unverified";
+      const identity = await lstat(bucket, { bigint: true });
+      if (!ownedDirectory(identity) || await realpath(bucket) !== bucket) return "unsafe";
+      const counts = new Map<string, number>();
+      const dir = await opendir(bucket);
+      let entries = 0;
+      let journals = 0;
+      for await (const entry of dir) {
+        // Do not guess uniqueness when the directory exceeds the exact-catalog budget.
+        if (++entries > 2 * CLI_HISTORY_LIMITS.maxFilesPerDir) return "unverified";
+        if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+        if (++journals > CLI_HISTORY_LIMITS.maxFilesPerDir) return "unverified";
+        const handle = await open(join(bucket, entry.name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+          const info = await handle.stat();
+          if (!info.isFile()) return "unsafe";
+          const header = shortHeader(await readAt(handle, 0, Math.min(info.size, DELETE_HEADER_BYTES)), info.size);
+          if (header && validId(header.id)) counts.set(header.id, (counts.get(header.id) ?? 0) + 1);
+        } finally {
+          await handle.close();
+        }
+      }
+      const stamp = fileStamp(identity);
+      if (fileStamp(await lstat(bucket, { bigint: true })) !== stamp) return "unverified";
+      return { bucket, identity, journalCounts: counts, mover, stamp };
+    } catch (error) {
+      if (error instanceof UnsafeHistory || hasFsCode(error)) return "unsafe";
+      throw error;
+    }
+  }
+
   async #rootsList(): Promise<readonly string[]> {
     const policy = this.#workspaces;
     if (policy instanceof WorkspaceAccess) return policy.paths();
@@ -270,12 +328,15 @@ export class CliHistory {
         (scope?.workspaceKey !== undefined && workspaceKey !== scope.workspaceKey)) continue;
       const dir = join(base, sessionDirName(root));
       try {
-        if (!(await lstat(dir)).isDirectory()) continue;
+        const bucket = await lstat(dir, { bigint: true });
+        if (!bucket.isDirectory()) continue;
+        const bucketKey = scope === undefined ? undefined : nodeKey(bucket);
         const dirents = await readdir(dir, { withFileTypes: true });
         const names = dirents.filter(entry => entry.isFile() && entry.name.endsWith(".jsonl")).map(entry => entry.name);
         names.sort();
         for (const name of names.slice(0, CLI_HISTORY_LIMITS.maxFilesPerDir)) {
-          files.push({ root, path: join(dir, name), ...(workspaceKey === undefined ? {} : { workspaceKey }) });
+          files.push({ root, path: join(dir, name), ...(workspaceKey === undefined ? {} : { workspaceKey }),
+            ...(bucketKey === undefined ? {} : { bucketKey }) });
         }
       } catch {
         continue;
@@ -372,6 +433,184 @@ export class CliHistory {
       throw notFound();
     } finally {
       await handle?.close().catch(() => undefined);
+    }
+  }
+}
+
+const DELETE_HEADER_BYTES = 4 * 1024;
+const webStartedAt = Math.floor((Date.now() - process.uptime() * 1000) / 1000) * 1000;
+const moveLockName = "move.lock";
+const quarantineName = ".omo-web-trash";
+const movedMarker = "omo-desktop-moved.json";
+class UnsafeHistory extends Error {}
+const hasFsCode = (error: unknown): error is Error & { readonly code: string } =>
+  error instanceof Error && "code" in error && typeof error.code === "string";
+const nodeKey = (info: BigIntStats) => `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+const fileStamp = (info: BigIntStats) =>
+  `${nodeKey(info)}:${info.ctimeNs}:${info.mtimeNs}:${info.size}:${info.uid}:${info.mode}:${info.nlink}`;
+const owned = (info: BigIntStats) => info.ino !== 0n && Number(info.uid) === process.getuid?.();
+const ownedDirectory = (info: BigIntStats) => info.isDirectory() && owned(info) && (info.mode & 0o022n) === 0n;
+
+function shortHeader(text: string, size: number | bigint) {
+  const cut = text.lastIndexOf("\n");
+  const { header } = parse(size <= DELETE_HEADER_BYTES ? text : text.slice(0, cut + 1));
+  if (header === undefined && size > DELETE_HEADER_BYTES) throw new UnsafeHistory();
+  return header;
+}
+
+async function nativeMoverRecord() {
+  const boot = /^btime (\d+)$/m.exec(await readFile("/proc/stat", "utf8"));
+  return boot && JSON.stringify({ pid: process.pid, bootAtMs: Number(boot[1]) * 1000, processStartedAtMs: webStartedAt });
+}
+
+function statIfPresent(path: string) {
+  try { return lstatSync(path, { bigint: true }); }
+  catch (error) {
+    if (hasFsCode(error) && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+function containedJournal(info: BigIntStats, device: bigint) {
+  return info.isFile() && owned(info) && info.dev === device && info.nlink === 1n && (info.mode & 0o022n) === 0n;
+}
+
+/** Hold a Native-compatible move.lock, then move only the exact, still-authorized
+ * inode. Directory descriptors pin the source, lock, and private destination.
+ * Never copy or unlink a journal, and never reclaim someone else's lease. */
+export function quarantineCliHistory(row: ScopedSummary, inventory: DeletionInventory): HistoryDeleteStatus {
+  const journal = row.journal;
+  if (!journal || dirname(journal.path) !== inventory.bucket) return "unsafe";
+  if (journal.bucketKey !== nodeKey(inventory.identity)) return "stale";
+  if ((inventory.journalCounts.get(row.nativeSessionId) ?? 0) > 1) return "unsafe";
+  const uid = process.getuid?.();
+  if (uid === undefined) return "unverified";
+  const fds: number[] = [];
+  const openAt = (path: string, flags: number, mode?: number) => {
+    const fd = openSync(path, flags | constants.O_NOFOLLOW | constants.O_NONBLOCK, mode);
+    fds.push(fd);
+    return fd;
+  };
+  const infoAt = (fd: number) => fstatSync(fd, { bigint: true });
+  const dirAt = (path: string, device: bigint, privateOnly = false) => {
+    const fd = openAt(path, constants.O_RDONLY | constants.O_DIRECTORY);
+    const info = infoAt(fd);
+    if (!ownedDirectory(info) || info.dev !== device || (privateOnly && (info.mode & 0o077n) !== 0n)) throw new UnsafeHistory();
+    return `/proc/self/fd/${fd}`;
+  };
+  const ensured = (path: string, created?: () => void, privateOnly = false) => {
+    try {
+      mkdirSync(path, { mode: 0o700 });
+      created?.();
+    }
+    catch (error) { if (!hasFsCode(error) || error.code !== "EEXIST") throw error; }
+    return dirAt(path, inventory.identity.dev, privateOnly);
+  };
+  const inBucket = () => {
+    const current = statIfPresent(inventory.bucket);
+    if (!current || !ownedDirectory(current) || nodeKey(current) !== nodeKey(inventory.identity) ||
+        realpathSync(inventory.bucket) !== inventory.bucket) return false;
+    // Native may resolve a moved profile to a different holder directory.
+    // Also reject ancestors where another uid could replace a path component.
+    let child = current;
+    for (let path = inventory.bucket; ; path = dirname(path)) {
+      const dir = lstatSync(path, { bigint: true });
+      const writable = (dir.mode & 0o022n) !== 0n;
+      if (!dir.isDirectory() || (dir.uid !== BigInt(uid) && dir.uid !== 0n) ||
+          (writable && (dir.uid !== 0n || (dir.mode & 0o1000n) === 0n || child.uid !== BigInt(uid))) ||
+          statIfPresent(join(path, movedMarker))) return false;
+      if (dirname(path) === path) return true;
+      child = dir;
+    }
+  };
+  let lock: { readonly path: string; readonly identity: BigIntStats } | undefined;
+  let moved = false;
+  try {
+    const workspace = statIfPresent(row.cwd);
+    if (!workspace?.isDirectory() || nodeKey(workspace) !== row.workspaceKey || realpathSync(row.cwd) !== row.cwd) return "stale";
+    if (!inBucket()) return "unsafe";
+    const device = inventory.identity.dev;
+    const bucketFdPath = dirAt(inventory.bucket, device);
+    if (realpathSync(bucketFdPath) !== inventory.bucket) return "unsafe";
+    const bucketStamp = () => fileStamp(statSync(bucketFdPath, { bigint: true }));
+    const recordBucketChange = () => { inventory.stamp = bucketStamp(); };
+    if (bucketStamp() !== inventory.stamp) return "unverified";
+    const name = basename(journal.path);
+    const source = join(bucketFdPath, name);
+    const before = statIfPresent(source);
+    if (!before) return "stale";
+    if (!containedJournal(before, device)) return "unsafe";
+    if (fileStamp(before) !== journal.stamp) return "stale";
+    const fd = openAt(source, constants.O_RDONLY);
+    if (realpathSync(`/proc/self/fd/${fd}`) !== journal.path || fileStamp(infoAt(fd)) !== journal.stamp) return "stale";
+    const prefix = Buffer.alloc(Math.min(Number(before.size), DELETE_HEADER_BYTES));
+    const read = readSync(fd, prefix, 0, prefix.length, 0);
+    if (read !== prefix.length) return "stale";
+    const header = shortHeader(prefix.toString("utf8"), before.size);
+    if (!header || header.id !== row.nativeSessionId || header.cwd !== row.cwd || header.version !== 3 ||
+        inventory.journalCounts.get(row.nativeSessionId) !== 1) return "unsafe";
+
+    const encoded = encodeURIComponent(row.nativeSessionId);
+    if (encoded === "." || encoded === ".." || encoded.length > 255) return "unsafe";
+    const holderRoot = ensured(join(bucketFdPath, "session-holders"), recordBucketChange);
+    const holderDir = ensured(join(holderRoot, encoded));
+    const lockPath = join(holderDir, moveLockName);
+    let lockFd: number;
+    try { lockFd = openAt(lockPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600); }
+    catch (error) { if (hasFsCode(error) && error.code === "EEXIST") return "in_use"; throw error; }
+    lock = { path: lockPath, identity: infoAt(lockFd) };
+    writeFileSync(lockFd, inventory.mover);
+    lock = { path: lockPath, identity: infoAt(lockFd) };
+    const holders = opendirSync(holderDir);
+    try {
+      // An unverified record, temporary claim, or competing native move all
+      // count as occupied. Never reclaim stale Native files from the Web.
+      for (let entry = holders.readSync(); entry !== null; entry = holders.readSync()) {
+        if (entry.name !== moveLockName) return "in_use";
+      }
+    } finally {
+      holders.closeSync();
+    }
+
+    const trashPath = join(bucketFdPath, quarantineName);
+    if (bucketStamp() !== inventory.stamp) return "unverified";
+    const trash = ensured(trashPath, recordBucketChange, true);
+    const receipt = crypto.randomUUID();
+    const slot = join(trash, receipt);
+    mkdirSync(slot, { mode: 0o700 });
+    const targetDir = dirAt(slot, device, true);
+    const target = join(targetDir, name.slice(0, -".jsonl".length) + ".trash");
+    const latestLock = statIfPresent(lock.path);
+    if (!inBucket() || !latestLock || fileStamp(latestLock) !== fileStamp(lock.identity) ||
+        Date.now() - Number(latestLock.mtimeMs) >= 10_000 ||
+        realpathSync(holderDir) !== join(inventory.bucket, "session-holders", encoded) ||
+        realpathSync(targetDir) !== join(inventory.bucket, quarantineName, receipt) ||
+        statIfPresent(target)) return "unsafe";
+    if (bucketStamp() !== inventory.stamp) return "unverified";
+    const last = statIfPresent(source);
+    if (!last || fileStamp(last) !== journal.stamp || fileStamp(infoAt(fd)) !== journal.stamp) return "stale";
+    renameSync(source, target);
+    moved = true;
+    recordBucketChange();
+    const after = lstatSync(target, { bigint: true });
+    return containedJournal(after, device) && nodeKey(after) === nodeKey(before) ? "deleted" : "outcome_unknown";
+  } catch (error) {
+    if (moved) return "outcome_unknown"; // Never roll back over a potentially unrelated occupant.
+    if (error instanceof UnsafeHistory || error instanceof URIError) return "unsafe";
+    if (!hasFsCode(error)) throw error;
+    if (error.code === "EXDEV" || error.code === "ELOOP" || error.code === "ENOTDIR") return "unsafe";
+    return error.code === "ENOENT" ? "stale" : "failed";
+  } finally {
+    try {
+      const current = lock && statIfPresent(lock.path);
+      if (lock && current && current.isFile() && current.nlink === 1n && fileStamp(current) === fileStamp(lock.identity)) {
+        unlinkSync(lock.path);
+      }
+    } catch (error) {
+      if (!hasFsCode(error)) throw error;
+      // An unremovable lock safely blocks the next operation; do not retry or reclaim it.
+    } finally {
+      for (const fd of fds.reverse()) closeSync(fd);
     }
   }
 }

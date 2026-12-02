@@ -21,7 +21,7 @@ export function bindProjectRules(api: Api, activeSession: () => string | undefin
   const disclosure = byId("runtime-instructions", HTMLDetailsElement);
   const status = byId("runtime-instructions-status", HTMLElement);
   const text = byId("runtime-instructions-text", HTMLPreElement);
-  const unavailable = tr("当前无法读取 AGENTS.md。关闭后可展开重试。", "Could not read AGENTS.md. Close and reopen this section to try again.");
+  const unavailable = tr("读取失败，重新展开可重试。", "Read failed. Reopen to retry.");
   let active: AbortController | undefined;
 
   function reset(): void {
@@ -38,7 +38,7 @@ export function bindProjectRules(api: Api, activeSession: () => string | undefin
     if (!disclosure.open || !id) return;
     const request = active = new AbortController();
     const current = () => active === request && disclosure.open && activeSession() === id;
-    status.textContent = tr("正在读取工作目录中的 AGENTS.md…", "Reading AGENTS.md in the working directory…");
+    status.textContent = tr("读取 AGENTS.md…", "Loading AGENTS.md…");
     try {
       const data = await api.request(`${sessionPath(id)}/instructions`, undefined,
         AbortSignal.any([request.signal, AbortSignal.timeout(18_000)]));
@@ -51,12 +51,12 @@ export function bindProjectRules(api: Api, activeSession: () => string | undefin
           }
           text.textContent = data.content;
           text.hidden = !data.content;
-          status.textContent = data.content ? tr("已读取 AGENTS.md 原文。", "Showing original AGENTS.md.") : tr("AGENTS.md 是空文件。", "AGENTS.md is empty.");
+          status.textContent = data.content ? tr("已加载。", "Loaded.") : tr("空文件。", "Empty file.");
           break;
         case "missing": status.textContent = tr("工作目录没有 AGENTS.md。", "No AGENTS.md in the working directory."); break;
-        case "unsupported": status.textContent = tr("当前宿主或连接方式不支持读取项目规则。", "The current host or connection does not support reading project rules."); break;
-        case "refused": status.textContent = tr("宿主拒绝读取，或无法确认文件属于当前会话。", "The host refused the read or could not verify that the file belongs to this session."); break;
-        case "too_large": status.textContent = tr("AGENTS.md 超过读取上限，未显示内容。", "AGENTS.md exceeds the read limit. Its contents are not shown."); break;
+        case "unsupported": status.textContent = tr("当前连接不支持读取项目规则。", "Project rules unavailable on this connection."); break;
+        case "refused": status.textContent = tr("宿主拒绝读取。", "Host refused the read."); break;
+        case "too_large": status.textContent = tr("AGENTS.md 超过读取上限。", "AGENTS.md exceeds the read limit."); break;
         case "unavailable":
         default: status.textContent = unavailable;
       }

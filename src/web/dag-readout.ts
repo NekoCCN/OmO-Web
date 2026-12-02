@@ -550,7 +550,7 @@ export function dagView(data: Wire, links: DagTaskLinks, listedName: string,
       if (task?.effectiveModel) return { label: tr("生效", "Effective"), value: task.effectiveModel, reasoning: task.reasoning };
       if (task?.configuredModel) return { label: tr("请求", "Requested"), value: task.configuredModel };
       if (node.configuredModel) return { label: tr("配置", "Configured"), value: node.configuredModel };
-      return { label: tr("模型未报告", "Model unreported"), value: "" };
+      return { label: "", value: "" };
     }, (id, origin, pointer) => {
       // On a stacked inspector the readout is below the graph, not an adjacent pane.
       select(id, !pointer || matchMedia("(width > 1000px)").matches, { origin, pointer });

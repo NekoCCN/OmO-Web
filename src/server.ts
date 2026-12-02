@@ -2,8 +2,8 @@ import { createHmac } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z, ZodError } from "zod";
-import { CliHistory } from "./cli-history.ts";
-import type { ScopedSummary } from "./cli-history.ts";
+import { CliHistory, quarantineCliHistory } from "./cli-history.ts";
+import type { HistoryDeleteStatus, ScopedSummary } from "./cli-history.ts";
 import { Engine } from "./engine.ts";
 import type { EngineStatus } from "./engine.ts";
 import { modelTarget } from "./model-options.ts";
@@ -43,6 +43,8 @@ const MAX_SSE_FRAME_BYTES = 96 * 1024;
 const MAX_STREAM_CLIENTS = 16;
 const MAX_HISTORY_DIRECTORIES = 32;
 const MAX_HISTORY_SELECTIONS_PER_DIRECTORY = 400;
+const MAX_HISTORY_DELETE_IDS = 32;
+const MAX_HISTORY_DELETE_BYTES = 16 * 1024;
 const SSE_PREFIX = "event: omo\ndata: ";
 const SSE_SUFFIX = "\n\n";
 const LIVE_TRANSCRIPT_EVENTS = new Set([
@@ -52,6 +54,11 @@ const LIVE_TRANSCRIPT_EVENTS = new Set([
 const encoder = new TextEncoder();
 const workspacePath = z.strictObject({ path: z.string().min(1).max(4096), purpose: z.enum(["workspace", "browse"]).optional() });
 const workspaceDecision = z.strictObject({ confirmation: z.uuid(), allow: z.boolean() });
+const historyDeleteInput = z.strictObject({
+  cwd: workspacePath.shape.path, confirm: z.literal(true),
+  ids: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).min(1).max(MAX_HISTORY_DELETE_IDS)
+    .refine(ids => new Set(ids).size === ids.length),
+});
 const cliLiveActions = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("connect") }),
   z.strictObject({ action: z.literal("disconnect") }),
@@ -123,11 +130,29 @@ function activityResponse(data: NativeActivityView): Response {
   return apiJson({ status, connected, language, updatedAt, runs, tasks });
 }
 
-async function payload(request: Request): Promise<unknown> {
+async function payload(request: Request, maxBytes?: number): Promise<unknown> {
   if (request.headers.get("content-type")?.split(";")[0]?.toLowerCase() !== "application/json") {
     throw new WebError(415, "json_required", "需要 application/json 请求体。");
   }
-  try { return await request.json(); }
+  try {
+    if (maxBytes === undefined || !request.body) return await request.json();
+    const buffer = Buffer.alloc(maxBytes);
+    const reader = request.body.getReader();
+    let bytes = 0;
+    try {
+      for (;;) {
+        const next = await reader.read();
+        if (next.done) break;
+        if (next.value.byteLength > maxBytes - bytes) {
+          void reader.cancel().catch(() => undefined);
+          throw new WebError(413, "request_too_large", "请求体超过上限。");
+        }
+        buffer.set(next.value, bytes);
+        bytes += next.value.byteLength;
+      }
+    } finally { reader.releaseLock(); }
+    return JSON.parse(buffer.subarray(0, bytes).toString("utf8"));
+  }
   catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
     throw new WebError(400, "invalid_json", "请求体不是有效 JSON。");
@@ -146,8 +171,10 @@ export async function startApp(settings: AppSettings) {
   const native = new NativeActivity(profile);
   let legacyHistorySessions = new Map<string, ScopedSummary>();
   const scopedHistorySessions = new Map<string, Map<string, ScopedSummary>>();
-  const historyKey = (session: ScopedSummary) =>
-    createHmac("sha256", tokenBytes).update(JSON.stringify([session.cwd, session.id, session.workspaceKey])).digest("hex");
+  let removingHistory = false;
+  const historyKey = (session: ScopedSummary, exact: boolean) => createHmac("sha256", tokenBytes)
+    .update(JSON.stringify([session.cwd, session.id, session.workspaceKey,
+      ...(exact ? ["exact", session.journal] : [])])).digest("hex");
   async function activityFor(durableId: string, cwd: string, expectedKey?: string): Promise<Response> {
     const key = await workspaces.exact(cwd);
     if (key === undefined || (expectedKey !== undefined && key !== expectedKey)) {
@@ -257,6 +284,46 @@ export async function startApp(settings: AppSettings) {
     }
     return selected;
   }
+  async function removeHistory(request: Request) {
+    const { cwd, ids } = historyDeleteInput.parse(await payload(request, MAX_HISTORY_DELETE_BYTES));
+    const workspaceKey = await workspaces.exact(cwd);
+    if (workspaceKey === undefined) throw new WebError(403, "workspace_refused", "此工作目录未获授权或已不可用。");
+    const catalog = scopedHistorySessions.get(cwd);
+    const selections = ids.map(id => {
+      const row = catalog?.get(id);
+      return { id, row: row?.cwd === cwd && row.workspaceKey === workspaceKey ? row : undefined };
+    });
+    if (!selections.some(item => item.row)) return { results: ids.map(id => ({ id, status: "stale" })) };
+    if (removingHistory) throw new WebError(409, "history_delete_busy", "已有一批 CLI 历史正在移除，请刷新后重试。");
+    removingHistory = true;
+    try {
+      const [inventory, webOwners, terminalOwners] = await Promise.all([
+        history.deletionInventory(cwd), sessions.cliHistoryOwners(), terminals.historyOwners(),
+      ]);
+      if (await workspaces.exact(cwd) !== workspaceKey) {
+        throw new WebError(403, "workspace_refused", "此工作目录未获授权或已不可用。");
+      }
+      if (request.signal.aborted) throw new WebError(408, "request_aborted", "本次请求已取消。");
+      const owners = [...(webOwners ?? []), ...(terminalOwners ?? [])];
+      const statusFor = async (row: ScopedSummary): Promise<HistoryDeleteStatus> => {
+        if (owners.some(owner => owner.nativeId === row.nativeSessionId || (row.journal && owner.path === row.journal.path))) {
+          return "in_use";
+        }
+        if (!webOwners || !terminalOwners) return "unverified";
+        if (typeof inventory === "string") return inventory;
+        return sessions.removeCliHistory(row, () => request.signal.aborted ? "unverified" : quarantineCliHistory(row, inventory));
+      };
+      const results: { id: string; status: HistoryDeleteStatus }[] = [];
+      for (const { id, row } of selections) {
+        const status = row === undefined ? "stale" : await statusFor(row);
+        if (status === "deleted") catalog?.delete(id);
+        results.push({ id, status });
+      }
+      return { results };
+    } finally {
+      removingHistory = false;
+    }
+  }
   async function liveBranchSource(id: string) {
     const { nativeSessionId, cwd, leafId } = await terminals.branchIdentity(id);
     return { ...await history.branchSource(nativeSessionId, cwd), leafId };
@@ -346,10 +413,11 @@ export async function startApp(settings: AppSettings) {
           const returned = new Map<string, ScopedSummary>();
           const result: { id: string; name: string; cwd: string; updatedAt: number; adopted: boolean }[] = [];
           let bytes = Buffer.byteLength(JSON.stringify({ available, sessions: [] }));
-          const entries = rows.map(row => [historyKey(row), row] as const);
+          const entries = rows.map(row => [historyKey(row, scope !== undefined), row] as const);
+          const returnedNativeIds = new Set<string>();
           // Preserve the legacy last-row value for duplicated recorded IDs.
           for (const [id, row] of scope === undefined ? new Map(entries) : entries) {
-            if (returned.has(id)) continue;
+            if (returned.has(id) || (scope !== undefined && returnedNativeIds.has(row.nativeSessionId))) continue;
             const { cwd, updatedAt, nativeSessionId, workspaceKey } = row;
             const name = scope === undefined ? row.name : row.name.slice(0, 256);
             const summary = { id, name, cwd, updatedAt, adopted: sessions.findAlias(nativeSessionId, cwd, workspaceKey) !== undefined };
@@ -358,6 +426,7 @@ export async function startApp(settings: AppSettings) {
               if (bytes > MAX_JSON_BYTES) break;
             }
             result.push(summary);
+            returnedNativeIds.add(nativeSessionId);
             returned.set(id, row.name === name ? row : { ...row, name });
           }
           if (scope === undefined) {
@@ -437,6 +506,14 @@ export async function startApp(settings: AppSettings) {
       } else if (pathname === "/api/workspaces/confirm") {
         const { confirmation, allow } = workspaceDecision.parse(await payload(request));
         return json(await workspaces.confirm(confirmation, allow));
+      }
+      if (pathname === "/api/cli-history/delete") {
+        if (request.method !== "POST") throw new WebError(405, "method_not_allowed", "此入口只支持 POST。");
+        if (request.headers.get("Origin") !== access.requestAuthority(request, url).origin) {
+          throw new WebError(403, "origin_refused", "请求来源与监听地址不匹配。");
+        }
+        if (searchParams.size !== 0) throw new WebError(400, "invalid_request", "请求参数不正确。");
+        return json(await removeHistory(request));
       }
 
       const live = /^\/api\/cli-live\/([a-f0-9]{64})(?:\/(actions|branch-options|branches))?$/.exec(pathname);

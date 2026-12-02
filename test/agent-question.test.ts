@@ -135,13 +135,14 @@ browserTest("browser preserves drafts and identity on timing updates and submits
     interactions.render(new Map([["approval", approval], ["native-1", request]]), false, submit);
     const offline = [...form.querySelectorAll("button")].every(button => button.disabled);
     render(request);
-    root.querySelector('form[aria-label="工具批准"] button').click();
+    const toolRequest = root.querySelector('form[aria-label="工具请求"]');
+    toolRequest.querySelector("button").click();
     await Promise.resolve();
-    const first = interactions.first === root.querySelector('form[aria-label="工具批准"]');
+    const first = interactions.first === toolRequest;
     interactions.render(new Map([["approval", approval]]), true, submit);
     const settled = !form.isConnected && !interactions.firstQuestion;
     return { before, after, timingChanged: before !== after, unchanged, retained, sent, first, settled, invalid, asyncMode, offline, failedDraft,
-      approval: root.querySelector('form[aria-label="工具批准"]')?.textContent };
+      approval: toolRequest.textContent };
   })()`);
   expect(result).toMatchObject({
     before: expect.stringContaining("Agent 提问"), timingChanged: true,

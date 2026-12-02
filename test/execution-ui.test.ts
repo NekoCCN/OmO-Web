@@ -242,7 +242,7 @@ for (const [width, height] of [[390, 844], [1440, 900]] as const) {
         })()`)).toEqual({
           context: "Check the release archive against the manifest.",
           contextOutsideActivity: true,
-          coverage: expect.stringContaining("Host-visible records"),
+           coverage: expect.stringContaining("Recorded output"),
           entries: [
             ["final", "Final answer", finalOutput, null],
             ["assistant", "Assistant", assistantOutput, null],
@@ -257,9 +257,9 @@ for (const [width, height] of [[390, 844], [1440, 900]] as const) {
         await clickInPane(browser, '[aria-label="Next page"]');
         await wait(browser, text(".task-output", "Manifest entries match."));
         expect(await browser.evaluate(`(() => {
-          const body = document.querySelector(".task-output-row p");
-          return [body.textContent, body.children.length, getComputedStyle(body).whiteSpace];
-        })()`)).toEqual([olderOutput, 0, "pre-wrap"]);
+          const body = document.querySelector(".task-output-row > .prose");
+          return [body.querySelector("p").textContent, body.querySelector("strong")];
+        })()`)).toEqual([olderOutput, null]);
         await capture(browser, "agents-output", width, theme);
         expect(requests.filter(path => /\/output/u.test(path))).toEqual([
           `GET ${base}/native-runtime/task/${taskKey}/output`,
@@ -533,7 +533,7 @@ for (const [width, height, theme, language] of [[390, 420, "light", "en"], [390,
       ));
       await capture(browser, `journal-retried-${height}`, width, theme, laneEvidence);
       if (width === 390) {
-        const labels = language === "zh" ? ["助手", "执行失败", "宿主可见记录"] : ["Assistant", "Failed", "Host-visible records"];
+         const labels = language === "zh" ? ["助手", "执行失败", "输出记录"] : ["Assistant", "Failed", "Recorded output"];
         expect(await browser.evaluate(`(() => {
           const output = document.querySelector(".task-output");
           return [output.querySelector("[data-kind=assistant] .metric-label")?.textContent,

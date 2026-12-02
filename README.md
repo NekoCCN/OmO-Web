@@ -63,9 +63,11 @@ Sidebars tuck behind the top buttons so the conversation keeps the space; the Ru
 
 ### Projects and sessions
 
-Use the directory browser to look outside your workspaces. OmO Web asks before listing a directory outside your allowed locations. Allowing browsing does not add a session workspace.
+Use **Open directory** to browse names, or **Use for sessions** to find, resume, and start sessions there.
 
-The rail lists only the sessions you opened in this browser tab, grouped under folder headings per working directory. The × beside a session cancels its queued inputs, stops any running turn, and closes only that session — history is never deleted and drafts stay on the page. Sessions can be searched, renamed, marked done, archived, and restored. **Load older messages** fetches earlier pages on demand and long text arrives in chunks only when you expand it. To try another direction, fork from a selected user message or clone with the current context kept. Favorites belong in the launch configuration so they survive restarts.
+The rail remembers opened sessions in this browser, including unavailable sessions you can retry or remove. **Pause** stops the turn and clears its queue. **Remove from Web** takes the session out of the rail and keeps its journal. To remove CLI history on Linux, open the session picker, select one or more records, and choose **Delete from CLI**. Selected journals move to local recovery storage.
+
+Use **Load older messages** to page back. Fork from a user message or copy the current context to try another direction.
 
 ### Replies and questions
 
@@ -75,9 +77,8 @@ Private input stays in the local CLI and is never sent through the browser.
 
 ### Follow execution
 
-- **Jump to**: go straight to the latest input, reply, tool call, or pending question.
 - **Tool ledger**: expand a probe group to read receipts in order, with details and raw parameters on demand.
-- **Todos and subagents**: the status line shows the current todo; the Run details panel covers this session's todos, subagents, and the read-only dependency graph, and each subagent run opens in the floating reader.
+- **Todos and subagents**: see the current todo, inspect the dependency graph, or open a subagent’s Markdown output in the floating reader.
 - **Session sidebar**: context, cache hit rates, tokens and cost, session tree, project rules, and memory counts. The Capabilities tab lists commands, extensions, and MCP servers.
 
 ## Shortcuts

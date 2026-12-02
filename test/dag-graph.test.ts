@@ -200,16 +200,174 @@ async function clickAt(browser: Bun.WebView, selector: string, scroll = true) {
 }
 
 const auditCapture = async (browser: Bun.WebView, name: string) => {
-  const out = process.env.DAG_AUDIT_EVIDENCE;
-  if (!out) return;
   await browser.evaluate("document.fonts.ready.then(() => true)");
   await raf(browser);
-  await Bun.write(`${out}/${name}.png`, await browser.screenshot());
+  const out = process.env.DAG_AUDIT_EVIDENCE;
+  if (out) await Bun.write(`${out}/${name}.png`, await browser.screenshot());
 };
 
 const auditReceipt = (name: string, data: unknown) => {
   if (process.env.DAG_AUDIT_EVIDENCE) console.log(`DAG_AUDIT ${name} ${JSON.stringify(data)}`);
 };
+
+browserTest("uses one visible row for a short dependency chain in the phone preview", async () => {
+  const graph = { ...branch, waves: [{ index: 0, nodes: [0] }, { index: 1, nodes: [1] }], nodes: workbenchGraph.nodes.slice(0, 2) };
+  await withWorkbench(390, [() => graph], async browser => {
+    await visible(browser, ".dag-graph-map");
+    await browser.evaluate(`document.querySelector(".dag-graph-map").scrollIntoView({block: "center", behavior: "instant"})`);
+    await auditCapture(browser, "adaptive-short-chain-390x420");
+    expect(await browser.evaluate(`(() => {
+      const map = document.querySelector(".dag-graph-map");
+      const [first, last] = map.querySelectorAll(".dag-graph-node");
+      const middle = node => { const box = node.getBoundingClientRect(); return (box.top + box.bottom) / 2; };
+      return [first.offsetLeft + first.offsetWidth < last.offsetLeft, middle(first) === middle(last),
+        map.scrollWidth === map.clientWidth];
+    })()`)).toEqual([true, true, true]);
+  }, { height: 420, theme: "light" });
+});
+
+for (const [width, horizontal] of [[390, false], [1440, true]] as const) {
+  browserTest(`uses the available footprint for the same seven-wave chain at ${width}px`, async () => {
+    const graph = { ...branch,
+      waves: Array.from({ length: 7 }, (_, index) => ({ index, nodes: [index] })),
+      nodes: Array.from({ length: 7 }, (_, id) => ({
+        ...workbenchGraph.nodes[0], id, label: `Step ${id + 1}`, upstream: id ? [id - 1] : [],
+      })),
+    };
+    await withWorkbench(width, [() => graph], async browser => {
+      await clickAt(browser, ".dag-canvas-open");
+      await auditCapture(browser, `adaptive-seven-chain-${width}x900`);
+      expect(await browser.evaluate(`(() => {
+        const map = document.querySelector(".dag-graph-map");
+        const cards = [...map.querySelectorAll(".dag-graph-node")];
+        const [first, last] = [cards[0], cards.at(-1)];
+        const progress = map.querySelector(".dag-graph-wave-progress");
+        return [last.offsetLeft > first.offsetLeft, last.offsetTop > first.offsetTop,
+          cards.map(card => +card.dataset.node), map.scrollWidth > map.clientWidth, map.scrollHeight > map.clientHeight,
+          progress.offsetWidth > 1 ? progress.textContent : null];
+      })()`)).toEqual([horizontal, !horizontal, [0, 1, 2, 3, 4, 5, 6], horizontal, !horizontal, "1/1 complete"]);
+    }, { height: 900, theme: "light" });
+  });
+}
+
+browserTest("aligns unequal waves by their linked cards without obscuring the skip edge", async () => {
+  await withWorkbench(1440, [() => workbenchGraph], async browser => {
+    await clickAt(browser, ".dag-canvas-open");
+    await auditCapture(browser, "adaptive-unequal-waves-1440x900");
+    const geometry = await browser.evaluate(`(() => {
+      const map = document.querySelector(".dag-graph-map"), svg = map.querySelector("svg");
+      const cards = [...map.querySelectorAll(".dag-graph-node")];
+      const mid = card => card.offsetTop + card.offsetHeight / 2;
+      const linkedMid = (mid(cards[1]) + mid(cards[2])) / 2;
+      const paths = [...svg.querySelectorAll("path[data-from]")];
+      const boxes = [...cards, ...map.querySelectorAll(".dag-graph-wave")].map(el => el.getBoundingClientRect());
+      const canvas = svg.getBoundingClientRect();
+      const obscured = paths.filter(path => {
+        const length = path.getTotalLength();
+        return Array.from({length: 399}, (_, i) => path.getPointAtLength(length * (i + 1) / 400)).some(point =>
+          boxes.some(box => point.x + canvas.left > box.left + 0.5 && point.x + canvas.left < box.right - 0.5 &&
+            point.y + canvas.top > box.top + 0.5 && point.y + canvas.top < box.bottom - 0.5));
+      }).map(path => path.dataset.from + ":" + path.dataset.to);
+      return {
+        centers: [mid(cards[0]) - linkedMid, mid(cards[5]) - linkedMid],
+        order: cards.slice(1, 5).map(card => [card.dataset.node, card.offsetTop]).sort((a,b) => a[1]-b[1]).map(row => row[0]),
+        links: paths.map(path => path.dataset.from + ":" + path.dataset.to), obscured,
+      };
+    })()`);
+    expect(geometry).toEqual({ centers: [0, 0], order: ["1", "2", "3", "4"],
+      links: ["0:1", "0:2", "0:5", "1:5", "2:5"], obscured: [] });
+  }, { height: 900, theme: "light" });
+});
+
+browserTest("uses the desktop width instead of stacking eight parallel nodes down one wave", async () => {
+  const parallel = [1, 2, 3, 4, 5, 6, 7, 8];
+  const graph = { ...branch,
+    waves: [[0], parallel, [9]].map((nodes, index) => ({ index, nodes })),
+    nodes: Array.from({ length: 10 }, (_, id) => ({
+      ...workbenchGraph.nodes[0], id, label: `Check ${id}`, upstream: id === 9 ? [0, ...parallel] : id ? [0] : [],
+    })),
+  };
+  await withWorkbench(1440, [() => graph], async browser => {
+    await clickAt(browser, ".dag-canvas-open");
+    await auditCapture(browser, "adaptive-wide-wave-1440x900");
+    expect(await browser.evaluate(`(() => {
+      const map = document.querySelector(".dag-graph-map");
+      const [first, ...cards] = [...map.querySelectorAll(".dag-graph-node")].map(node => node.getBoundingClientRect());
+      const join = cards.pop();
+      const plot = map.querySelector(".dag-graph-canvas").getBoundingClientRect();
+      const paths = [...map.querySelectorAll("path[data-from]")];
+      const points = path => Array.from({length: 400}, (_, n) => path.getPointAtLength(path.getTotalLength() * n / 400));
+      const clear = paths.every(path => points(path).every(({x, y}) => [first, ...cards, join].every(box =>
+        x + plot.left <= box.left + 0.1 || x + plot.left >= box.right - 0.1 ||
+        y + plot.top <= box.top + 0.1 || y + plot.top >= box.bottom - 0.1)));
+      const joinPorts = new Set(paths.filter(path => path.dataset.to === "9")
+        .map(path => path.getPointAtLength(path.getTotalLength()).x));
+      return [cards.every((box, i) => box.top === cards[0].top && (!i || cards[i - 1].right < box.left)),
+        first.bottom < cards[0].top && cards[0].bottom < join.top, map.scrollWidth === map.clientWidth,
+        map.scrollHeight === map.clientHeight, joinPorts.size, clear];
+    })()`)).toEqual([true, true, true, true, 9, true]);
+  }, { height: 900, theme: "light" });
+});
+
+browserTest("never paints half a wave heading at either end of the short phone canvas", async () => {
+  await withWorkbench(390, [() => workbenchGraph], async browser => {
+    await clickAt(browser, ".dag-canvas-open");
+    for (const [index, expected] of [[0, "Wave 01"], [2, "Wave 03"]] as const) {
+      await browser.evaluate(`(() => {
+        const map = document.querySelector(".dag-graph-map");
+        map.scrollLeft = ${index ? "map.scrollWidth" : "0"};
+      })()`);
+      await auditCapture(browser, `adaptive-wave-end-${index}-390x420`);
+      const labels = await browser.evaluate<string[]>(`(() => {
+        const map = document.querySelector(".dag-graph-map"), left = map.getBoundingClientRect().left + map.clientLeft;
+        const right = left + map.clientWidth;
+        return [...map.querySelectorAll(".dag-graph-wave strong")].flatMap(label => {
+          if (getComputedStyle(label).visibility === "hidden") return [];
+          const box = label.getBoundingClientRect();
+          if (box.right <= left || box.left >= right) return [];
+          return [box.left < left || box.right > right ? "(clipped)" : label.textContent];
+        });
+      })()`);
+      expect(labels).toContain(expected);
+      expect(labels).not.toContain("(clipped)");
+    }
+  }, { height: 420, theme: "light" });
+});
+
+browserTest("keeps the phone's compact heading clear of dense inbound routes at both scroll ends", async () => {
+  const sources = Array.from({ length: 9 }, (_, i) => i);
+  const graph = { ...branch,
+    waves: [sources, sources.map(i => i + sources.length)].map((nodes, index) => ({ index, nodes })),
+    nodes: Array.from({ length: 18 }, (_, id) => ({
+      ...workbenchGraph.nodes[0], id, label: `Step ${id}`, upstream: id < sources.length ? [] : sources,
+    })),
+  };
+  await withWorkbench(390, [() => graph], async browser => {
+    await visible(browser, ".dag-graph-map");
+    const frames = [];
+    for (const end of [false, true]) {
+      await browser.evaluate(`(() => {
+        const map = document.querySelector(".dag-graph-map");
+        map.scrollIntoView({block: "center", behavior: "instant"});
+        map.scrollLeft = ${end ? "map.scrollWidth" : "0"};
+      })()`);
+      await auditCapture(browser, `adaptive-dense-heading-${end ? "right" : "left"}-390x844`);
+      frames.push(await browser.evaluate(`(() => {
+        const map = document.querySelector(".dag-graph-map"), plot = map.querySelector("svg").getBoundingClientRect();
+        const title = map.querySelector(".dag-graph-wave:last-of-type");
+        const mapLeft = map.getBoundingClientRect().left + map.clientLeft;
+        const box = title.getBoundingClientRect();
+        const crossings = [...map.querySelectorAll("path[data-from]")].filter(path => {
+          const length = path.getTotalLength();
+          return Array.from({length: 600}, (_, i) => path.getPointAtLength(i * length / 600)).some(({x, y}) =>
+            x + plot.left > box.left && x + plot.left < box.right && y + plot.top > box.top && y + plot.top < box.bottom);
+        });
+        return [getComputedStyle(title).visibility, box.left >= mapLeft && box.right <= mapLeft + map.clientWidth, crossings.length];
+      })()`));
+    }
+    expect(frames).toEqual([["visible", true, 0], ["visible", true, 0]]);
+  }, { height: 844, theme: "light" });
+});
 
 for (const [theme, motion, input] of [
   ["light", "no-preference", "touch"], ["dark", "reduce", "touch"], ["light", "no-preference", "mouse"],
@@ -546,8 +704,8 @@ for (const [width, height, theme] of [[1440, 900, "light"], [1440, 900, "dark"],
               ? row.textContent : "";
           });
         })()`)).toEqual([expect.stringContaining("Agent"), "Effective: fixture/observed", "Thinking: high"]);
-        expect(await browser.evaluate(`document.querySelector('.dag-graph-node[data-node="2"] .dag-graph-node-reasoning').textContent`))
-          .toBe("Thinking: Not reported");
+        expect(await browser.evaluate(`document.querySelector('.dag-graph-node[data-node="2"] .dag-graph-node-reasoning') === null`))
+          .toBe(true);
         expect(await browser.evaluate(`(() => {
           const card = document.querySelector('.dag-graph-node[data-node="1"]');
           const status = card.querySelector(".dag-graph-node-status").getBoundingClientRect();
@@ -710,7 +868,7 @@ for (const [width, height, theme] of [[1440, 900, "light"], [1440, 900, "dark"],
       }
       await clickAt(browser, refreshOutput, height !== 420);
       await visible(browser, ".task-output", "Inspecting the release archive.");
-      await visible(browser, ".task-output [role=status]", "Recent host records · Some content omitted");
+      await visible(browser, ".task-output [role=status]", "Recent output · Some content omitted");
       await visible(browser, agent, "fixture/output-observed");
       expect(await browser.evaluate(`document.activeElement.matches(${JSON.stringify(refreshOutput)})`)).toBe(true);
       await clickAt(browser, '[aria-label="Next page"]');

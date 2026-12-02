@@ -18,7 +18,7 @@ import type { Action, SessionKey, WireObject } from "./protocol.ts";
 import type { Engine } from "./engine.ts";
 import type { AttachmentBinding } from "./send-file.ts";
 import { readOwnedJournalHeader, sessionDirName } from "./cli-history.ts";
-import type { ScopedBranchSource } from "./cli-history.ts";
+import type { HistoryDeleteStatus, HistoryOwner, ScopedBranchSource, ScopedSummary } from "./cli-history.ts";
 import { projectSessionMemory } from "./runtime-metrics.ts";
 import { TreeCursors } from "./session-entry-pages.ts";
 import { branchBusy, loadBranchSource, loadSavedWebBranch, nativeBranchError, readBranchLeaf, SessionBranches, staleBranch } from "./session-branches.ts";
@@ -86,6 +86,14 @@ type PendingSnapshot = {
   waiters: number;
 };
 const sessionChanged = () => new WebError(409, "session_changed", "会话连接已切换，请重新读取。");
+const cliOpenKey = (cwd: string, id: string) => JSON.stringify([cwd, id]);
+const historyRemoving = () => new WebError(409, "history_delete_in_progress", "这条 CLI 历史正在移除，请刷新后重试。");
+const resumeSourceChanged = () => new WebError(409, "resume_source_changed", "共享会话日志已不在或已变化，无法恢复。");
+const resumeUnverified = () => new WebError(502, "resume_unverified", "OmO 返回的会话身份与来源不一致，未打开该会话。");
+const ownerRows = z.object({ sessions: z.array(z.object({
+  durableSessionId: z.string().min(1).max(256).nullish(),
+  sessionPath: z.string().min(1).max(4096).nullish(),
+})).max(4096) });
 const snapshotAborted = () => new WebError(408, "snapshot_aborted", "本次会话读取已取消。");
 const releaseInProgress = () => new WebError(409, "handoff_in_progress", "会话关闭或交接正在进行，请稍后再试。");
 const closeState = z.object({
@@ -112,6 +120,7 @@ export class Sessions {
   readonly #transcripts: TranscriptCache;
   readonly #snapshots = new Map<SessionKey, PendingSnapshot>();
   readonly #cliOpening = new Map<string, Promise<SessionView>>();
+  readonly #cliRemoving = new Set<string>();
   readonly #directory: string;
   readonly #branches: SessionBranches;
   #stopping = false;
@@ -336,7 +345,7 @@ export class Sessions {
         if (opts.branchNativeId !== undefined) {
           throw new WebError(502, "branch_output_invalid", "无法确认新分支的 OmO 会话身份。");
         }
-        throw new WebError(502, "resume_unverified", "OmO 返回的会话身份与来源不一致，未打开该会话。");
+        throw resumeUnverified();
       }
     }
     if (opts.nativePlaced !== undefined) {
@@ -397,6 +406,7 @@ export class Sessions {
 
   async #resume(row: SavedSession) {
     if (this.#releasing.has(row.id)) throw releaseInProgress();
+    if (row.nativeId && this.#cliRemoving.has(cliOpenKey(row.cwd, row.nativeId))) throw historyRemoving();
     const opening = this.#opening.get(row.id);
     if (opening) { await opening; return; }
     // Reserve even across workspace authorization: an adopted/resumed row can
@@ -411,18 +421,9 @@ export class Sessions {
   async #resumeOpen(row: SavedSession): Promise<boolean> {
     if (this.workspaces instanceof WorkspaceAccess) await this.#requireRowWorkspace(row);
     if (this.#live.has(row.id)) return false;
-    if (row.cliBookmark) {
-      if (!row.nativeId || !this.resolveCli) {
-        throw new WebError(409, "resume_unavailable", "该 CLI 书签缺少可用的来源解析，请刷新 CLI 历史后重试。");
-      }
-      const resolved = await this.resolveCli(row.nativeId, row.cwd);
-      await this.#requirePrivateHost("resume_unsupported");
-      await this.#adoptOpen(row, { sourcePath: resolved.sourcePath, durableId: row.nativeId });
-      return true;
-    }
     // Shared rows live in the native profile bucket: re-resolve the journal by
     // durable id on every open, never trust a stored path.
-    if (row.shared === true) {
+    if (row.cliBookmark || row.shared === true) {
       if (!row.nativeId || !this.resolveCli) {
         throw new WebError(409, "resume_unavailable", "该共享会话缺少可用的来源解析，请刷新 CLI 历史后重试。");
       }
@@ -431,8 +432,9 @@ export class Sessions {
       let sourcePath: string;
       try {
         sourcePath = (await this.resolveCli(row.nativeId, row.cwd)).sourcePath;
-      } catch {
-        throw new WebError(409, "resume_source_changed", "共享会话日志已不在，请刷新后重试。");
+      } catch (error) {
+        if (!(error instanceof WebError)) throw error;
+        throw resumeSourceChanged();
       }
       await this.#requirePrivateHost("resume_unsupported");
       await this.#verifySharedJournal(row, sourcePath);
@@ -479,12 +481,12 @@ export class Sessions {
    * can never silently mint an empty native session under the preserved id. */
   async #verifySharedJournal(row: SavedSession, sourcePath: string): Promise<void> {
     if (resolve(sourcePath) !== sourcePath || await realpath(sourcePath).catch(() => undefined) !== sourcePath) {
-      throw new WebError(409, "resume_source_changed", "共享会话日志已不在，请刷新后重试。");
+      throw resumeSourceChanged();
     }
-    if (!row.nativeId) throw new WebError(409, "resume_source_changed", "共享会话日志已变化，无法恢复。");
+    if (!row.nativeId) throw resumeSourceChanged();
     const header = await readOwnedJournalHeader(sourcePath);
     if (!header || header.version !== 3 || header.sessionId !== row.nativeId || header.cwd !== row.cwd) {
-      throw new WebError(409, "resume_source_changed", "共享会话日志已变化，无法恢复。");
+      throw row.cliBookmark ? resumeUnverified() : resumeSourceChanged();
     }
   }
 
@@ -531,7 +533,8 @@ export class Sessions {
       throw new WebError(400, "history_invalid", "这条 CLI 历史记录已损坏，无法读取。");
     }
     await this.#requirePrivateHost("resume_unsupported");
-    const key = `${source.cwd}\n${source.nativeSessionId}`;
+    const key = cliOpenKey(source.cwd, source.nativeSessionId);
+    if (this.#cliRemoving.has(key)) throw historyRemoving();
     const pending = this.#cliOpening.get(key);
     if (pending) return pending;
     const task = this.#resumeCliSource({ ...source, ...(workspaceKey === undefined ? {} : { workspaceKey }) }, nameHint);
@@ -551,6 +554,9 @@ export class Sessions {
       updatedAt: Date.now(), archived: false, settled: false,
       nativeId: source.nativeSessionId, cliBookmark: true,
       ...(source.workspaceKey === undefined ? {} : { workspaceKey: source.workspaceKey }) };
+    // A previous deletion may have completed while the route resolved the
+    // source or awaited the engine. Native can create a missing path on open.
+    await this.#verifySharedJournal(row, source.sourcePath);
     const initial = await this.#open(row, { sourcePath: source.sourcePath, durableId: source.nativeSessionId });
     const adopted = this.#adoptedRow(row, initial);
     try {
@@ -562,6 +568,46 @@ export class Sessions {
       throw error;
     }
     return this.#view(adopted);
+  }
+
+  /** Read existing routes only; a history write never probes or starts Native.
+   * Covers retained routes even if an earlier open's response was lost. */
+  async cliHistoryOwners(): Promise<readonly HistoryOwner[] | undefined> {
+    if (!this.engine.status.online) return [];
+    try {
+      const reply = ownerRows.safeParse(await this.engine.requestExisting("list_sessions", {}, 5_000));
+      if (!reply.success || reply.data.sessions.some(row => !row.durableSessionId && !row.sessionPath)) return;
+      return reply.data.sessions.map(row => ({ nativeId: row.durableSessionId, path: row.sessionPath }));
+    } catch (error) {
+      if (!(error instanceof WebError)) throw error;
+      return undefined;
+    }
+  }
+
+  /** Reserve against both direct CLI adoption and persisted Web bookmark opens.
+   * Do not alter the Web row, close the session, or wait on a conflicting open. */
+  async removeCliHistory(row: ScopedSummary, remove: () => HistoryDeleteStatus): Promise<HistoryDeleteStatus> {
+    const key = cliOpenKey(row.cwd, row.nativeSessionId);
+    if (this.#stopping) return "unverified";
+    if (this.#cliOpening.has(key) || this.#cliRemoving.has(key)) return "in_use";
+    for (const [id, live] of this.#live) {
+      const saved = this.#rows.get(id);
+      if ((live.runtime && (live.runtime.sessionFile === row.journal?.path || live.runtime.sessionId === row.nativeSessionId)) ||
+          (saved?.cwd === row.cwd && (saved.nativeId === row.nativeSessionId || !live.runtime))) return "in_use";
+    }
+    for (const saved of this.#rows.values()) {
+      if (saved.cwd === row.cwd && saved.nativeId === row.nativeSessionId &&
+          (this.#opening.has(saved.id) || this.#releasing.has(saved.id))) return "in_use";
+    }
+    this.#cliRemoving.add(key);
+    try {
+      await this.#requireWorkspace(row.cwd, row.workspaceKey);
+      return this.#stopping ? "unverified" : remove();
+    } catch (error) {
+      if (error instanceof WebError && error.code === "workspace_refused") return "stale";
+      throw error;
+    }
+    finally { this.#cliRemoving.delete(key); }
   }
 
   disconnected() {

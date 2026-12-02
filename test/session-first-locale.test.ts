@@ -126,7 +126,8 @@ browserTest("Directory filtering and browsing leave the active conversation and 
     await waitFor(browser, `document.querySelector("#workspace-browser-current").textContent === ${JSON.stringify(roots[0])}`);
     await browser.click("#workspace-browser-use");
     await waitFor(browser, `document.querySelector("#cli-history-list").textContent.includes("CLI 0")`);
-    expect(await browser.evaluate(`document.querySelector("#cli-history-directory").value`)).toBe(roots[0]);
+    expect(await browser.evaluate(`document.querySelector('#cli-history-tree > li > button[aria-expanded="true"]').dataset.directory`))
+      .toBe(roots[0]);
     await browser.click("#cli-history-dialog [data-close]");
     expect(await browser.evaluate(`[document.querySelector("#session-path").textContent, document.querySelector("#workspace-select").value]`))
       .toEqual([roots[1], roots[1]]);

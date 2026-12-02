@@ -1,4 +1,8 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
+import { lstat, opendir } from "node:fs/promises";
+import { resolve } from "node:path";
+import { z } from "zod";
+import type { HistoryOwner } from "./cli-history.ts";
 import { WebError } from "./protocol.ts";
 import type { WireObject } from "./protocol.ts";
 import { discoverTerminalRegistry, registeredTerminal } from "./terminal-registry.ts";
@@ -53,6 +57,32 @@ const MAX_PENDING = 8;
 const MAX_RECEIPTS = 4096;
 const PROBE_LANES = 6;
 const PROBE_MS = 5_000;
+const ownerProtocol = z.object({ protocolVersion: z.literal(1), mode: z.literal("tui"),
+  endpoint_kind: z.literal("tui"), generation: z.literal(0), instanceId: z.uuid() });
+const ownerListing = z.object({ sessions: z.tuple([z.object({
+  sessionId: z.string().min(1).max(256), durableSessionId: z.string().min(1).max(256).nullish(),
+  sessionPath: z.string().min(1).max(4096).nullish(), surface: z.literal("tui"),
+})]) });
+const registryOwnerName = /^[0-9a-f]{16}$/u;
+
+async function ownershipRegistryIntact(registry: TerminalRegistry) {
+  // Discovery filters non-directory entries for read-only UI. For deletion,
+  // an endpoint-shaped link or other unexpected entry is not proof of absence.
+  try {
+    const names = new Set(registry.names);
+    const dir = await opendir(registry.directory);
+    let entries = 0;
+    for await (const entry of dir) {
+      if (++entries > 256 || (registryOwnerName.test(entry.name) && (!entry.isDirectory() || !names.delete(entry.name)))) {
+        return false;
+      }
+    }
+    return names.size === 0;
+  } catch (error) {
+    if (error instanceof Error && "code" in error) return false;
+    throw error;
+  }
+}
 const EVENTS = new Set([
   "agent_start", "agent_end", "turn_start", "turn_end", "message_start", "message_update", "message_end",
   "compaction_start", "compaction_end", "auto_retry_start", "auto_retry_end", "session_abort",
@@ -89,6 +119,55 @@ export class TerminalSessions {
   list(): Promise<Listing> {
     this.#listing ??= this.#discover().finally(() => { this.#listing = undefined; });
     return this.#listing;
+  }
+
+  /** Read-only ownership proof for history writes. Unlike the public list,
+   * ambiguity, a broken registration, or an unreadable peer fails closed.
+   * Check every registered instance, even one outside the browser's cwd scope. */
+  async historyOwners(): Promise<readonly HistoryOwner[] | undefined> {
+    if (!this.#agentDir || this.#stopped) return;
+    const registry = await discoverTerminalRegistry(this.#agentDir);
+    const owners: HistoryOwner[] = [...this.#attachments.values()].map(slot => ({ nativeId: slot.candidate.sessionId }));
+    if (!registry) {
+      try { await lstat(resolve(this.#agentDir, "rpc-host-daemon")); }
+      catch (error) {
+        if (!(error instanceof Error) || !("code" in error)) throw error;
+        if (error.code === "ENOENT") return owners;
+      }
+      return undefined;
+    }
+    const expires = AbortSignal.timeout(PROBE_MS);
+    const active = () => !this.#stopped && !expires.aborted;
+    const probe = async (lane: number) => {
+      for (let i = lane; i < registry.names.length; i += PROBE_LANES) {
+        if (!active()) return false;
+        const registered = await registeredTerminal(registry, registry.names[i]);
+        if (!registered) return false;
+        const { endpoint } = registered;
+        let peer: TerminalPeer | undefined;
+        try {
+          peer = await this.#connect(registry, endpoint, active, undefined, expires);
+          const info = parse(ownerProtocol, await peer.request({ type: "get_protocol_info", observe: true }));
+          if (info.instanceId !== endpoint.instance) return false;
+          const { sessions: [row] } = parse(ownerListing, await peer.request({ type: "list_sessions", observe: true }));
+          if ((row.durableSessionId && row.durableSessionId !== row.sessionId) ||
+              (await registeredTerminal(registry, endpoint.name))?.endpoint.stamp !== endpoint.stamp ||
+              peer.closed) return false;
+          owners.push({ nativeId: row.sessionId, path: row.sessionPath });
+        } catch (error) {
+          if (!(error instanceof WebError)) throw error;
+          return false;
+        } finally {
+          peer?.close();
+        }
+      }
+      return true;
+    };
+    const checked = await Promise.all(Array.from({ length: PROBE_LANES }, (_, lane) => probe(lane)));
+    const latest = await discoverTerminalRegistry(this.#agentDir);
+    if (!latest || !active() || checked.includes(false) || latest.names.length !== registry.names.length ||
+        latest.names.some(name => !registry.names.includes(name)) || !await ownershipRegistryIntact(latest) || !active()) return;
+    return owners;
   }
 
   follow(): Promise<Follow> {

@@ -225,7 +225,7 @@ browserTest("Audit: a normal Chinese session name fits the rail without shrinkin
           closeHit: close.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)),
           selected: open.getAttribute("aria-current") };
       })()`) as { nameWidth: number; textWidth: number; close: [number, number] };
-      expect(geometry).toMatchObject({ viewport: width, name, statusBelow: true, closeLabel: `关闭会话：${name}`, closeHit: true, selected: "true" });
+      expect(geometry).toMatchObject({ viewport: width, name, statusBelow: true, closeLabel: `从 Web 移除：${name}`, closeHit: true, selected: "true" });
       expect(geometry.nameWidth).toBeGreaterThanOrEqual(Math.ceil(geometry.textWidth));
       if (width < 760) {
         expect(geometry.close[0]).toBeGreaterThanOrEqual(44);
@@ -256,7 +256,7 @@ browserTest("session launchers fit in English on the desktop rail and the short 
           button.contains(document.elementFromPoint(target.x + target.width / 2, target.y + target.height / 2))];
       });
     })()`);
-    const expected = ["Open session", "Live", "Follow"].map(text => [text, 1, true, true, true]);
+    const expected = ["Sessions", "Live", "Follow"].map(text => [text, 1, true, true, true]);
     await browser.resize(1440, 900);
     await wait(browser, `document.querySelector(".metric-highlights")`);
     await capture(browser, "shell-1440x900");
@@ -356,7 +356,7 @@ browserTest("lazy details keeps overview usable through loading, retry and stale
     held.resolve(treeFailure(500));
     await wait(browser, `document.querySelector(${JSON.stringify(reloadTree)})?.getClientRects().length`);
     expect(await browser.evaluate(`Boolean(document.querySelector(".metric-highlights")?.getClientRects().length)`)).toBe(true);
-    expect(await browser.evaluate(`document.querySelector("#runtime-tree").innerText`)).not.toContain("没有可导航");
+    expect(await browser.evaluate(`document.querySelector("#runtime-tree").innerText`)).not.toContain("无会话节点");
     await clickTreeControl(browser, reloadTree);
     await wait(browser, `document.querySelector('#runtime-tree [aria-current="true"]')`);
     await clickTreeControl(browser, loadOlder);
@@ -364,11 +364,11 @@ browserTest("lazy details keeps overview usable through loading, retry and stale
     expect(await browser.evaluate(`document.querySelector('#runtime-tree [aria-current="true"]').textContent`)).toContain("当前节点");
     expect(await browser.evaluate(`document.activeElement.matches(${JSON.stringify(loadOlder)})`)).toBe(true);
     await clickTreeControl(browser, loadOlder);
-    await wait(browser, `document.querySelector("#runtime-tree [role=status]")?.textContent.includes("重新读取")`);
+    await wait(browser, `document.querySelector("#runtime-tree [role=status]")?.textContent.includes("会话位置已变")`);
     expect(detailReads).toEqual(["alpha/tree", "alpha/tree", "alpha/tree?cursor=older-token", "alpha/tree?cursor=older-token"]);
     expect(await browser.evaluate(`document.activeElement.matches(${JSON.stringify(reloadTree)})`)).toBe(true);
     await clickTreeControl(browser, reloadTree);
-    await wait(browser, `document.querySelector("#runtime-tree").innerText.includes("没有可导航")`);
+    await wait(browser, `document.querySelector("#runtime-tree").innerText.includes("无会话节点")`);
     expect(detailReads.at(-1)).toBe("alpha/tree");
   });
 });
@@ -417,7 +417,7 @@ browserTest("lazy details navigates with the rendered leaf, preserves confirmati
     await wait(browser, `document.querySelector(".metric-highlights")`);
     treeReplies.push(treePage("history-user", "历史用户消息", "not-on-first-page"));
     await clickTreeControl(browser, treeSummary);
-    await wait(browser, `document.querySelector("#runtime-tree [role=status]")?.textContent.includes("不在已加载")`);
+    await wait(browser, `document.querySelector("#runtime-tree [role=status]")?.textContent.includes("尚未加载")`);
     expect(await browser.evaluate(`document.querySelector("#runtime-tree [aria-current]") === null`)).toBe(true);
     await browser.click("#prompt");
     await browser.type("保留的草稿");
@@ -446,27 +446,27 @@ browserTest("lazy details refreshes the visible runtime and falls back only when
       Response.json({ code: "internal" }, { status: 500 }));
     dagHistoryReplies.push(Response.json(unsupported), Response.json({ code: "internal" }, { status: 500 }));
     await browser.click("#runtime-open-subagents");
-    await wait(browser, `document.querySelector("#runtime-subagent").innerText.includes("非实时")`);
+    await wait(browser, `document.querySelector("#runtime-subagent").innerText.includes("磁盘快照")`);
     const taskReads = ["alpha/native-runtime", "alpha/activity"];
     expect(detailReads).toEqual(taskReads);
     await browser.click("#runtime-open-dag");
     await wait(browser, `document.querySelector("#runtime-dag-current").innerText.includes("宿主不支持")`);
     expect(await browser.evaluate(`document.querySelector("#runtime-dag-history").open`)).toBe(false);
-    expect(await browser.evaluate(`document.querySelector("#runtime-dag").innerText`)).not.toContain("非实时");
+    expect(await browser.evaluate(`document.querySelector("#runtime-dag").innerText`)).not.toContain("磁盘快照");
     expect(detailReads).toEqual(taskReads);
     await clickTreeControl(browser, "#runtime-dag-history > summary");
-    await wait(browser, `document.querySelector("#runtime-dag-history[open]").innerText.includes("非实时")`);
-    expect(await browser.evaluate(`document.querySelector("#runtime-dag-current").innerText`)).not.toContain("非实时");
+    await wait(browser, `document.querySelector("#runtime-dag-history[open]").innerText.includes("磁盘快照")`);
+    expect(await browser.evaluate(`document.querySelector("#runtime-dag-current").innerText`)).not.toContain("磁盘快照");
     const withHistory = [...taskReads, "alpha/native-runtime/dag-history", "alpha/activity"];
     expect(detailReads).toEqual(withHistory);
     await clickTreeControl(browser, "#runtime-dag-history > summary");
     await browser.click("#details-refresh");
     await wait(browser, `document.querySelector("#runtime-dag-current").innerText.includes("读取失败，刷新重试")`);
-    expect(await browser.evaluate(`document.querySelector("#runtime-dag").innerText`)).not.toContain("非实时");
+    expect(await browser.evaluate(`document.querySelector("#runtime-dag").innerText`)).not.toContain("磁盘快照");
     expect(detailReads).toEqual([...withHistory, "alpha/native-runtime"]);
     await clickTreeControl(browser, "#runtime-dag-history > summary");
     await wait(browser, `document.querySelector("#runtime-dag-history[open]").innerText.includes("读取失败，刷新重试")`);
-    expect(await browser.evaluate(`document.querySelector("#runtime-dag").innerText`)).not.toContain("非实时");
+    expect(await browser.evaluate(`document.querySelector("#runtime-dag").innerText`)).not.toContain("磁盘快照");
     const afterFailure = [...withHistory, "alpha/native-runtime", "alpha/native-runtime/dag-history"];
     expect(detailReads).toEqual(afterFailure);
     await browser.click("#runtime-open-todo");

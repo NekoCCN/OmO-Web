@@ -56,6 +56,21 @@ export class RequestError extends Error {
   }
 }
 
+const serviceErrors = new Map([
+  ["workspace_refused", tr("目录不可用。", "Directory unavailable.")],
+  ["workspace_confirmation_stale", tr("目录已变化，请重新打开。", "Directory changed. Open it again.")],
+  ["workspace_confirmation_limit", tr("操作太多，请稍后重试。", "Too many requests. Try again shortly.")],
+  ["session_not_found", tr("找不到会话。", "Session not found.")],
+  ["session_not_open", tr("请先恢复会话。", "Resume the session first.")],
+  ["resume_source_changed", tr("找不到原会话记录。", "Original session record not found.")],
+  ["history_not_found", tr("找不到 CLI 记录，请刷新。", "CLI record not found. Refresh.")],
+  ["history_preview_too_large", tr("记录过长，请在 CLI 查看。", "Record too large. View it in the CLI.")],
+  ["history_too_large", tr("记录过长，请在 CLI 查看。", "Record too large. View it in the CLI.")],
+  ["history_delete_busy", tr("正在删除另一批记录，请稍后刷新。", "Another deletion is in progress. Refresh shortly.")],
+  ["authentication_required", tr("请重新登录。", "Sign in again.")],
+  ["invalid_request", tr("请求无效。", "Invalid request.")],
+]);
+
 export const sessionPath = (id: string): string => `/api/sessions/${encodeURIComponent(id)}`;
 export const cliHistoryPath = (id: string): string => `/api/cli-history/${encodeURIComponent(id)}`;
 export const cliLivePath = (id: string): string => `/api/cli-live/${encodeURIComponent(id)}`;
@@ -91,10 +106,13 @@ export class Api {
       throw new RequestError(tr(`本机 Web 服务返回了无效响应（HTTP ${response.status}）`, `Invalid Web server response (HTTP ${response.status}).`), response.status, "");
     }
     if (!response.ok || (expectedStatus !== undefined && response.status !== expectedStatus)) {
-      if (response.status === 401 && data.code === "authentication_required" && authGeneration === this.authGeneration) {
+      const code = str(data.code);
+      if (response.status === 401 && code === "authentication_required" && authGeneration === this.authGeneration) {
         this.onAuthenticationRequired?.();
       }
-      throw new RequestError(str(data.error) || tr(`请求失败（HTTP ${response.status}）`, `Request failed (HTTP ${response.status}).`), response.status, str(data.code));
+      const message = serviceErrors.get(code) || str(data.error) ||
+        tr(`请求失败（HTTP ${response.status}）`, `Request failed (HTTP ${response.status}).`);
+      throw new RequestError(message, response.status, code);
     }
     return data;
   }

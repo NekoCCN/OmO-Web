@@ -1,13 +1,11 @@
-import { RequestError } from "./api.ts";
 import type { Api } from "./api.ts";
-import { byId, button, el, notice, num, object, option, str } from "./dom.ts";
+import { byId, button, el, notice, object, option, str } from "./dom.ts";
 import type { Wire } from "./dom.ts";
 import { tr } from "./locale.ts";
 
 type Platform = "posix" | "win32";
 type Purpose = "workspace" | "browse";
-type Approval = { readonly token: string; readonly path: string; readonly expiresAt: number; readonly purpose: Purpose };
-type Operation = { readonly kind: "browse" | "prepare" | "decision"; readonly controller: AbortController };
+type Operation = { readonly kind: "browse" | "prepare" | "apply"; readonly controller: AbortController };
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const isTimeout = (error: unknown): boolean => error instanceof DOMException && error.name === "TimeoutError";
@@ -28,7 +26,6 @@ export function workspaceBrowser(
   const form = byId("workspace-browser-form", HTMLFormElement);
   const input = byId("workspace-browser-path", HTMLInputElement);
   const use = byId("workspace-browser-use", HTMLButtonElement);
-  const navigation = byId("workspace-browser-navigation", HTMLElement);
   const rootField = byId("workspace-browser-root-field", HTMLElement);
   const roots = byId("workspace-browser-root", HTMLSelectElement);
   const up = byId("workspace-browser-up", HTMLButtonElement);
@@ -36,21 +33,9 @@ export function workspaceBrowser(
   const status = byId("workspace-browser-status", HTMLElement);
   const entries = byId("workspace-browser-entries", HTMLUListElement);
   const feedback = byId("workspace-browser-feedback", HTMLElement);
-  const approvalPanel = byId("workspace-browser-approval", HTMLElement);
-  const approvalTitle = byId("workspace-browser-approval-title", HTMLElement);
-  const approvalPath = byId("workspace-browser-approval-path", HTMLElement);
-  const confirm = byId("workspace-browser-confirm", HTMLButtonElement);
-  const deny = byId("workspace-browser-deny", HTMLButtonElement);
   const openDir = byId("workspace-browser-open", HTMLButtonElement);
-  const browseApprovalPanel = byId("workspace-browser-browse-approval", HTMLElement);
-  const browseApprovalTitle = byId("workspace-browser-browse-title", HTMLElement);
-  const browseApprovalPath = byId("workspace-browser-browse-path", HTMLElement);
-  const browseConfirm = byId("workspace-browser-browse-confirm", HTMLButtonElement);
-  const browseDeny = byId("workspace-browser-browse-deny", HTMLButtonElement);
   let platform: Platform | undefined;
   let operation: Operation | undefined;
-  let approval: Approval | undefined;
-  let expiry = 0;
   let parent = "";
   let restore: (() => void) | undefined;
 
@@ -60,43 +45,14 @@ export function workspaceBrowser(
   }
 
   function render(): void {
-    const deciding = operation?.kind === "decision";
-    const preparing = operation?.kind === "prepare";
-    navigation.hidden = Boolean(approval);
-    approvalPanel.hidden = approval?.purpose !== "workspace";
-    browseApprovalPanel.hidden = approval?.purpose !== "browse";
-    approvalPath.textContent = approval?.path ?? "";
-    browseApprovalPath.textContent = approval?.path ?? "";
-    use.disabled = !input.value || preparing || deciding;
-    openDir.disabled = !input.value || preparing || deciding;
-    roots.disabled = preparing;
-    up.disabled = !parent || preparing;
-    close.setAttribute("aria-disabled", String(deciding));
-    for (const action of [confirm, deny, browseConfirm, browseDeny]) {
-      action.setAttribute("aria-disabled", String(deciding));
-    }
-  }
-
-  function setApproval(value?: Approval): void {
-    clearTimeout(expiry);
-    approval = value;
-    if (value) {
-      expiry = window.setTimeout(() => {
-        if (approval === value && operation?.kind !== "decision") expire();
-      }, value.expiresAt - Date.now());
-    }
-    render();
-  }
-
-  function expire(): void {
-    const browsing = approval?.purpose === "browse";
-    setApproval();
-    if (browsing) {
-      message(tr("浏览审批已过期。请重新选择「打开目录」，发起新的审批。", "Browse approval expired. Choose “Browse directory” to request approval again."), true);
-    } else {
-      message(tr("审批已过期。请重新选择「使用此目录」，发起新的审批。", "Approval expired. Choose “Use this directory” to request approval again."), true);
-    }
-    use.focus();
+    const applying = operation?.kind === "apply";
+    const busy = applying || operation?.kind === "prepare";
+    use.disabled = !input.value || busy;
+    openDir.disabled = !input.value || busy;
+    roots.disabled = busy;
+    up.disabled = !parent || busy;
+    input.readOnly = applying;
+    close.setAttribute("aria-disabled", String(applying));
   }
 
   function abort(): void {
@@ -109,7 +65,7 @@ export function workspaceBrowser(
     kind: Operation["kind"], route: string, body: object,
     accept: (data: Wire) => void, reject: (error: unknown) => void,
   ): Promise<void> {
-    if (!modal.open || operation?.kind === "decision" || !platform) return;
+    if (!modal.open || operation?.kind === "apply" || !platform) return;
     abort();
     const active = { kind, controller: new AbortController() };
     operation = active;
@@ -150,7 +106,7 @@ export function workspaceBrowser(
   }
 
   function browse(path: string, focusPath = true): void {
-    if (!path || approval || operation?.kind === "prepare" || !modal.open) return;
+    if (!path || (operation && operation.kind !== "browse") || !modal.open) return;
     input.value = path;
     // Move keyboard focus before removing the selected directory button.
     if (focusPath) {
@@ -181,13 +137,13 @@ export function workspaceBrowser(
         entries.append(row);
       }
       entries.hidden = !entries.childElementCount;
-      status.textContent = data.truncated === true ? tr("目录条目太多，仅显示部分名称。", "This directory has too many entries to show them all.") : entries.hidden ? tr("没有条目。", "No entries.") : "";
+      status.textContent = data.truncated === true ? tr("仅显示部分条目。", "Showing some entries.") : entries.hidden ? tr("空目录。", "Empty directory.") : "";
       render();
     }, error => {
       status.textContent = "";
       roots.value = "";
-      message(isTimeout(error) ? tr("读取目录超时。请重新选择一个已授权工作区。", "Reading the directory timed out. Choose an authorized directory and try again.")
-        : tr("无法读取该目录。只能浏览已授权范围内仍可访问的目录。", "Could not read this directory. You can only browse accessible directories within authorized locations."), true);
+      message(isTimeout(error) ? tr("读取超时，请重试。", "Read timed out. Try again.")
+        : tr("无法读取目录，请核对路径。", "Couldn't read the directory. Check the path."), true);
     });
   }
 
@@ -201,90 +157,48 @@ export function workspaceBrowser(
     onSelect(path, allowed, fromSidebar);
   }
 
-  function prepare(path: string, purpose: Purpose = "workspace"): void {
-    if (!path || approval || operation?.kind === "prepare") return;
-    if (operation?.kind === "browse") status.textContent = tr("目录读取已取消。", "Directory read canceled.");
-    message(tr("正在核验目录…", "Verifying directory…"));
+  function openDirectory(path: string, purpose: Purpose = "workspace"): void {
+    if (!path || (operation && operation.kind !== "browse")) return;
+    if (operation?.kind === "browse") status.textContent = "";
+    message(tr("打开目录…", "Opening directory…"));
+    const failed = (error: unknown) => message(
+      isTimeout(error) ? tr("打开超时，请重试。", "Opening timed out. Try again.")
+        : tr("无法打开目录，请核对路径。", "Couldn't open directory. Check the path."), true);
     void request("prepare", "prepare", { path, purpose }, data => {
-      if (data.status === "authorized") {
-        const canonical = str(data.path);
-        if (purpose === "browse") {
-          if (!canonical) throw new Error("Invalid browse receipt");
-          browse(canonical, false);
-          return;
-        }
-        select(data);
-        return;
-      }
       const canonical = str(data.path);
-      const token = str(data.confirmation);
-      const expiresAt = num(data.expiresAt);
-      if (data.status !== "confirmation_required" || !canonical || !token || expiresAt === undefined) throw new Error("Invalid approval response");
-      input.value = canonical;
-      if (expiresAt <= Date.now()) { expire(); return; }
-      message();
-      setApproval({ token, path: canonical, expiresAt, purpose });
-      (purpose === "browse" ? browseApprovalTitle : approvalTitle).focus();
-    }, error => {
-      message(isTimeout(error) ? tr("核验目录超时。路径已保留，请重试。", "Directory verification timed out. The path is retained; try again.")
-        : tr("无法核验目录。请检查绝对路径、目录是否仍存在及本机 Web 服务是否可用。", "Could not verify the directory. Check the absolute path, whether the directory still exists, and whether the local Web server is running."), true);
-    });
-  }
-
-  function decide(allow: boolean, closeAfter = false): void {
-    if (!approval || operation?.kind === "decision") return;
-    const { token, expiresAt, purpose, path: approvedPath } = approval;
-    if (expiresAt <= Date.now()) { expire(); return; }
-    clearTimeout(expiry);
-    message(allow ? tr("正在提交允许决定…", "Granting access…") : tr("正在提交拒绝决定…", "Denying access…"));
-    void request("decision", "confirm", { confirmation: token, allow }, data => {
-      if (allow) {
-        if (purpose === "browse") {
-          const canonical = str(data.path);
-          if (!canonical || canonical !== approvedPath || data.purpose !== "browse") throw new Error("Invalid browse receipt");
-          setApproval();
-          browse(canonical, false);
-          return;
-        }
-        select(data);
+      if (!canonical) throw new Error("Invalid directory receipt");
+      if (data.status === "authorized") {
+        if (purpose === "browse") browse(canonical);
+        else select(data);
         return;
       }
-      if (data.status !== "cancelled") throw new Error("Invalid denial receipt");
-      setApproval();
-      if (closeAfter) modal.close();
-      else {
-        if (purpose === "browse" && current.textContent) input.value = current.textContent;
-        message(purpose === "browse"
-          ? tr("已取消，未打开目标目录。", "Canceled. The target directory was not opened.")
-          : tr("已拒绝。工作区未切换。", "Access denied. The selected directory did not change."));
-        render();
-        (purpose === "browse" ? openDir : use).focus();
-      }
-    }, error => {
-      setApproval();
-      const stale = error instanceof RequestError && (error.code === "workspace_confirmation_stale" || error.status === 410);
-      message(stale
-        ? tr("审批已失效：可能已过期或目录已变更。请重新核验路径。", "Approval expired or the directory changed. Verify the path again.")
-        : purpose === "browse"
-          ? tr("未能确认浏览审批结果，未浏览目录。请重新核验路径。", "Could not confirm the browse approval result. The directory was not browsed. Verify the path again.")
-          : tr("未能确认审批结果，未切换工作区。请重新核验路径。", "Could not confirm the approval result. The selected directory did not change. Verify the path again."), true);
-      use.focus();
-    });
+      const token = str(data.confirmation);
+      if (data.status !== "confirmation_required" || !token) throw new Error("Invalid directory ticket");
+      // The explicit Open/Use action fixes the purpose. The server ticket
+      // still pins the directory identity across lookup and use.
+      void request("apply", "confirm", { confirmation: token, allow: true }, receipt => {
+        if (receipt.path !== canonical) throw new Error("Invalid directory receipt");
+        if (purpose === "browse") {
+          if (receipt.purpose !== "browse") throw new Error("Invalid browse receipt");
+          browse(canonical);
+        } else {
+          if (receipt.purpose === "browse") throw new Error("Invalid session directory receipt");
+          select(receipt);
+        }
+      }, failed);
+    }, failed);
   }
 
   function dismiss(): void {
-    if (operation?.kind === "decision") return;
-    if (approval) decide(false, true);
-    else {
-      abort();
-      modal.close();
-    }
+    if (operation?.kind === "apply") return;
+    abort();
+    modal.close();
   }
 
   function setRoots(): void {
     const { roots: paths } = scope();
     const selected = roots.value;
-    roots.replaceChildren(option(tr("选择已授权工作区", "Choose an authorized directory"), ""), ...paths.map(path => option(path, path)));
+    roots.replaceChildren(option(tr("选择目录", "Choose a directory"), ""), ...paths.map(path => option(path, path)));
     roots.value = paths.includes(selected) ? selected : "";
     rootField.hidden = !paths.length;
   }
@@ -293,14 +207,13 @@ export function workspaceBrowser(
     if (!platform || document.querySelector("dialog:modal")) return false;
     restore = onDismiss;
     abort();
-    setApproval();
     message();
     const { roots: paths, selected } = scope();
     const start = paths.includes(selected) ? selected : paths[0] ?? "";
     setRoots();
     roots.value = start;
     input.value = start;
-    status.textContent = start ? "" : tr("没有已授权目录。可输入绝对路径。", "No authorized directories. Enter an absolute path.");
+    status.textContent = start ? "" : tr("暂无可用目录，可输入绝对路径。", "No available directories. Enter an absolute path.");
     resetListing();
     render();
     modal.showModal();
@@ -311,23 +224,19 @@ export function workspaceBrowser(
   launch.addEventListener("click", () => open());
   form.addEventListener("submit", event => {
     event.preventDefault();
-    prepare(input.value, "browse");
+    openDirectory(input.value, "browse");
   });
-  use.addEventListener("click", () => prepare(input.value));
+  use.addEventListener("click", () => openDirectory(input.value));
   input.addEventListener("input", () => {
     if (operation?.kind === "browse" || operation?.kind === "prepare") {
-      if (operation.kind === "browse") status.textContent = tr("目录读取已取消。", "Directory read canceled.");
+      if (operation.kind === "browse") status.textContent = "";
       abort();
     }
     message();
     render();
   });
   roots.addEventListener("change", () => browse(roots.value));
-  up.addEventListener("click", () => prepare(parent, "browse"));
-  confirm.addEventListener("click", () => decide(true));
-  deny.addEventListener("click", () => decide(false));
-  browseConfirm.addEventListener("click", () => decide(true));
-  browseDeny.addEventListener("click", () => decide(false));
+  up.addEventListener("click", () => openDirectory(parent, "browse"));
   close.addEventListener("click", dismiss);
   modal.addEventListener("cancel", event => {
     event.preventDefault();
@@ -336,7 +245,6 @@ export function workspaceBrowser(
   modal.addEventListener("close", () => {
     if (modal.open) return;
     abort();
-    setApproval();
     message();
     resetListing();
     const onDismiss = restore ?? restoreFocus;
@@ -361,10 +269,9 @@ export function workspaceBrowser(
         setRoots();
         if (!invalidated) return;
         abort();
-        setApproval();
         resetListing();
         status.textContent = "";
-        message(tr("本机 Web 服务连接已更新。请重新选择或核验目录。", "The local Web server connection changed. Choose a directory or verify the path again."), true);
+        message(tr("连接已变更，请重新选择目录。", "Connection changed. Choose the directory again."), true);
         input.focus();
       }
     },

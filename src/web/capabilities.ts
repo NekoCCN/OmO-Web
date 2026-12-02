@@ -48,7 +48,7 @@ function readSection(value: unknown, project: (row: Wire) => Row | undefined): S
   return { status: "ok", rows, incomplete: raw.incomplete || rows.length !== raw.rows.length };
 }
 
-function group(title: string, explanation: string, section: Section): HTMLElement {
+function group(title: string, section: Section): HTMLElement {
   const group = el("section", "subpanel stack stack--tight");
   group.append(el("h3", "", title));
   if (section.status === "unavailable") {
@@ -57,7 +57,6 @@ function group(title: string, explanation: string, section: Section): HTMLElemen
       : tr("宿主响应无效。", "Invalid host response.")));
     return group;
   }
-  if (explanation) group.append(el("p", "small muted", explanation));
   if (section.rows.length) {
     const list = el("dl", "capability-list small numerical");
     list.tabIndex = 0;
@@ -96,11 +95,10 @@ function group(title: string, explanation: string, section: Section): HTMLElemen
 
 export function renderCapabilities(data: Wire): HTMLElement[] {
   return [
-    group(tr("已加载扩展", "Loaded extensions"), "", readSection(data.extensions, extension)),
-    group(tr("MCP 服务", "MCP servers"), tr("工具可能尚不可用。", "Tools may not be ready."), readSection(data.mcpServers, mcp)),
+    group(tr("已加载扩展", "Loaded extensions"), readSection(data.extensions, extension)),
+    group(tr("MCP 服务", "MCP servers"), readSection(data.mcpServers, mcp)),
     renderLocalCompatibility(),
-    group(tr("注册命令与技能", "Registered commands and skills"), tr("注册不等于可运行。", "Registration does not guarantee availability."),
-      readSection(data.commands, command)),
+    group(tr("已注册命令和技能", "Registered commands and skills"), readSection(data.commands, command)),
   ];
 }
 
@@ -108,11 +106,9 @@ export function renderLocalCompatibility(): HTMLElement {
   const section = el("section", "subpanel stack stack--tight");
   section.id = "runtime-compatibility";
   section.append(
-    el("h3", "", tr("浏览器原生兼容未启用", "Native terminal unavailable in browser")),
-    el("p", "small muted", tr("账户登录、凭据、私密授权（含 MCP）、直接 shell 或外部编辑器，请在本机 OmO 终端完成。",
-      "Use the local OmO terminal for sign-in, credentials, private approvals (including MCP), direct shell access, and external editors.")),
-    el("p", "small muted", tr("要在本机继续空闲会话，可用「会话管理 → 转到 CLI」。",
-      "To continue an idle session locally, use “Manage session → Move to CLI”.")),
+    el("h3", "", tr("本机 OmO 终端", "Local OmO terminal")),
+    el("p", "small muted", tr("登录、凭据、MCP 私密操作、Shell 和外部编辑器请在本机终端处理。",
+      "Use the local terminal for sign-in, credentials, private MCP actions, shell access, and external editors.")),
   );
   return section;
 }

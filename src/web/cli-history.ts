@@ -1,11 +1,12 @@
 import { RequestError, cliHistoryPath } from "./api.ts";
 import type { Api, BranchSource, Session } from "./api.ts";
+import { cliHistoryTree, historyTime } from "./cli-history-tree.ts";
+import type { HistoryRow } from "./cli-history-tree.ts";
 import { showNativeActivity } from "./details.ts";
-import { byId, button, el, errorText, list, notice, num, object, option, str } from "./dom.ts";
+import { byId, button, el, errorText, list, notice, num, object, str } from "./dom.ts";
 import { roleOf, Transcript } from "./transcript.ts";
-import { tr, uiLocale } from "./locale.ts";
+import { tr } from "./locale.ts";
 
-type HistoryRow = { readonly id: string; readonly name: string; readonly cwd: string; readonly updatedAt: number };
 type Picker = {
   readonly scope: () => { readonly paths: readonly string[]; readonly browse: boolean };
   readonly directoryLabel: (cwd: string) => string;
@@ -21,59 +22,39 @@ type Picker = {
 
 const box = (id: string) => byId(id, HTMLElement);
 const btn = (id: string) => byId(id, HTMLButtonElement);
-const date = new Intl.DateTimeFormat(uiLocale, { dateStyle: "medium", timeStyle: "short" });
-const time = (updatedAt: number) => Number.isFinite(new Date(updatedAt).getTime()) ? date.format(updatedAt) : "";
 
 export function cliHistory(api: Api, picker: Picker) {
   const modal = byId("cli-history-dialog", HTMLDialogElement);
-  const directory = byId("cli-history-directory", HTMLSelectElement);
-  const directoryHint = box("cli-history-directory-hint");
   const browse = btn("cli-history-browse");
-  const filter = byId("cli-history-search", HTMLInputElement);
-  const rows = box("cli-history-list");
-  const listStatus = box("cli-history-list-status");
-  const listError = box("cli-history-list-error");
   const index = box("cli-history-index");
   const record = box("cli-history-record");
   const title = box("cli-history-record-title");
   const activity = box("cli-history-activity");
-  const refresh = btn("cli-history-refresh");
   const refreshActivity = btn("cli-history-refresh-activity");
   const branch = btn("cli-history-branch");
   const resume = btn("cli-history-resume");
   const resumeStatus = box("cli-history-resume-status");
   const resumeError = box("cli-history-resume-error");
   const transcript = new Transcript(box("cli-history-messages"), modal, box("cli-history-empty"));
-  let items: readonly HistoryRow[] = [];
-  let available: boolean | undefined;
+  const tree = cliHistoryTree(api, { ...picker, renderBookmarks }, openRecord);
   let selected: HistoryRow | undefined;
-  let listing: AbortController | undefined;
   let reading: AbortController | undefined;
   let snapshot: AbortController | undefined;
   let readable = false;
   let suspended = false;
+  let listScroll = 0;
   const opening = new Set<string>();
-  const entryControl = () => !directory.disabled ? directory : !browse.hidden ? browse : btn("cli-history-title-close");
-
-  function update(): void {
-    const reason = picker.resumeUnavailable();
-    const pending = selected !== undefined && opening.has(selected.id);
-    branch.disabled = !readable || pending;
-    resume.disabled = !selected || pending || Boolean(reason);
-    refreshActivity.disabled = !readable || snapshot !== undefined;
-    notice(resumeStatus, pending ? tr("正在尝试打开同一会话…", "Opening the same session in Web…") : selected ? reason : "");
-  }
 
   function renderBookmarks(): void {
     if (!modal.open || index.hidden) return;
-    const query = filter.value.trim().toLocaleLowerCase();
-    const matches = [...picker.bookmarks()].filter(row => row.cwd === directory.value && row.name.toLocaleLowerCase().includes(query))
+    const query = tree.query();
+    const matches = [...picker.bookmarks()].filter(row => row.cwd === tree.cwd && row.name.toLocaleLowerCase().includes(query))
       .sort((a, b) => b.updatedAt - a.updatedAt);
     const host = box("cli-history-web-list");
     const signature = JSON.stringify(matches.map(({ id, name, archived }) => [id, name, archived]));
     if (host.dataset.rows === signature) return;
     host.dataset.rows = signature;
-    const focused = document.activeElement instanceof HTMLButtonElement && host.contains(document.activeElement) ? document.activeElement.dataset.session : undefined;
+    const focus = document.activeElement instanceof HTMLButtonElement && host.contains(document.activeElement) ? document.activeElement.dataset.session : undefined;
     host.replaceChildren(...matches.map(row => {
       const li = el("li");
       const open = button("", () => picker.openBookmark(row), "button--quiet session-link");
@@ -84,107 +65,26 @@ export function cliHistory(api: Api, picker: Picker) {
       return li;
     }));
     box("cli-history-bookmarks").hidden = !matches.length;
-    if (focused) ([...host.querySelectorAll("button")].find(row => row.dataset.session === focused) ?? filter).focus({ preventScroll: true });
+    if (focus) ([...host.querySelectorAll("button")].find(row => row.dataset.session === focus) ?? box("cli-history-search")).focus({ preventScroll: true });
   }
 
-  function renderList(): void {
-    const query = filter.value.trim().toLocaleLowerCase();
-    const matches = items.filter(row => row.name.toLocaleLowerCase().includes(query));
-    const focused = document.activeElement instanceof HTMLButtonElement && rows.contains(document.activeElement) ? document.activeElement.dataset.history : undefined;
-    rows.replaceChildren();
-    for (const row of matches) {
-      const li = el("li");
-      const open = button("", () => openRecord(row), "button--quiet session-link");
-      open.dataset.history = row.id;
-      open.append(el("span", "", row.name), el("small", "numerical", time(row.updatedAt)));
-      li.append(open);
-      rows.append(li);
-    }
-    rows.hidden = !matches.length;
-    if (focused) ([...rows.querySelectorAll("button")].find(row => row.dataset.history === focused) ?? filter).focus({ preventScroll: true });
-    notice(listStatus, listing ? tr("正在读取此目录的 CLI 历史…", "Loading CLI history for this directory…") : available === false
-      ? tr("CLI 历史不可用：未启用或未找到本地历史记录。", "CLI history is disabled or no local history records were found.") : available && !matches.length
-        ? query ? tr("没有匹配的 CLI 历史。", "No matching CLI history.") : tr("此目录没有未在 Web 打开的 CLI 会话。", "No CLI sessions to add from this directory.") : "");
-    renderBookmarks();
-  }
-
-  async function loadList(): Promise<void> {
-    const cwd = directory.value;
-    if (!cwd || listing) return;
-    const request = listing = new AbortController();
-    const current = () => listing === request && cwd === directory.value;
-    refresh.setAttribute("aria-disabled", "true");
-    notice(listError);
-    notice(listStatus, tr("正在读取此目录的 CLI 历史…", "Loading CLI history for this directory…"));
-    try {
-      const data = await api.request(`/api/cli-history?${new URLSearchParams({ cwd })}`, undefined,
-        AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]));
-      if (!current()) return;
-      if (typeof data.available !== "boolean" || !Array.isArray(data.sessions)) {
-        throw new Error(tr("无法核验目录会话列表。", "Could not verify the directory session list."));
-      }
-      available = data.available;
-      items = list(data.sessions).map(object).flatMap(row => {
-        const id = str(row.id);
-        return available && /^[a-f0-9]{64}$/u.test(id) && row.cwd === cwd && row.adopted === false
-          ? [{ id, name: str(row.name) || tr("未命名 CLI 会话", "Untitled CLI session"), cwd, updatedAt: num(row.updatedAt) ?? 0 }] : [];
-      });
-    } catch (error) {
-      if (!current()) return;
-      items = [];
-      available = undefined;
-      notice(listError, tr(`无法读取 CLI 历史：${errorText(error)}`, `Could not load CLI history: ${errorText(error)}`));
-    } finally {
-      if (current()) {
-        listing = undefined;
-        refresh.removeAttribute("aria-disabled");
-        renderList();
-      }
-    }
-  }
-
-  function setDirectory(cwd: string): void {
-    listing?.abort();
-    listing = undefined;
-    directory.value = cwd;
-    filter.value = "";
-    items = [];
-    available = undefined;
-    refresh.removeAttribute("aria-disabled");
-    notice(listError);
-    notice(box("cli-history-directory-path"), directory.value);
-    directoryHint.hidden = Boolean(directory.value);
-    box("cli-history-results").hidden = !directory.value;
-    renderList();
-    if (directory.value) {
-      picker.onDirectory(directory.value);
-      void loadList();
-    }
+  function update(): void {
+    const reason = picker.resumeUnavailable();
+    const pending = selected !== undefined && opening.has(selected.id);
+    branch.disabled = !readable || pending;
+    resume.disabled = !selected || pending || Boolean(reason);
+    refreshActivity.disabled = !readable || snapshot !== undefined;
+    notice(resumeStatus, pending ? tr("正在尝试打开同一会话…", "Opening the same session in Web…") : selected ? reason : "");
   }
 
   function scopeChanged(reset = false): void {
     if (!modal.open && !suspended) return;
-    const { paths, browse: supported } = picker.scope();
-    const cwd = directory.value;
-    browse.hidden = !supported;
-    directory.disabled = !paths.length;
-    const signature = JSON.stringify(paths);
-    if (directory.dataset.paths !== signature) {
-      directory.dataset.paths = signature;
-      directory.replaceChildren(option(tr("选择已授权目录", "Choose an authorized directory"), ""), ...paths.map(path => option(picker.directoryLabel(path), path)));
-      directory.value = paths.includes(cwd) ? cwd : "";
-    }
-    if (reset || (cwd && !directory.value)) {
+    if (tree.scopeChanged(reset)) {
       stopRecord();
       record.hidden = true;
       index.hidden = false;
-      setDirectory("");
-      if (modal.open) entryControl().focus();
+      if (modal.open) tree.entry().focus();
     }
-    directoryHint.textContent = paths.length
-      ? tr("先选目录查看会话，不会直接打开。", "Choose a directory to list sessions without opening one.")
-      : supported ? tr("还没有获准目录。可浏览或输入一个绝对路径。", "No authorized directories. Browse or enter an absolute path.")
-        : tr("没有获准目录。请检查 Web 服务启动设置。", "No directories are authorized. Check the Web server startup settings.");
   }
 
   const recordPath = (row: HistoryRow) => cliHistoryPath(row.id);
@@ -232,7 +132,7 @@ export function cliHistory(api: Api, picker: Picker) {
       title.textContent = str(session.name) || row.name;
       readable = true;
       update();
-      const modified = time(num(session.updatedAt) ?? row.updatedAt);
+      const modified = historyTime(num(session.updatedAt) ?? row.updatedAt);
       notice(box("cli-history-record-updated"), modified && tr(`记录更新：${modified}`, `Record updated: ${modified}`));
       const entries = list(data.messages).map(object).map((message, i) => {
         const toolId = roleOf(message) === "toolResult" && str(message.toolCallId);
@@ -249,7 +149,7 @@ export function cliHistory(api: Api, picker: Picker) {
         return;
       }
       notice(box("cli-history-record-error"),
-        tr(`无法读取这条记录：${errorText(error)}`, `Could not load this record: ${errorText(error)}`));
+        tr("会话不可用。返回并刷新列表。", "Session unavailable. Go back and refresh the list."));
     } finally {
       if (reading === request) {
         reading = undefined;
@@ -272,7 +172,8 @@ export function cliHistory(api: Api, picker: Picker) {
   }
 
   function openRecord(item: HistoryRow): void {
-    if (directory.value !== item.cwd) return;
+    if (tree.cwd !== item.cwd) return;
+    listScroll = modal.scrollTop;
     stopRecord();
     const row = selected = { ...item };
     index.hidden = true;
@@ -287,14 +188,11 @@ export function cliHistory(api: Api, picker: Picker) {
     void loadRecord(row);
   }
 
-  directory.addEventListener("change", () => setDirectory(directory.value));
   browse.addEventListener("click", () => {
     suspended = true;
     modal.close();
     if (!picker.browse(() => { open(); browse.focus(); })) open();
   });
-  filter.addEventListener("input", renderList);
-  refresh.addEventListener("click", () => void loadList());
   refreshActivity.addEventListener("click", () => { if (selected && readable) void loadActivity(selected); });
   branch.addEventListener("click", () => {
     if (selected && readable) picker.openBranch({ kind: "history", id: selected.id, name: selected.name });
@@ -314,12 +212,14 @@ export function cliHistory(api: Api, picker: Picker) {
       const session = await api.resumeHistory(row.id);
       if (token !== api.token) return;
       if (session.cwd !== row.cwd) throw new Error(tr("返回的会话不属于所选目录。", "The returned session does not belong to the selected directory."));
-      items = items.filter(item => item.id !== row.id);
+      tree.adopted(row);
       picker.onResumed(session, stillSelected());
-      if (modal.open && !index.hidden) renderList();
+      renderBookmarks();
     } catch (error) {
       if (stillSelected()) {
-        notice(resumeError, tr(`无法在 Web 继续：${errorText(error)}`, `Could not continue in Web: ${errorText(error)}`));
+        notice(resumeError, error instanceof RequestError && error.code === "session_held"
+          ? tr("会话正在另一端打开，请关闭 CLI 后再试。", "This session is open in CLI. Close it and try again.")
+          : tr("恢复失败。请刷新列表后重试。", "Resume failed. Refresh the list and try again."));
         if (document.activeElement === resumeStatus) resumeError.focus();
       }
     } finally {
@@ -332,14 +232,15 @@ export function cliHistory(api: Api, picker: Picker) {
     stopRecord();
     record.hidden = true;
     index.hidden = false;
-    renderList();
-    ([...rows.querySelectorAll("button")].find(row => row.dataset.history === id) ?? filter).focus();
+    renderBookmarks();
+    tree.focusRecord(id);
+    modal.scrollTop = listScroll;
   });
   modal.querySelector("[data-close]")?.addEventListener("click", () => modal.close());
   modal.addEventListener("close", () => {
     if (modal.open || suspended) return;
     stopRecord();
-    setDirectory("");
+    tree.reset();
     picker.onClose();
   });
   function open(cwd?: string): void {
@@ -348,15 +249,15 @@ export function cliHistory(api: Api, picker: Picker) {
       stopRecord();
       record.hidden = true;
       index.hidden = false;
-      setDirectory("");
+      tree.reset();
     }
     scopeChanged();
     modal.showModal();
     scopeChanged();
     suspended = false;
-    if (cwd && picker.scope().paths.includes(cwd)) setDirectory(cwd);
+    if (cwd && picker.scope().paths.includes(cwd)) tree.setDirectory(cwd);
     else renderBookmarks();
-    entryControl().focus();
+    tree.entry().focus();
   }
   return { open, update, scopeChanged, renderBookmarks };
 }

@@ -116,7 +116,9 @@ try {
       await page.cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] }, sid);
       const measured = await page.evaluate(async () => {
         await new Promise(requestAnimationFrame);
-        await Promise.allSettled(document.getAnimations().map(animation => animation.finished));
+        await Promise.allSettled(document.getAnimations()
+          .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime))
+          .map(animation => animation.finished));
         const frame = document.querySelector("dialog:modal") ?? document.querySelector(".session-rail");
         const targets = [...frame.querySelectorAll("button:enabled, select:enabled, input:enabled")].filter(node => node.getClientRects().length);
         const luminance = value => value.match(/[\d.]+/g)?.slice(0, 3).reduce((sum, channel, index) => {
@@ -138,7 +140,11 @@ try {
           .map(node => node.id ? `#${node.id}` : `.${node.classList[0]}`);
         return { width: innerWidth, overflow: document.documentElement.scrollWidth - innerWidth, scrollOwners,
           frameOverflow: frame.scrollWidth - frame.clientWidth,
-          minTarget: Math.min(...targets.map(node => Math.min(node.getBoundingClientRect().height, node.getBoundingClientRect().width))),
+          minTarget: Math.min(...targets.map(node => {
+            const hit = node.matches("input[type=checkbox]") ? node.closest("label") ?? node : node;
+            const box = hit.getBoundingClientRect();
+            return Math.min(box.height, box.width);
+          })),
           minContrast: Math.min(...contrast) };
       });
       assert.equal(measured.width, width);
@@ -172,7 +178,9 @@ try {
     await new Promise(requestAnimationFrame);
   });
   const assertNoWrites = async () => assert.deepEqual((await requests()).writes.filter(path => !path.startsWith("/api/workspaces/")), []);
-  const choose = cwd => page.locator("#cli-history-directory").selectOption(cwd);
+  const directory = cwd => `#cli-history-tree [data-directory=${JSON.stringify(cwd)}]`;
+  const chosen = () => page.evaluate(() => document.querySelector("#cli-history-tree [aria-expanded=true]")?.dataset.directory ?? "");
+  const choose = async cwd => { if (await chosen() !== cwd) await click(directory(cwd)); };
   const launcher = "#cli-history-button";
   const closePicker = () => click("#cli-history-dialog [data-close]");
   const railSession = "#session-list .session-link";
@@ -213,11 +221,11 @@ try {
       await capture("picker", width);
       continue;
     }
-    assert.equal(await focused(), "cli-history-directory");
+    assert.equal(await page.evaluate(() => document.activeElement.matches("#cli-history-tree [data-directory]")), true);
     assert.deepEqual((await requests()).reads, []);
     await capture("picker", width);
     if (width === 390) {
-      await page.locator("#cli-history-directory").press("Escape");
+      await page.locator("#cli-history-tree [data-directory]:focus").press("Escape");
       await wait("#open-navigation[aria-expanded=false]:focus");
       assert.equal(await focused(), "open-navigation");
       await click("#open-navigation");
@@ -226,10 +234,10 @@ try {
       await wait("#cli-history-list button", "Phone journal");
       assert.deepEqual((await requests()).reads, [catalog(beta)]);
       const dedup = await page.evaluate(() => ({
-        native: [...document.querySelectorAll("#cli-history-list button")].map(row => row.querySelector("span").textContent),
+        native: [...document.querySelectorAll("#cli-history-list button")].map(row => row.querySelector(".cli-history-name").firstChild.textContent),
         web: [...document.querySelectorAll("#cli-history-web-list button")].map(row => row.textContent),
       }));
-      assert.deepEqual(dedup.native, ["Phone journal"]);
+      assert.deepEqual(dedup.native.sort(), ["Large preview", "Phone journal", "Web beta"]);
       assert.deepEqual(dedup.web.sort(), ["Large preview", "Web beta"]);
       await capture("catalog", width);
       await click("#cli-history-list button", "Phone journal");
@@ -315,14 +323,10 @@ try {
     await click("#workspace-browser-button");
     await wait("#workspace-browser-current", alpha);
     await page.locator("#workspace-browser-path").fill(child);
-    await click("#workspace-browser-use");
-    await click("#workspace-browser-deny");
-    await wait("#workspace-browser-feedback:not([hidden])");
     assert.equal((await requests()).reads.filter(path => path === catalog(child)).length, 0);
     await click("#workspace-browser-use");
-    await click("#workspace-browser-confirm");
     await wait("#cli-history-list button", "Unapproved child");
-    assert.equal(await value("#cli-history-directory"), child);
+    assert.equal(await chosen(), child);
     await closePicker();
     await wait("#workspace-browser-button:focus");
     assert.equal(await value("#prompt"), "Alpha draft before selecting another directory");
@@ -336,7 +340,7 @@ try {
       await composer.fill(command);
       await composer.press("Control+Enter");
       await wait("#cli-history-dialog[open]");
-      assert.equal(await value("#cli-history-directory"), "");
+      assert.equal(await chosen(), "");
       assert.deepEqual((await requests()).reads, before);
       await closePicker();
       await wait("#prompt:focus");

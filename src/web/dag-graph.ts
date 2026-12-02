@@ -142,6 +142,36 @@ function portOffsets(edges: readonly GraphEdge[], extent: number, step: number) 
   return { start: assign("from", "destination"), end: assign("to", "origin") };
 }
 
+function balancedOffsets(waves: DagWaves, edges: readonly GraphEdge[], stride: number) {
+  const widest = Math.max(...waves.map(wave => wave.length));
+  const offsets = new Map<number, number>();
+  const adjacent = new Map<number, number[]>();
+  for (const { from, to, origin, destination } of edges) {
+    if (destination.wave !== origin.wave + 1) continue;
+    for (const [id, peer] of [[from, to], [to, from]] as const) {
+      const peers = adjacent.get(id);
+      if (peers) peers.push(peer);
+      else adjacent.set(id, [peer]);
+    }
+  }
+  for (const row of waves) row.forEach(({ id }, i) => offsets.set(id, ((widest - row.length) / 2 + i) * stride));
+  // Keep Native order and leave space for every remaining node in the wave.
+  // Skip edges use bypass lanes, so they don't pull neighboring nodes out of alignment.
+  for (const pass of [waves, [...waves].reverse()]) for (const row of pass) {
+    if (row.length === widest) continue;
+    let minimum = 0;
+    row.forEach(({ id }, i) => {
+      const peers = adjacent.get(id);
+      const desired = peers ? peers.reduce((sum, peer) => sum + (offsets.get(peer) ?? 0), 0) / peers.length
+        : ((widest - row.length) / 2 + i) * stride;
+      const offset = Math.min((widest - row.length + i) * stride, Math.max(minimum, desired));
+      offsets.set(id, offset);
+      minimum = offset + stride;
+    });
+  }
+  return offsets;
+}
+
 export function executionText(value: string, direction: "auto" | "ltr" = "auto"): HTMLElement {
   const text = el("bdi", "", value);
   text.dir = direction;
@@ -171,9 +201,9 @@ export function renderDagGraph(waves: DagWaves, modelOf: (node: DagNode) => Node
     index.append(el("span", "dag-graph-wave-index", indexNumber.format(wave + 1)));
     const done = row.filter(node => node.state === "completed").length;
     heading.classList.toggle("dag-wave-running", row.some(node => node.state === "running"));
-    heading.append(index,
-      el("span", "dag-graph-wave-progress", tr(`已完成 ${count.format(done)}/${count.format(row.length)}`,
-        `${count.format(done)}/${count.format(row.length)} complete`)));
+    const progress = el("span", "dag-graph-wave-progress", tr(`已完成 ${count.format(done)}/${count.format(row.length)}`,
+      `${count.format(done)}/${count.format(row.length)} complete`));
+    heading.append(index, progress);
     canvas.append(lane, heading);
     const cards = row.map((node, row) => {
       positions.set(node.id, { node, position: { wave, row } });
@@ -191,25 +221,23 @@ export function renderDagGraph(waves: DagWaves, modelOf: (node: DagNode) => Node
         if (route.hasChildNodes()) route.append(" · ");
         route.append(`${kind}: `, executionText(id, "ltr"));
       }
-      if (!route.hasChildNodes()) route.append(tr("类型未报告", "Type not reported"));
-      const modelText = model.value ? `${model.label}: ${model.value}` : model.label;
       const reasoning = el("span", "dag-graph-node-reasoning");
-      reasoning.toggleAttribute("data-unreported", !model.reasoning);
-      reasoning.append(el("span", "dag-graph-thinking-label", tr("思考：", "Thinking: ")),
-        model.reasoning ? executionText(model.reasoning, "ltr") : el("span", "dag-graph-thinking-empty", tr("未报告", "Not reported")));
-      card.title = [dagNodeLabel(node), route.textContent, modelText, reasoning.textContent].join("\n");
+      if (model.reasoning) reasoning.append(el("span", "dag-graph-thinking-label", tr("思考：", "Thinking: ")), executionText(model.reasoning, "ltr"));
+      const modelText = model.value ? `${model.label}: ${model.value}` : "";
+      card.title = [dagNodeLabel(node), route.textContent, modelText, reasoning.textContent].filter(Boolean).join("\n");
       card.addEventListener("click", event => openNode(node.id, card, event.detail > 0));
       const title = el("strong");
       title.append(executionText(dagNodeLabel(node)));
       const reading = el("span", "dag-graph-node-model");
-      reading.append(model.value ? `${model.label}: ` : model.label);
-      if (model.value) reading.append(executionText(model.value, "ltr"));
-      card.append(title, el("span", "dag-graph-node-status", state ?? tr("状态未知", "Unknown")), route, reading, reasoning);
+      if (model.value) reading.append(`${model.label}: `, executionText(model.value, "ltr"));
+      card.append(title, el("span", "dag-graph-node-status", state ?? tr("状态未知", "Unknown")));
+      if (route.hasChildNodes()) card.append(route);
+      if (model.value) card.append(reading);
+      if (model.reasoning) card.append(reasoning);
       canvas.append(card);
-      const compactHeight = unit * (20 + (route.querySelector("bdi") ? 3 : 0) + (model.value ? 3 : 0));
-      return { node, card, compactHeight };
+      return { node, card };
     });
-    return { lane, heading, cards };
+    return { lane, heading, index, progress, cards };
   });
 
   const svg = document.createElementNS(svgNS, "svg");
@@ -268,96 +296,190 @@ export function renderDagGraph(waves: DagWaves, modelOf: (node: DagNode) => Node
     svg.append(...background, ...foreground);
   }
 
-  let compactWidth = 0;
+  let canvasWidth = 0;
+  let headingBands: readonly { left: number; width: number; title: number; full: number }[] = [];
   let headingPorts: readonly (readonly number[])[] = [];
-  function placeCompactHeadings() {
-    if (!compactWidth || map.hasAttribute("data-wide")) return;
-    const px = canvas.getBoundingClientRect().width / compactWidth;
-    if (!px || !map.clientWidth) return;
-    const leading = map.scrollLeft / px + inset;
-    const trailing = Math.min(compactWidth, (map.scrollLeft + map.clientWidth) / px) - unit;
+  function placeHeadings() {
+    const plot = canvas.getBoundingClientRect();
+    const px = plot.width / canvasWidth;
+    if (!canvasWidth || !px || !map.clientWidth) return;
+    const leading = (map.getBoundingClientRect().left + map.clientLeft - plot.left) / px;
+    const trailing = leading + map.clientWidth / px - unit;
+    if (map.hasAttribute("data-horizontal")) {
+      columns.forEach(({ heading }, wave) => {
+        const band = headingBands[wave];
+        if (!band) return;
+        const left = Math.max(band.left, leading + unit);
+        const width = Math.max(0, Math.min(band.left + band.width, trailing) - left);
+        heading.style.left = scale(left);
+        heading.style.width = scale(width);
+        heading.toggleAttribute("data-occluded", width < band.title);
+        heading.toggleAttribute("data-hide-progress", width < band.full);
+      });
+      return;
+    }
     const clearance = 2 * unit;
-    const offsets = columns.map(({ heading }, wave) => {
-      const width = heading.offsetWidth / px;
-      let left = leading;
+    columns.forEach(({ heading }, wave) => {
+      const band = headingBands[wave];
+      if (!band) return;
       // Paths enter the title band vertically. Keep its label in the first
       // visible space between those fixed approach ports, never over the ink.
-      for (const port of headingPorts[wave] ?? []) {
-        if (left + width <= port - clearance) break;
-        left = Math.max(left, port + clearance);
-      }
-      return (left + width <= trailing ? left : leading) - inset;
+      const place = (width: number) => {
+        const extendedInset = inset - (width - band.title);
+        let left = extendedInset >= leading + unit ? extendedInset : Math.max(inset, leading + unit);
+        for (const port of headingPorts[wave] ?? []) {
+          if (left + width <= port - clearance) break;
+          left = Math.max(left, port + clearance);
+        }
+        return left;
+      };
+      const fullLeft = place(band.full);
+      const fullFits = fullLeft + band.full <= trailing;
+      const left = fullFits ? fullLeft : place(band.title);
+      heading.style.translate = `${scale(left - inset)} 0`;
+      heading.toggleAttribute("data-hide-progress", !fullFits);
+      heading.toggleAttribute("data-occluded", left + band.title > trailing);
     });
-    columns.forEach(({ heading }, wave) => { heading.style.translate = `${scale(offsets[wave] ?? 0)} 0`; });
   }
   let headingScroll = 0;
   map.addEventListener("scroll", () => {
     if (map.scrollLeft === headingScroll) return;
     headingScroll = map.scrollLeft;
-    placeCompactHeadings();
+    placeHeadings();
   }, { passive: true });
-  const headingSize = new ResizeObserver(placeCompactHeadings);
-  headingSize.observe(map);
 
-  function setWide(wide: boolean) {
-    map.toggleAttribute("data-wide", wide);
-    const cardWidth = (wide ? 58 : 36) * unit;
-    const cardHeight = 32 * unit;
-    const compactHeights = new Map<number, number>();
-    if (!wide) {
-      // Apply all widths before measuring so the facts wrap exactly as rendered.
-      for (const { cards } of columns) for (const { card } of cards) {
-        card.style.width = scale(cardWidth);
-        card.style.height = "";
-      }
-      for (const { cards } of columns) for (const { node, card, compactHeight } of cards) {
-        const { width, height } = card.getBoundingClientRect();
-        compactHeights.set(node.id, width && height ? height * cardWidth / width : compactHeight);
-      }
+  const compactCardWidth = 36 * unit;
+  const expandedCardWidth = 58 * unit;
+  const expandedCardHeight = 32 * unit;
+  const gap = 4 * unit;
+  const verticalGap = 11 * unit;
+  const previewGap = 6 * unit;
+  const compactHeading = 5 * unit;
+  const expandedHeading = 11 * unit;
+  const incoming = new Map<number, number>();
+  for (const { to } of edges) incoming.set(to, (incoming.get(to) ?? 0) + 1);
+  const denseInlet = (id: number) => (incoming.get(id) ?? 0) > 4;
+  const compactHeadingHeights = waves.map(wave => compactHeading + (wave.some(node => denseInlet(node.id)) ? 3 * unit : 0));
+  const tallest = Math.max(...waves.map(wave => wave.length));
+  const lanePitch = Math.min(3 * unit, 16 * unit / Math.max(1, laneCount));
+  const laneSize = laneCount * lanePitch;
+  const span = (count: number, size: number, gutter: number) => count * (size + gutter) - gutter;
+  const compactHeights = new Map<number, ReadonlyMap<number, number>>();
+  let measuredUnit = 0;
+  let previousLayout = "";
+
+  function measureCompactCards(width: number, px: number) {
+    const cached = compactHeights.get(width);
+    if (cached) return cached;
+    map.removeAttribute("data-horizontal");
+    const heights = new Map<number, number>();
+    for (const { cards } of columns) for (const { card } of cards) {
+      card.style.width = scale(width);
+      card.style.height = "";
     }
-    const gap = 4 * unit;
-    const waveGap = 11 * unit;
-    const headingHeight = (wide ? 11 : 5) * unit;
-    const tallest = Math.max(...waves.map(wave => wave.length));
-    const rowWidth = (cards: number) => cards * (cardWidth + gap) - gap;
+    for (const { cards } of columns) for (const { node, card } of cards) {
+      heights.set(node.id, card.getBoundingClientRect().height / px);
+    }
+    compactHeights.set(width, heights);
+    return heights;
+  }
+
+  function fit() {
+    if (!map.offsetWidth) return;
+    const style = getComputedStyle(map);
+    const px = parseFloat(style.getPropertyValue("--s1")) * parseFloat(getComputedStyle(document.documentElement).fontSize) / unit;
+    const expanded = map.hasAttribute("data-wide");
+    // The inspector can reveal a detail pane without changing the selected
+    // card's layout or saved scroll coordinates. Only the visible crop changes.
+    const workspaceWidth = expanded ? map.parentElement?.clientWidth ?? map.offsetWidth : map.offsetWidth;
+    const availableWidth = Math.floor((workspaceWidth - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth)) / px);
+    const availableHeight = parseFloat(style.maxBlockSize) / px;
+    const layout = `${expanded}:${availableWidth}:${availableHeight}:${px}`;
+    if (layout === previousLayout) {
+      placeHeadings();
+      return;
+    }
+    previousLayout = layout;
+    const { scrollLeft, scrollTop } = map;
+    if (measuredUnit !== px) {
+      measuredUnit = px;
+      compactHeights.clear();
+    }
+    const verticalHeights = measureCompactCards(compactCardWidth, px);
+    const compactHeight = Math.max(...verticalHeights.values());
+    const verticalWidth = 2 * inset + span(tallest, compactCardWidth, gap);
+    const verticalHeight = 2 * inset + (waves.length - 1) * verticalGap + columns.reduce((sum, { cards }, wave) =>
+      sum + (compactHeadingHeights[wave] ?? compactHeading) +
+        Math.max(...cards.map(({ node }) => verticalHeights.get(node.id) ?? compactHeight)), 0);
+    const baseGap = expanded ? verticalGap : previewGap;
+    const previewWidth = Math.min(compactCardWidth, Math.floor((availableWidth - span(waves.length, 0, baseGap) - 2 * inset) / waves.length));
+    const previewFits = waves.length > 1 && previewWidth >= 33 * unit;
+    const horizontalHeights = !expanded && previewFits ? measureCompactCards(previewWidth, px) : verticalHeights;
+    const cardHeight = expanded ? expandedCardHeight : Math.max(...horizontalHeights.values());
+    const cardWidth = expanded ? expandedCardWidth : previewWidth;
+    const headingHeight = expanded ? expandedHeading : compactHeading;
+    const horizontalWidth = 2 * inset + span(waves.length, cardWidth, baseGap);
+    const horizontalHeight = 2 * inset + headingHeight + laneSize + span(tallest, cardHeight, gap);
+    // Compare scroll in viewport lengths. Very short inspectors can't show
+    // several cards in either direction; don't let their height dominate.
+    const overflow = (width: number, height: number) => Math.max(0, width - availableWidth) / availableWidth +
+      Math.max(0, height - availableHeight) / Math.max(availableHeight, 3 * expandedCardHeight);
+    const horizontal = waves.length > 1 && (expanded
+      ? overflow(horizontalWidth, horizontalHeight) <= overflow(verticalWidth, verticalHeight) + 2 * cardWidth / availableWidth
+      : previewFits && horizontalHeight < verticalHeight);
+    map.toggleAttribute("data-horizontal", horizontal);
+    // On a roomy expanded canvas, use some of the spare space to separate the
+    // waves. Keep the bend shoulders fixed so bypasses still clear neighbor cards.
+    const extraGap = expanded && horizontal
+      ? Math.max(0, Math.min(baseGap, (availableWidth - horizontalWidth) / (waves.length - 1))) : 0;
+    const waveGap = horizontal ? baseGap + extraGap : verticalGap;
+    const rowWidth = (count: number) => span(count, compactCardWidth, gap);
     const originWidth = rowWidth(Math.min(tallest, 2));
-    // Dense runs keep a bounded routing band instead of pushing the cards off-screen.
-    const lanePitch = Math.min(3 * unit, 16 * unit / Math.max(1, laneCount));
-    const laneSize = laneCount * lanePitch;
-    const ports = portOffsets(edges, wide ? cardHeight : cardWidth, unit);
+    const offsets = horizontal || verticalWidth <= availableWidth
+      ? balancedOffsets(waves, edges, (horizontal ? cardHeight : compactCardWidth) + gap) : undefined;
+    const portHeight = expanded ? expandedCardHeight : Math.min(...horizontalHeights.values());
+    const firstOffsetLimit = Math.max(0, availableHeight - 2 * inset - headingHeight - laneSize - cardHeight);
+    const ports = portOffsets(edges, horizontal ? portHeight : compactCardWidth, unit);
     const boxes = new Map<number, { x: number; y: number; height: number; waveBottom: number }>();
-    const columnHeight = laneSize + tallest * (cardHeight + gap) - gap;
+    const headingLefts: number[] = [];
     let compactY = inset;
     for (const [wave, { lane, heading, cards }] of columns.entries()) {
-      const waveX = inset + (wide ? wave * (cardWidth + waveGap) : 0);
-      const waveY = wide ? inset : compactY;
-      const waveBottom = wide ? 0 : waveY + headingHeight +
-        Math.max(...cards.map(({ node, compactHeight }) => compactHeights.get(node.id) ?? compactHeight));
+      const waveX = inset + (horizontal ? wave * (cardWidth + waveGap) : 0);
+      const waveY = horizontal ? inset : compactY;
+      const compactBandHeight = compactHeadingHeights[wave] ?? compactHeading;
+      const waveBottom = horizontal ? 0 : waveY + compactBandHeight +
+        Math.max(...cards.map(({ node }) => verticalHeights.get(node.id) ?? compactHeight));
+      headingLefts.push(waveX);
       heading.style.left = scale(waveX);
       heading.style.top = scale(waveY);
-      heading.style.width = wide ? scale(cardWidth) : "";
-      if (wide) {
-        heading.style.translate = "";
-        lane.style.left = scale(waveX);
-        lane.style.top = scale(waveY + headingHeight);
-        lane.style.width = scale(cardWidth);
-        lane.style.height = scale(columnHeight);
-      }
-      for (const [index, { node, card, compactHeight }] of cards.entries()) {
-        const x = waveX + (wide ? 0 : Math.max(0, (originWidth - rowWidth(cards.length)) / 2) + index * (cardWidth + gap));
-        const y = waveY + headingHeight + (wide ? laneSize + index * (cardHeight + gap) : 0);
-        const height = wide ? cardHeight : compactHeights.get(node.id) ?? compactHeight;
+      heading.style.width = horizontal ? scale(cardWidth) : "";
+      heading.style.translate = "";
+      heading.removeAttribute("data-occluded");
+      heading.removeAttribute("data-hide-progress");
+      let laneTop = Infinity, laneBottom = 0;
+      for (const [index, { node, card }] of cards.entries()) {
+        const offset = offsets?.get(node.id) ??
+          Math.max(0, (originWidth - rowWidth(cards.length)) / 2) + index * (compactCardWidth + gap);
+        const height = horizontal ? (expanded ? cardHeight : horizontalHeights.get(node.id) ?? cardHeight)
+          : verticalHeights.get(node.id) ?? compactHeight;
+        const x = waveX + (horizontal ? 0 : offset);
+        const y = horizontal ? waveY + headingHeight + laneSize + (cardHeight - height) / 2 +
+          Math.min(offset, firstOffsetLimit + index * (cardHeight + gap)) : waveY + compactBandHeight;
         boxes.set(node.id, { x, y, height, waveBottom });
         card.style.left = scale(x);
         card.style.top = scale(y);
-        if (wide) {
-          card.style.width = scale(cardWidth);
-          card.style.height = scale(height);
-        }
+        card.style.width = scale(horizontal ? cardWidth : compactCardWidth);
+        card.style.height = horizontal && expanded ? scale(height) : "";
+        laneTop = Math.min(laneTop, y);
+        laneBottom = Math.max(laneBottom, y + height);
       }
-      if (!wide) compactY = waveBottom + waveGap;
+      if (horizontal) {
+        lane.style.left = scale(waveX);
+        lane.style.top = scale(laneTop);
+        lane.style.width = scale(cardWidth);
+        lane.style.height = scale(laneBottom - laneTop);
+      } else compactY = waveBottom + waveGap;
     }
-    const waveWidth = rowWidth(tallest);
     const compactPorts = columns.map((): number[] => []);
     for (const edge of edges) {
       const from = boxes.get(edge.from), to = boxes.get(edge.to);
@@ -365,27 +487,36 @@ export function renderDagGraph(waves: DagWaves, modelOf: (node: DagNode) => Node
       if (!from || !to || startPort === undefined || endPort === undefined) continue;
       const track = lanes.get(edge);
       let d: string;
-      if (wide) {
-        const x = from.x + cardWidth, y = from.y + startPort;
-        const end = to.x - unit, top = to.y + endPort;
+      if (horizontal) {
+        const x = from.x + cardWidth, y = from.y + startPort + (from.height - portHeight) / 2;
+        const end = to.x - unit, top = to.y + endPort + (to.height - portHeight) / 2;
         const middle = (x + end) / 2;
-        const shoulder = waveGap - 2 * unit;
+        const shoulder = baseGap - 2 * unit;
         if (track === undefined) d = `M${x} ${y} C${middle} ${y} ${middle} ${top} ${end} ${top}`;
         else {
           const lane = inset + headingHeight + (track + .5) * lanePitch;
-          d = `M${x} ${y} C${x + gap} ${y} ${x + shoulder - gap} ${lane} ${x + shoulder} ${lane}` +
-            ` H${end - shoulder} C${end - shoulder + gap} ${lane} ${end - gap} ${top} ${end} ${top}`;
+          const bend = Math.min(gap, shoulder / 2);
+          d = `M${x} ${y} C${x + bend} ${y} ${x + shoulder - bend} ${lane} ${x + shoulder} ${lane}` +
+            ` H${end - shoulder} C${end - shoulder + bend} ${lane} ${end - bend} ${top} ${end} ${top}`;
         }
       } else {
         const x = from.x + startPort, y = from.y + from.height;
         const end = to.y - unit, left = to.x + endPort;
-        const approach = end - headingHeight;
-        const enter = to.y - headingHeight - waveGap;
+        const compactBandHeight = compactHeadingHeights[edge.destination.wave] ?? compactHeading;
+        const approach = end - compactBandHeight;
+        const enter = to.y - compactBandHeight - waveGap;
         const middle = (enter + approach) / 2;
+        // A dense fan-in runs through a narrower corridor across the heading
+        // row, then fans into its full set of arrow ports below the text.
+        const center = to.x + compactCardWidth / 2;
+        const headingPort = denseInlet(edge.to) ? center + (left - center) / 2 : left;
+        const split = to.y - compactBandHeight + 4 * unit;
+        const tail = headingPort === left ? ` V${end}`
+          : ` V${split} C${headingPort} ${split + unit} ${left} ${end - 2 * unit} ${left} ${end - unit} V${end}`;
         // The gutter and adjacent sources use the same y curve, in port
         // order, before entering the reserved vertical approach band.
-        const inlet = (origin: number) => ` C${origin} ${middle} ${left} ${middle} ${left} ${approach} V${end}`;
-        compactPorts[edge.destination.wave]?.push(left);
+        const inlet = (origin: number) => ` C${origin} ${middle} ${headingPort} ${middle} ${headingPort} ${approach}${tail}`;
+        compactPorts[edge.destination.wave]?.push(headingPort);
         const start = `M${x} ${y}${y === from.waveBottom ? "" : ` V${from.waveBottom}`}`;
         if (track === undefined) d = start + inlet(x);
         else {
@@ -399,19 +530,29 @@ export function renderDagGraph(waves: DagWaves, modelOf: (node: DagNode) => Node
       }
       edge.path.setAttribute("d", d);
     }
-    const width = 2 * inset + (wide ? waves.length * (cardWidth + waveGap) - waveGap : waveWidth);
-    const height = inset + (wide ? inset + headingHeight + columnHeight : compactY - waveGap);
+    const width = horizontal ? 2 * inset + span(waves.length, cardWidth, waveGap) : verticalWidth;
+    const height = horizontal ? horizontalHeight : verticalHeight;
     canvas.style.width = scale(width);
     canvas.style.height = scale(height);
     svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-    if (!wide) {
-      compactWidth = width;
-      headingPorts = compactPorts.map(ports => ports.sort((a, b) => a - b));
-      headingScroll = map.scrollLeft;
-      placeCompactHeadings();
-    }
+    canvasWidth = width;
+    headingPorts = compactPorts.map(ports => ports.sort((a, b) => a - b));
+    headingBands = columns.map(({ heading, index, progress }, wave) => {
+      const style = getComputedStyle(heading);
+      const padding = (parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)) / px;
+      const title = Math.ceil(index.getBoundingClientRect().width / px + padding);
+      const full = expanded ? title + Math.ceil(progress.getBoundingClientRect().width / px + parseFloat(style.columnGap) / px) : title;
+      return { left: headingLefts[wave] ?? inset, width: cardWidth, title, full };
+    });
+    map.scrollTo({ left: scrollLeft, top: scrollTop, behavior: "instant" });
+    headingScroll = map.scrollLeft;
+    placeHeadings();
   }
-  return { map, setWide, highlightEdges, fitCompact: () => {
-    if (!map.hasAttribute("data-wide")) setWide(false);
+
+  const size = new ResizeObserver(fit);
+  size.observe(map);
+  return { map, highlightEdges, fitCompact: fit, setWide: (wide: boolean) => {
+    map.toggleAttribute("data-wide", wide);
+    fit();
   } };
 }

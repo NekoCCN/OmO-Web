@@ -126,11 +126,7 @@ function page(view: Bun.WebView, width: number) {
   const chooseDirectory = async () => {
     await nav();
     await click("#cli-history-button");
-    await view.evaluate(`(() => {
-      const directory = document.querySelector("#cli-history-directory");
-      directory.value = ${JSON.stringify(cwd)};
-      directory.dispatchEvent(new Event("change", { bubbles: true }));
-    })()`);
+    await click(`#cli-history-tree button[data-directory=${JSON.stringify(cwd)}]`);
   };
   return {
     visible, click, chooseDirectory,
@@ -188,7 +184,8 @@ for (const width of [1440, 390]) {
       await p.visible("#messages article", historyMessage.content);
       await p.chooseDirectory();
       await p.visible(`#cli-history-web-list button[data-session="${bookmarkId}"]`);
-      expect(await view.evaluate('document.querySelector("#cli-history-list").textContent')).not.toContain(row.name);
+      await p.visible(`#cli-history-list button[data-history="${historyId}"]`, row.name);
+      await p.visible(`#cli-history-list button[data-history="${historyId}"] .cli-history-linked`, "已关联 Web");
       await p.click(`#cli-history-web-list button[data-session="${bookmarkId}"]`);
       await p.visible("#composer-shell #prompt");
       expect(await view.evaluate('document.querySelector("#session-list .session-link[aria-current=true]").dataset.session')).toBe(bookmarkId);

@@ -65,6 +65,8 @@ body {
 a { display: inline-flex; align-items: center; min-block-size: 2.75rem; color: var(--accent); font-size: .875rem; }
 h1 { margin: 0; font-size: clamp(1.5rem, 4vw, 1.875rem); line-height: 1.2; letter-spacing: -.02em; }
 .login-intro { margin: .5rem 0 1.5rem; color: var(--muted); }
+.login-intro:empty { display: none; }
+.login-intro:empty + form { margin-block-start: 1.5rem; }
 form { display: grid; gap: .5rem; }
 label { font-weight: 600; }
 input, button { font: inherit; }

@@ -596,11 +596,7 @@ test.skipIf(!chromium)("retryable EOFs let the opening snapshot render before re
     const row = `#session-list .session-link[data-session="${id}"]`;
     const openBookmark = async (sessionId: string) => {
       await view.click("#cli-history-button");
-      await view.evaluate(`(() => {
-        const directory = document.querySelector("#cli-history-directory");
-        directory.value = ${JSON.stringify(cwd)};
-        directory.dispatchEvent(new Event("change", { bubbles: true }));
-      })()`);
+      await view.click(`#cli-history-tree button[data-directory=${JSON.stringify(cwd)}]`);
       const bookmark = `#cli-history-web-list .session-link[data-session="${sessionId}"]`;
       await visible(view, bookmark);
       await view.click(bookmark);

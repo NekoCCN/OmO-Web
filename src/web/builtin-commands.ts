@@ -37,13 +37,13 @@ export const BUILTIN_COMMANDS: readonly BuiltinEntry[] = [
   { name: "compact", invocation: "/compact", label: tr("压缩上下文", "Compact context"), description: tr(`手动压缩上下文（指示可选，最长 ${compactLimit} 字）。`,
     `Compact context manually. Optional instructions can be up to ${compactLimit} characters.`) },
   { name: "settings", invocation: "/settings", label: tr("会话设置", "Session settings"),
-    description: tr("打开当前会话的运行设置；全局配置请在本机终端修改。", "Open this session's run settings. Change global configuration in the local terminal.") },
+    description: tr("打开会话设置。", "Open session settings.") },
   { name: "setting", invocation: "/setting", label: tr("会话设置（别名）", "Session settings (alias)"),
     description: tr("与 /settings 相同。", "Alias for /settings.") },
   { name: "model", invocation: "/model", label: tr("模型", "Model"), description: tr("切换本会话模型。", "Change the model for this session only.") },
-  { name: "thinking", invocation: "/thinking", label: tr("思考档位", "Thinking level"), description: tr("设置思考档位（可选；档位按实际可选值校验）。", "Set an available thinking level.") },
-  { name: "reasoning", invocation: "/reasoning", label: tr("推理状态", "Reasoning status"), description: tr("查看当前模型是否启用推理。持久设置在本机修改。", "Check whether reasoning is enabled for the current model. Change persistent settings in the native client.") },
-  { name: "efforts", invocation: "/efforts", label: tr("原生推理档位", "Native reasoning levels"), description: tr("查看当前档和原生可用档位。持久设置在本机修改。", "View the current level and available native levels. Change persistent settings in the native client.") },
+  { name: "thinking", invocation: "/thinking", label: tr("思考档位", "Thinking level"), description: tr("设置思考档位。", "Set the thinking level.") },
+  { name: "reasoning", invocation: "/reasoning", label: tr("推理状态", "Reasoning status"), description: tr("查看当前模型的推理状态。", "Show the current model's reasoning status.") },
+  { name: "efforts", invocation: "/efforts", label: tr("原生推理档位", "Native reasoning levels"), description: tr("查看当前档和可用档位。", "Show the current and available levels.") },
   { name: "fast", invocation: "/fast", label: tr("极速模式", "Fast mode"), description: tr("切换极速模式（开、关或不带参数切换；只影响当前模型）。", "Set fast mode to on or off, or omit the argument to toggle it. Applies only to the current model.") },
   { name: "copy", invocation: "/copy", label: tr("复制", "Copy"), description: tr("复制上一条助手消息。", "Copy the last assistant message.") },
 ] as const;
@@ -53,13 +53,13 @@ type TuiOnlyName = (typeof terminalOnlyCommands)[number];
 
 const terminalReasons = {
   account: tr("涉及本机 OmO 的账号或凭据。", "Uses local OmO accounts or credentials."),
-  settings: tr("涉及 Native 配置或重载，不由 Web 命令入口处理。", "Uses native configuration or reload controls not handled by Web commands."),
+  settings: tr("需要原生配置或重载。", "Requires Native configuration or reload."),
   terminal: tr("依赖原生终端界面或命令上下文。", "Needs the native terminal UI or command context."),
-  history: tr("搜索跨会话历史，不限于当前会话。", "Searches history across sessions, outside the current session."),
+  history: tr("搜索跨会话历史。", "Searches across sessions."),
   transfer: tr("涉及会话导入、导出、分享或跨设备访问。", "Imports, exports, shares, or accesses sessions across devices."),
-  task: tr("会取消原生子代理任务；Web 仅提供查看。", "Cancels a native subagent task; Web only provides inspection."),
+  task: tr("请在本机终端运行此子代理命令。", "Run this subagent command in the local terminal."),
   memory: tr("访问或更改原生长期记忆仓库或编译状态。", "Accesses or changes native long-term memory or its compilation state."),
-  runtime: tr("涉及原生运行控制或主机工具，不是会话内只读操作。", "Uses native runtime controls or host tools, not a session-local read."),
+  runtime: tr("需要原生运行控制或主机工具。", "Requires Native runtime controls or host tools."),
   support: tr("需要 Native 的反馈提交界面。", "Needs the native feedback interface."),
 } satisfies Record<keyof typeof terminalCommandGroups, string>;
 

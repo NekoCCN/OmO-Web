@@ -4,34 +4,60 @@ import { tr } from "./locale.ts";
 
 const storageKey = "omo-web-open-sessions";
 
-function restoreOpened(): Set<string> {
-  try {
-    const stored = sessionStorage.getItem(storageKey);
-    const ids: unknown = stored ? JSON.parse(stored) : [];
-    return new Set(list(ids).filter((id): id is string => typeof id === "string" && id.length > 0));
-  } catch (error) {
-    if (!(error instanceof DOMException || error instanceof SyntaxError)) throw error;
-    return new Set();
+function readEntries(stored: string | null, opened: Map<string, Session | undefined>): void {
+  const entries: unknown = stored ? JSON.parse(stored) : [];
+  for (const entry of list(entries)) {
+    if (typeof entry === "string" && entry && !opened.has(entry)) opened.set(entry, undefined);
+    else if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      const value = entry as Record<string, unknown>;
+      if (typeof value.id !== "string" || !value.id || typeof value.cwd !== "string" ||
+        typeof value.name !== "string" || typeof value.updatedAt !== "number" || typeof value.archived !== "boolean") continue;
+      if (!opened.get(value.id)) opened.set(value.id, {
+        id: value.id, cwd: value.cwd, name: value.name, updatedAt: value.updatedAt, archived: value.archived,
+        active: false, running: false, settled: false,
+      });
+    }
   }
 }
 
-function railIcon(name: "browse" | "close"): SVGSVGElement {
+function restoreOpened(): Map<string, Session | undefined> {
+  const opened = new Map<string, Session | undefined>();
+  for (const key of ["localStorage", "sessionStorage"] as const) {
+    try {
+      const storage = window[key];
+      readEntries(storage.getItem(storageKey), opened);
+    } catch (error) {
+      if (!(error instanceof DOMException || error instanceof SyntaxError)) throw error;
+    }
+  }
+  return opened;
+}
+
+function railIcon(name: "browse" | "close" | "pause"): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";
   const icon = document.createElementNS(ns, "svg");
   icon.setAttribute("viewBox", "0 0 24 24");
   icon.setAttribute("fill", "currentColor");
   icon.setAttribute("aria-hidden", "true");
   icon.setAttribute("focusable", "false");
-  const use = document.createElementNS(ns, "use");
-  use.setAttribute("href", `/icons.svg#${name}`);
-  icon.append(use);
+  if (name === "pause") {
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", "M7 5h4v14H7zm6 0h4v14h-4z");
+    icon.append(path);
+  } else {
+    const use = document.createElementNS(ns, "use");
+    use.setAttribute("href", `/icons.svg#${name}`);
+    icon.append(use);
+  }
   return icon;
 }
 
 type Row = {
   readonly item: HTMLLIElement;
   readonly open: HTMLButtonElement;
+  readonly pause: HTMLButtonElement;
   readonly close: HTMLButtonElement;
+  readonly retry: HTMLButtonElement;
   readonly name: HTMLSpanElement;
   readonly status: HTMLElement;
   readonly error: HTMLElement;
@@ -48,11 +74,14 @@ type Directory = {
   readonly label: string;
   readonly sessions: readonly Session[];
 };
-export type RailCloseState = { readonly status: "pending" } | { readonly status: "failed"; readonly error: string };
+export type RailCloseState = { readonly status: "pending"; readonly remove: boolean } | { readonly status: "failed"; readonly error: string };
 
 export function sessionRail(host: HTMLElement, controls: {
   readonly open: (id: string) => void;
+  readonly pause: (id: string) => void;
   readonly close: (id: string) => void;
+  readonly retry: (id: string) => void;
+  readonly changed: () => void;
   readonly fallback: HTMLInputElement;
 }) {
   const opened = restoreOpened();
@@ -60,11 +89,37 @@ export function sessionRail(host: HTMLElement, controls: {
   const groups = new Map<string, Group>();
   const rows = new Map<string, Row>();
   let serial = 0;
+  let durable = true;
 
   function save(): void {
-    try { sessionStorage.setItem(storageKey, JSON.stringify([...opened])); }
-    catch (error) { if (!(error instanceof DOMException)) throw error; }
+    try {
+      localStorage.setItem(storageKey, JSON.stringify([...opened].map(([id, session]) => session
+        ? { id, name: session.name, cwd: session.cwd, updatedAt: session.updatedAt, archived: session.archived } : id)));
+      durable = true;
+      sessionStorage.removeItem(storageKey);
+    }
+    catch (error) {
+      if (!(error instanceof DOMException)) throw error;
+      durable = false;
+    }
   }
+  function synchronize(): void {
+    if (!durable) return;
+    try {
+      const next = new Map<string, Session | undefined>();
+      readEntries(localStorage.getItem(storageKey), next);
+      opened.clear();
+      for (const [id, session] of next) opened.set(id, session);
+    } catch (error) {
+      if (!(error instanceof DOMException || error instanceof SyntaxError)) throw error;
+    }
+  }
+  save();
+  window.addEventListener("storage", event => {
+    if (event.key !== storageKey && event.key !== null) return;
+    synchronize();
+    controls.changed();
+  });
 
   function setFolded(group: Group, collapsed: boolean): void {
     group.toggle.setAttribute("aria-expanded", String(!collapsed));
@@ -105,27 +160,38 @@ export function sessionRail(host: HTMLElement, controls: {
   function createRow(id: string): Row {
     const item = el("li", "session-rail-row");
     const open = button("", () => controls.open(id), "button--quiet session-link");
+    const pause = button("", () => {
+      if (!pause.hasAttribute("aria-disabled")) controls.pause(id);
+    }, "button--quiet session-rail-pause");
     const close = button("", () => {
       if (!close.hasAttribute("aria-disabled")) controls.close(id);
     }, "button--quiet session-rail-close");
     const name = el("span");
     const status = el("small");
     const error = el("p", "notice error small session-rail-close-error");
+    const retry = button(tr("重试", "Retry"), () => controls.retry(id), "button--quiet session-rail-retry");
+    retry.hidden = true;
     error.id = `rail-close-error-${++serial}`;
     error.hidden = true;
     item.dataset.sessionRow = id;
     open.dataset.session = id;
     close.dataset.closeSession = id;
+    close.dataset.removeSession = id;
+    pause.dataset.pauseSession = id;
     open.append(name, status);
+    pause.append(railIcon("pause"));
     close.append(railIcon("close"));
-    item.append(open, close, error);
-    const row = { item, open, close, name, status, error };
+    item.append(open, pause, close, error, retry);
+    const row = { item, open, pause, close, retry, name, status, error };
     rows.set(id, row);
     return row;
   }
 
   function render(directories: readonly Directory[], current: string | undefined,
-    presentation: (session: Session) => { readonly label: string; readonly close?: RailCloseState }): void {
+    presentation: (session: Session) => {
+      readonly label: string; readonly canPause: boolean; readonly retry: boolean;
+      readonly close?: RailCloseState; readonly error?: string;
+    }): void {
     const active = document.activeElement;
     const focused = active instanceof HTMLButtonElement && host.contains(active) ? active : undefined;
     const focusedDirectory = focused?.closest<HTMLElement>("[data-cwd]")?.dataset.cwd;
@@ -138,7 +204,7 @@ export function sessionRail(host: HTMLElement, controls: {
     for (const { cwd, label, sessions } of directories) {
       const group = groups.get(cwd) ?? createGroup(cwd);
       if (group.label.textContent !== label) group.label.textContent = label;
-      group.path.hidden = label === cwd;
+      group.path.hidden = !cwd || label === cwd;
       if (group.path.hidden) group.toggle.removeAttribute("aria-describedby");
       else group.toggle.setAttribute("aria-describedby", group.path.id);
       setFolded(group, folded.has(cwd));
@@ -150,17 +216,23 @@ export function sessionRail(host: HTMLElement, controls: {
         const row = rows.get(session.id) ?? createRow(session.id);
         if (row.name.textContent !== session.name) {
           row.name.textContent = row.open.title = session.name;
-          const title = tr(`关闭会话：${session.name}`, `Close session: ${session.name}`);
+          const title = tr(`从 Web 移除：${session.name}`, `Remove from Web: ${session.name}`);
           row.close.setAttribute("aria-label", title);
           row.close.title = title;
+          row.pause.setAttribute("aria-label", tr(`暂停会话：${session.name}`, `Pause session: ${session.name}`));
+          row.pause.title = tr("暂停会话", "Pause session");
         }
-        const { label, close } = presentation(session);
+        const { label, close, canPause, retry, error } = presentation(session);
         const pending = close?.status === "pending";
-        const status = pending ? tr("正在关闭…", "Closing…") : label;
+        const status = pending ? close.remove ? tr("正在移除…", "Removing…") : tr("正在暂停…", "Pausing…") : label;
         if (row.status.textContent !== status) row.status.textContent = status;
-        if (pending) row.close.setAttribute("aria-disabled", "true");
-        else row.close.removeAttribute("aria-disabled");
-        notice(row.error, close?.status === "failed" ? close.error : "");
+        row.pause.hidden = !canPause;
+        for (const control of [row.pause, row.close]) {
+          if (pending) control.setAttribute("aria-disabled", "true");
+          else control.removeAttribute("aria-disabled");
+        }
+        notice(row.error, close?.status === "failed" ? close.error : error);
+        row.retry.hidden = !retry || pending;
         if (row.error.hidden) row.close.removeAttribute("aria-describedby");
         else row.close.setAttribute("aria-describedby", row.error.id);
         if (session.id === current) row.open.setAttribute("aria-current", "true");
@@ -182,18 +254,26 @@ export function sessionRail(host: HTMLElement, controls: {
   return {
     has: (id: string) => opened.has(id),
     open(session: Session): void {
+      synchronize();
       folded.delete(session.cwd);
-      if (!opened.has(session.id)) { opened.add(session.id); save(); }
+      opened.set(session.id, session);
+      save();
     },
+    update(sessions: readonly Session[]): void {
+      synchronize();
+      let changed = false;
+      for (const session of sessions) if (opened.has(session.id)) {
+        opened.set(session.id, session);
+        changed = true;
+      }
+      if (changed) save();
+    },
+    entries: () => opened.entries(),
     remove(id: string): boolean {
+      synchronize();
       if (!opened.delete(id)) return false;
       save();
       return true;
-    },
-    retain(authorized: (id: string) => boolean): void {
-      const count = opened.size;
-      for (const id of opened) if (!authorized(id)) opened.delete(id);
-      if (opened.size !== count) save();
     },
     render,
   };

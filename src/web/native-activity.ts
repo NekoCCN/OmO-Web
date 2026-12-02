@@ -120,10 +120,10 @@ function renderTasks(tasks: readonly Wire[]): HTMLElement {
 }
 
 const unavailableReason: Readonly<Record<string, string>> = {
-  "no-agent-dir": tr("原生任务快照不可用：未配置原生配置目录，快照入口已关闭。", "Native task snapshots are disabled because no native configuration directory is set."),
-  "invalid-id": tr("原生任务快照不可用：会话标识无效，无法定位快照。", "Could not locate the native task snapshot: the session ID is invalid."),
-  "session-unavailable": tr("原生任务快照不可用：会话尚未接入引擎，请先恢复会话。", "Resume the session to connect it to the engine before reading its native task snapshot."),
-  "missing-projection": tr("原生任务快照不可用：原生暂无此会话的任务快照，并非读取失败。", "The native host has no task snapshot for this session. The read did not fail."),
+  "no-agent-dir": tr("请配置原生目录。", "Set the Native profile directory."),
+  "invalid-id": tr("会话标识无效。", "Invalid session ID."),
+  "session-unavailable": tr("请先恢复会话。", "Resume the session first."),
+  "missing-projection": tr("此会话暂无快照。", "No snapshot for this session."),
 };
 
 export function renderNativeActivity(data: Wire): HTMLElement {
@@ -145,10 +145,10 @@ export function renderNativeActivity(data: Wire): HTMLElement {
     return result;
   }
   const snapshot = [
-    tr(`快照时间：${timeText(data.updatedAt)}`, `Snapshot time: ${timeText(data.updatedAt)}`),
-    data.connected === undefined ? tr("工作区记录，非实时", "Workspace record · Not live")
-      : tr(`Herdr 快照，记录时${data.connected === true ? "已连接" : "未连接"}，非实时`,
-        `Herdr snapshot · ${data.connected === true ? "Connected" : "Not connected"} at capture · Not live`),
+    tr(`保存于 ${timeText(data.updatedAt)}`, `Saved ${timeText(data.updatedAt)}`),
+    data.connected === undefined ? tr("工作区快照", "Workspace snapshot")
+      : tr(`Herdr 快照 · ${data.connected === true ? "已连接" : "未连接"}`,
+        `Herdr snapshot · ${data.connected === true ? "Connected" : "Disconnected"}`),
   ].join(" · ");
   section.append(el("p", "small muted", snapshot));
   subtasks.append(el("p", "small muted", snapshot));

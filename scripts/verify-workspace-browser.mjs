@@ -64,8 +64,6 @@ try {
   const field = "#workspace-browser-path";
   const entries = "#workspace-browser-entries";
   const browse = "#workspace-browser-button";
-  const approve = "#workspace-browser-confirm";
-  const deny = "#workspace-browser-deny";
   const use = "#workspace-browser-use";
   const exists = selector => page.evaluate(selector => Boolean(document.querySelector(selector)?.getClientRects().length), selector);
   const value = selector => page.evaluate(selector => document.querySelector(selector).value, selector);
@@ -98,99 +96,42 @@ try {
   const clickChild = () => click(`${entries} button`, "child");
   await clickChild();
   await wait(entries, "child-notes.txt");
-  await click(use);
-  await wait(`${approve}:enabled`);
-  assert.deepEqual(await roots(), [approved], "A browsable child is not automatically a work directory");
-  await click(deny);
-  await wait(`${use}:enabled`);
-  assert.deepEqual(await roots(), [approved]);
-  assert(!await exists(approve));
-
+  assert.deepEqual(await roots(), [approved], "Browsing a child does not make it a session directory");
+  const beforeTyping = await page.evaluate(() => window.directoryRequests.length);
   await page.locator(field).fill(external);
-  await click(use);
-  await wait(`${approve}:enabled`);
-  await wait(panel, external);
-  assert.equal(await page.evaluate(() => document.activeElement.id), "workspace-browser-approval-title");
+  assert.equal(await page.evaluate(() => window.directoryRequests.length), beforeTyping, "Typing a path does not open or add it");
   assert(!await page.evaluate(() => document.querySelector("#workspace-browser-entries").textContent.includes("external-notes.txt")));
-  assert.deepEqual(await roots(), [approved], "Preparing an external path does not authorize it");
-  await capture("desktop-confirm");
-  await theme("dark");
-  await capture("desktop-confirm-dark");
-  await page.locator("#workspace-browser-approval-title").press("Tab");
-  assert(await page.evaluate(() => {
-    const deny = document.querySelector("#workspace-browser-deny");
-    return document.activeElement === deny && getComputedStyle(deny).outlineStyle === "solid";
-  }), "The first Tab focuses Deny visibly on desktop too");
-  await capture("desktop-confirm-keyboard");
-  await theme("light");
-  await omowright.emulate(page, { width: 320, height: 640, deviceScaleFactor: 1, mobile: true, hasTouch: true });
-  await page.locator("#workspace-browser-approval-title").press("Tab");
-  assert(await page.evaluate(() => {
-    const deny = document.querySelector("#workspace-browser-deny");
-    const confirm = document.querySelector("#workspace-browser-confirm");
-    return document.activeElement === deny && getComputedStyle(deny).outlineStyle === "solid" &&
-      confirm.getBoundingClientRect().height >= 44 && document.documentElement.scrollWidth === innerWidth;
-  }), "The first Tab from the approval heading focuses Deny visibly at 320px");
-  await capture("mobile-confirm");
-  await theme("dark");
-  await capture("mobile-confirm-dark");
-  await theme("light");
-  await omowright.emulate(page, "desktop-1440");
-  await click(deny);
-  await wait(`${use}:enabled`);
   assert.deepEqual(await roots(), [approved]);
-
-  await page.locator(field).fill(external);
+  await capture("desktop-session-directory");
   await click(use);
-  await wait(`${approve}:enabled`);
-  await click(approve);
   await wait("#cli-history-dialog[open]");
-  assert.equal(await value("#cli-history-directory"), external);
+  assert.equal(await page.evaluate(() => document.querySelector("#cli-history-tree [aria-expanded=true]")?.dataset.directory), external);
   await click("#cli-history-dialog [data-close]");
   await wait("#workspace-select");
   assert.equal(await value("#workspace-select"), "", "The directory handoff does not change the sidebar filter");
   assert.deepEqual(await roots(), [approved, external]);
   assert(!await exists(`${panel}[open]`));
   const previousWrites = await page.evaluate(() => window.directoryRequests);
-  assert.equal(previousWrites.filter(row => row.path === "/api/workspaces/confirm" && row.body.allow === false).length, 2);
   assert.equal(previousWrites.filter(row => row.path === "/api/workspaces/confirm" && row.body.allow === true).length, 1);
   assert.deepEqual(previousWrites.filter(row => row.path.startsWith("/api/sessions")), [], "Browsing switches view but opens no session");
 
-  // Browse-only consent through the explicit Browse/Open action: deny lists nothing,
-  // allow lists the subtree without changing workspaces or opening sessions.
-  const browsePanel = "#workspace-browser-browse-approval";
-  const browseConfirm = "#workspace-browser-browse-confirm";
-  const browseDeny = "#workspace-browser-browse-deny";
   await click(browse);
   await wait(panel);
   await page.locator(field).fill(browseOnly);
   await page.locator(field).press("Enter");
-  await wait(browsePanel, browseOnly);
-  assert.equal(await page.evaluate(() => document.activeElement.id), "workspace-browser-browse-title");
-  assert(!await page.evaluate(() => document.querySelector("#workspace-browser-entries").textContent.includes("browse-notes.txt")));
-  assert.deepEqual(await roots(), [approved, external], "Browse preparation lists nothing and adds no workspace");
-  await capture("desktop-browse-confirm");
+  await wait(entries, "browse-notes.txt");
+  assert(await assertNoContents(), "External browsing still lists names only");
+  assert(await page.evaluate(() => document.activeElement.id === "workspace-browser-current"),
+    "Focus reaches the opened directory");
+  await capture("desktop-external-browse");
   const browseRequests = await page.evaluate(() => window.directoryRequests);
-  assert(browseRequests.some(row => row.path === "/api/workspaces/prepare" && row.body.purpose === "browse"), "Browse consent uses the browse purpose");
-  await click(browseDeny);
-  await wait(`${field}:not(:disabled)`);
-  assert.deepEqual(await roots(), [approved, external], "Browse denial changes no workspace");
-  assert(!await exists(browsePanel));
-  await page.locator(field).fill(browseOnly);
-  await click("#workspace-browser-open:not(:disabled)");
-  await wait(browsePanel, browseOnly);
-  await click(browseConfirm);
-  await wait(entries, "browse-notes.txt");
-  assert.deepEqual(await roots(), [approved, external], "Browse approval never becomes a workspace");
-  assert(!await exists("#cli-history-dialog[open]"), "Browse approval opens no session dialog");
-  // Up from the browse root crosses the grant boundary and requests consent instead of listing.
+  assert(browseRequests.some(row => row.path === "/api/workspaces/prepare" && row.body.purpose === "browse"));
+  assert.deepEqual(await roots(), [approved, external], "Browsing does not add a session directory");
+  assert(!await exists("#cli-history-dialog[open]"), "Browsing does not open the session picker");
   await click("#workspace-browser-up:not(:disabled)");
-  await wait(browsePanel, root);
-  assert.deepEqual(await roots(), [approved, external], "Upward consent preparation changes nothing until allow");
-  await click(browseDeny);
-  await wait(`${field}:not(:disabled)`);
-  await wait(entries, "browse-notes.txt");
-  assert.equal(await value(field), browseOnly, "Canceling Up retains the previous directory");
+  await wait("#workspace-browser-current", root);
+  await wait(entries, "仅浏览目录");
+  assert.equal(await value(field), root, "Up opens the parent directly");
   assert.deepEqual(await roots(), [approved, external]);
   await page.locator(field).press("Escape");
   assert(!await exists(`${panel}[open]`));
@@ -226,7 +167,7 @@ try {
   await click("#session-list .session-link", "原工作区草稿");
   await wait("#prompt:enabled");
   assert.equal(await value("#prompt"), "这条草稿留在原工作区。");
-  console.log("WORKSPACE_FILE_BROWSER_OK approved files/child, exact grant, deny/allow, browse-only consent subtree, up consent, no auto-create, draft retained, 320px");
+  console.log("WORKSPACE_FILE_BROWSER_OK direct open and use, typed-path inert, names only, upward browse, distinct session scope, draft retained, 320px");
 } finally {
   try { await browser?.close(); } finally {
     try { await app?.stop(); } finally { await rm(root, { recursive: true, force: true }); }

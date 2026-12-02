@@ -101,7 +101,7 @@ function requestForm(request: Wire, submit: Submit): HTMLFormElement {
   const permission = Boolean(request.toolCallId) && method !== "question";
   const node = el("form", "request-form");
   const label = method === "question" ? tr("待回答问题", "Pending question")
-    : permission ? tr("工具批准", "Tool approval") : tr("等待你的决定", "Your response is needed");
+    : permission ? tr("工具请求", "Tool request") : tr("待回应", "Awaiting response");
   node.setAttribute("aria-label", label);
   node.dataset.method = method;
   const heading = el(title ? "p" : "h2", "request-kind", method === "question" ? tr("Agent 提问", "Agent question") : label);
@@ -137,7 +137,7 @@ function requestForm(request: Wire, submit: Submit): HTMLFormElement {
       await submit(requestId(request), answer);
     } catch (error) {
       const reason = error instanceof Error ? error.message : tr("发生未知错误", "Unknown error");
-      notice(status, tr(`未能提交：${reason}`, `Could not submit: ${reason}`));
+      notice(status, tr(`提交失败：${reason}`, `Submission failed: ${reason}`));
     } finally {
       sending = false;
       node.removeAttribute("aria-busy");
@@ -149,12 +149,12 @@ function requestForm(request: Wire, submit: Submit): HTMLFormElement {
   switch (method) {
     case "question": read = questionFields(fields, request); break;
     case "confirm":
-      actions.append(button(tr("不批准", permission ? "Deny" : "No"), () => void send({ confirmed: false })),
+      actions.append(button(permission ? tr("拒绝", "Deny") : tr("否", "No"), () => void send({ confirmed: false })),
         button(tr("确认", "Confirm"), () => void send({ confirmed: true })));
       break;
     case "select": {
       const select = el("select");
-      const placeholder = option(tr("请选择，不会自动批准", "Choose an option. Nothing is approved automatically."), "");
+      const placeholder = option(tr("请选择", "Choose an option"), "");
       placeholder.disabled = true;
       select.append(placeholder);
       for (const item of list(request.options)) {
@@ -184,7 +184,7 @@ function requestForm(request: Wire, submit: Submit): HTMLFormElement {
   }
   if (!isSecret) actions.append(button(tr("取消请求", "Cancel request"), () => void send({ cancelled: true }), "button--quiet"));
   if (read) {
-    const submitButton = el("button", "button", tr("提交回答", "Submit response"));
+    const submitButton = el("button", "button", tr("提交", "Submit"));
     submitButton.type = "submit";
     actions.append(submitButton);
   }

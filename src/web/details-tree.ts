@@ -32,7 +32,7 @@ const titles: Readonly<Record<string, string>> = {
   branch_summary: tr("分支摘要", "Branch summary"), model_change: tr("模型变更", "Model change"),
   thinking_level_change: tr("思考档变更", "Thinking level change"), custom: tr("会话记录", "Session entry"), session_info: tr("会话信息", "Session info"),
 };
-const staleMessage = tr("会话位置已变化，请重新读取会话树。", "The session position changed. Reload the session tree.");
+const staleMessage = tr("会话位置已变，请刷新。", "Session position changed. Refresh.");
 
 export function createDetailsTree(api: Api, path: string, visible: () => boolean, canNavigate: () => boolean,
   navigate: (id: string | null, leaf: string | null) => void) {
@@ -40,9 +40,8 @@ export function createDetailsTree(api: Api, path: string, visible: () => boolean
   root.id = "runtime-tree";
   const status = el("p", "small muted");
   status.setAttribute("role", "status");
-  const hint = el("p", "small muted", tr(
-    "仅显示已加载节点（最新在前），不代表完整分支。选择历史用户消息会载入输入框，不会发送。",
-    "Shows loaded entries (newest first), not the complete branch structure. Select a past user message to load it into the input box without sending it."));
+  const hint = el("p", "small muted", tr("最新节点在前。选择历史用户消息可填入草稿。",
+    "Newest entries first. Select a past user message to fill the draft."));
   const list = el("ul", "tree");
   const actions = el("div", "row");
   const older = button(tr("加载更早节点", "Load older"), () => { if (cursor) void load(cursor); });
@@ -75,10 +74,10 @@ export function createDetailsTree(api: Api, path: string, visible: () => boolean
   function render(): void {
     const focused = document.activeElement;
     status.textContent = message || (leaf !== undefined && !rows.size
-      ? leaf === null ? tr("没有可导航的会话节点。", "No session nodes to navigate.")
-        : tr("这一页没有列出活动节点。", "This page does not include the active node.")
+      ? leaf === null ? tr("无会话节点。", "No session entries.")
+        : tr("此页无活动节点。", "Active entry absent from this page.")
       : rows.size && leaf !== null && leaf !== undefined && !rows.has(leaf)
-        ? tr("活动节点不在已加载的记录中。", "The active node is not among the loaded entries.") : "");
+        ? tr("活动节点尚未加载。", "Active entry not loaded.") : "");
     status.classList.toggle("error", stale || error);
     status.hidden = !status.textContent;
     hint.hidden = !rows.size;

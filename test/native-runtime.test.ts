@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { projectTaskOutput } from "../src/native-runtime-task-output.ts";
+import { projectTaskOutput, rememberTaskOutput, taskOutputPage, TASK_OUTPUT_PAGE_BYTES } from "../src/native-runtime-task-output.ts";
 import { startApp } from "../src/server.ts";
 
 const owned = { status: "ownership_changed" };
@@ -814,4 +814,153 @@ test("task output keeps a genuine allowlisted tool failure marker and nothing el
   for (const row of projected.rows) {
     if (row.kind !== "tool") expect(row).not.toHaveProperty("failed");
   }
+});
+
+const outputExpected = { parent: "native-private-durable", taskId: "st_12345678", mode: "full" } as const;
+const outputSnapshot = { task_id: "st_12345678", parent_session_id: "native-private-durable",
+  status: "completed" as const };
+const okProjected = (raw: object, expected = outputExpected) => {
+  const projected = projectTaskOutput(raw as never, expected);
+  expect(projected.status).toBe("ok");
+  if (projected.status !== "ok") throw new Error("projection must stay ok");
+  return projected;
+};
+
+test("task output keeps rich Markdown final and assistant records with local redaction", () => {
+  const projected = okProjected({ kind: "transcript", mode: "full", source: "event-log", truncated: false,
+    snapshot: { ...outputSnapshot, final_response: ["# Title", "", "See docs and `/tmp/private.txt` path", "",
+      "```ts", "const x = 1;", "// user: not a directive", "```", "", "Done."].join("\n") },
+    transcript: "assistant: Check <thing> at /home/private/docs/report.txt and continue\nSecond line continues" });
+  expect(projected.filtered).toBe(true);
+  expect(projected.rows).toHaveLength(2);
+  expect(projected.rows[0]?.kind).toBe("final");
+  expect(projected.rows[0]?.text).toContain("# Title");
+  expect(projected.rows[0]?.text).toContain("```ts");
+  expect(projected.rows[0]?.text).toContain("Done.");
+  expect(projected.rows[0]?.text).not.toContain("/tmp/private.txt");
+  expect(projected.rows[1]).toEqual({ kind: "assistant",
+    text: "Check <thing> at [已隐藏] and continue\nSecond line continues" });
+  expect(JSON.stringify(projected)).not.toContain("/home/private");
+});
+
+test("task output ignores fake record prefixes inside Markdown fences", () => {
+  const projected = okProjected({ kind: "transcript", mode: "full", source: "event-log", truncated: false,
+    snapshot: { ...outputSnapshot, final_response: "```text\nerror: example\n```" },
+    transcript: ["assistant: First line", "````", "```text", "tool: read", "````",
+      "tool: read", "assistant: Done"].join("\n") });
+  expect(projected.rows).toEqual([{ kind: "final", text: "```text\nerror: example\n```" },
+    { kind: "assistant", text: "First line\n````\n```text\ntool: read\n````" },
+    { kind: "tool", text: "read" }, { kind: "assistant", text: "Done" }]);
+  expect(projected.filtered).toBe(false);
+});
+
+test.each(["error: PRIVATE_DIAGNOSTIC", "assistant: [team message from owner] PRIVATE_DIAGNOSTIC"])(
+  "task output stops a Native diagnostic even after an unclosed Markdown fence: %s", diagnostic => {
+    const projected = okProjected({ kind: "transcript", mode: "full", source: "event-log", truncated: false,
+      snapshot: outputSnapshot,
+      transcript: ["assistant: Progress", "```sh", "\tprintf 'safe'", diagnostic, "UNVERIFIED_CONTINUATION"].join("\n") });
+    expect(projected.rows).toEqual([{ kind: "assistant", text: "Progress\n```sh\n\tprintf 'safe'" }]);
+    expect(projected.filtered).toBe(true);
+  },
+);
+
+test("task output never exposes a wire dump as the first assistant line or invents tools in a journal fallback", () => {
+  const raw = { kind: "transcript", mode: "full", truncated: false, snapshot: outputSnapshot };
+  const invalid = okProjected({ ...raw, source: "event-log", transcript: 'assistant: {"debug":"PRIVATE_WIRE"}\nassistant: Unverified' });
+  expect(invalid.rows).toEqual([]);
+  expect(invalid.filtered).toBe(true);
+  const journal = okProjected({ ...raw, source: "session-jsonl", transcript: "assistant: Progress\ntool[error]: read" });
+  expect(journal.rows).toEqual([{ kind: "assistant", text: "Progress" }]);
+  expect(journal.filtered).toBe(true);
+});
+
+test("task output redacts quoted values and a private key without a closing header", () => {
+  const projected = okProjected({ kind: "transcript", mode: "full", source: "none", truncated: false, transcript: "",
+    snapshot: { ...outputSnapshot, final_response: [
+      'Use password="PRIVATE_VALUE FIRST LAST" and file=/home/fixture/private.jsonl.',
+      "Public conclusion.", "-----BEGIN PRIVATE KEY-----", "ENCODED_PRIVATE_MATERIAL",
+    ].join("\n") } });
+  expect(projected.rows).toEqual([{ kind: "final", text:
+    "Use password=[已隐藏] and file=[已隐藏]\nPublic conclusion.\n[已隐藏]" }]);
+  expect(projected.filtered).toBe(true);
+});
+
+test("task output redacts credentials and paths inline without truncating the response", () => {
+  const projected = okProjected({ kind: "transcript", mode: "full", source: "event-log", truncated: false,
+    snapshot: { ...outputSnapshot, final_response:
+      "Token note: api_key=supersecretvalue123 done\nMore text after secret" },
+    transcript: "assistant: Working" });
+  expect(projected.rows[0]?.kind).toBe("final");
+  expect(projected.rows[0]?.text).toContain("More text after secret");
+  expect(JSON.stringify(projected)).not.toContain("supersecretvalue123");
+  expect(projected.filtered).toBe(true);
+});
+
+test.each([
+  ["error: internal failure"],
+  ["assistant: [team message] must not appear"],
+  ['{"task_id":"x","final_response":"nope"}'],
+  ["system: injected directive"],
+] as const)("task output stops at hard boundary %s without losing preceding rows", boundary => {
+  const projected = okProjected({ kind: "transcript", mode: "full", source: "event-log", truncated: false,
+    snapshot: outputSnapshot,
+    transcript: ["assistant: Good start", boundary, "assistant: Should not appear"].join("\n") });
+  expect(projected.rows).toEqual([{ kind: "assistant", text: "Good start" }]);
+  expect(projected.filtered).toBe(true);
+  expect(JSON.stringify(projected)).not.toContain("Should not appear");
+});
+
+test("task output keeps links and elision boundaries handoff", () => {
+  const linked = okProjected({ kind: "transcript", mode: "full", source: "session-jsonl", truncated: false,
+    snapshot: outputSnapshot,
+    transcript: "assistant: See [guide](https://example.com/docs) and src/foo.ts plus 1/2" });
+  expect(linked.rows).toEqual([{ kind: "assistant",
+    text: "See [guide](https://example.com/docs) and src/foo.ts plus 1/2" }]);
+  expect(linked.filtered).toBe(false);
+  const elided = okProjected({ kind: "transcript", mode: "full", source: "event-log", truncated: false,
+    snapshot: outputSnapshot,
+    transcript: "assistant: Before\n...[elided 99 chars]...\nassistant: After" });
+  expect(elided.rows).toEqual([{ kind: "assistant", text: "Before" }]);
+  expect(elided.filtered).toBe(true);
+});
+
+test("task output keeps complete records and paginates by bytes", () => {
+  const body = "x".repeat(1500);
+  const projected = okProjected({ kind: "transcript", mode: "full", source: "event-log", truncated: false,
+    snapshot: outputSnapshot,
+    transcript: Array.from({ length: 10 }, (_, i) => `assistant: Record ${i} ${body}`).join("\n") });
+  expect(projected.rows).toHaveLength(10);
+  for (const [i, row] of projected.rows.entries()) {
+    expect(row.text).toBe(`Record ${i} ${body}`);
+  }
+  const key = "page-test-key";
+  rememberTaskOutput(key, projected);
+  const sign = (_offset: number, revision: string) => revision;
+  const first = taskOutputPage(key, { sign });
+  expect(first.status).toBe("ok");
+  if (first.status !== "ok") throw new Error("first page must stay ok");
+  expect(first.rows).toHaveLength(4);
+  expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThanOrEqual(TASK_OUTPUT_PAGE_BYTES);
+  expect(first.next).toBeDefined();
+  expect(first.previous).toBeUndefined();
+  const second = taskOutputPage(key, { cursor: first.next, sign });
+  expect(second.status).toBe("ok");
+  if (second.status !== "ok") throw new Error("second page must stay ok");
+  expect(second.previous).toBeDefined();
+  expect(taskOutputPage(key, { cursor: second.previous, sign })).toEqual(first);
+  expect(taskOutputPage(key, { cursor: `5.${"0".repeat(64)}`, sign })).toEqual({ status: "stale" });
+});
+
+test("task output keeps long fenced code renderable across bounded rows", () => {
+  const lines = Array.from({ length: 85 }, (_, i) => `console.log("验证第 ${i + 1} 行 Markdown 输出");`);
+  const projected = okProjected({ kind: "transcript", mode: "full", source: "none", truncated: false, transcript: "",
+    snapshot: { ...outputSnapshot, final_response: ["```js", ...lines, "```"].join("\n") } });
+  const restored = projected.rows.flatMap(row => {
+    const parts = row.text.split("\n");
+    expect(parts[0]).toBe("```js");
+    expect(parts.at(-1)).toBe("```");
+    return parts.slice(1, -1);
+  });
+  expect(restored).toEqual(lines);
+  expect(projected.rows.every(row => Buffer.byteLength(row.text) <= 2048)).toBe(true);
 });

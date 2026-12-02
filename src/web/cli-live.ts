@@ -65,24 +65,23 @@ export function cliLive(api: Api, onClose: () => void, openBranch: (source: Bran
     notice(box("cli-live-workspace"), row?.cwd);
     const status = pending === "connect" ? tr("正在连接 CLI…", "Connecting to CLI…")
       : pending === "disconnect" ? tr("正在释放 Web 连接…", "Disconnecting Web…")
-      : transport === "lost" ? tr("实时更新已离线，草稿会保留。连接恢复后只刷新消息，不会重发。",
-        "Live updates are offline. Your draft is kept. Reconnecting refreshes messages without resending them.")
+      : transport === "lost" ? tr("实时连接断开，草稿已保留。", "Connection lost. Draft kept.")
       : listing ? tr("正在查找本地 CLI 会话…", "Looking for local CLI sessions…")
       : connected ? !fresh ? tr("正在同步 CLI 对话…", "Syncing the CLI conversation…")
         : state.compacting === true ? tr("CLI 正在压缩上下文。", "CLI is compacting context.")
         : state.running === true ? tr("已连接 · CLI 正在运行", "Connected · CLI is running") : tr("已连接 · 等待输入", "Connected · Waiting for input")
-      : available === false ? tr("CLI 实时不可用：未启用或找不到本地终端控制服务。", "Live CLI is unavailable. The local terminal service is disabled or could not be found.")
+      : available === false ? tr("本地终端服务不可用。", "Local terminal service unavailable.")
       : !items.length ? tr("没有可连接的 CLI 会话。", "No CLI sessions available to connect.")
       : transport === "waiting" ? tr("正在等待 Web 实时连接…", "Waiting for the Web connection…")
       : shown === row?.id ? entries.length ? tr("已断开；显示最后一次同步的消息。", "Disconnected. Showing the last synced messages.")
         : tr("已断开。", "Disconnected.")
-        : tr("选择会话并点击「连接」读取对话。", "Select a session and choose “Connect” to read it.");
+        : tr("选择会话后连接。", "Select a session to connect.");
     const historyNote = shown === row?.id && (connected ? fresh : !pending) ?
       history === "unavailable" ? tr(" · 对话记录暂不可读", " · Conversation history is unavailable")
         : history === "truncated" ? tr(" · 仅显示部分近期消息", " · Showing a limited set of recent messages") : "" : "";
     notice(box("cli-live-status"), status + historyNote);
-    box("cli-live-hint").textContent = unknownDelivery ? tr(`上一次发送的结果未知，请先核对 CLI，不要重发这条消息。${hint}`,
-      `Delivery of your last message is unknown. Check the CLI before trying again. Do not resend this message. ${hint}`) : hint;
+    box("cli-live-hint").textContent = unknownDelivery ? tr("发送结果未确认。请到 CLI 核对，勿重发。",
+      "Delivery unconfirmed. Check the CLI; don't resend.") : hint;
   }
 
   function clearSelection(): void {

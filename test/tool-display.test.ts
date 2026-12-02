@@ -43,13 +43,13 @@ async function withWorkbench(width: number, messages: readonly Wire[], run: (bro
     routes: {
       "/": async () => {
         const html = await Bun.file("public/index.html").text();
-        const setup = locale && `localStorage.setItem("omo-web-language", ${JSON.stringify(locale)})`;
-        const page = setup ? html.replace("<head>", `<head><script>${setup}</script>`) : html;
+        const setup = `localStorage.setItem("omo-web-language", ${JSON.stringify(locale ?? "zh-CN")})`;
+        const page = html.replace("<head>", `<head><script>${setup}</script>`);
         const headers = new Headers({ "Content-Type": "text/html; charset=utf-8" });
         if (strictCsp) {
           const policy = webHeaders["Content-Security-Policy"];
-          const hash = setup && new Bun.CryptoHasher("sha256").update(setup).digest("base64");
-          headers.set("Content-Security-Policy", hash ? policy.replace("script-src 'self'", `script-src 'self' 'sha256-${hash}'`) : policy);
+          const hash = new Bun.CryptoHasher("sha256").update(setup).digest("base64");
+          headers.set("Content-Security-Policy", policy.replace("script-src 'self'", `script-src 'self' 'sha256-${hash}'`));
         }
         return new Response(page, { headers });
       },

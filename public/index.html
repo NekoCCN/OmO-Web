@@ -86,7 +86,7 @@
         </div>
         <div class="cli-launchers" role="group" aria-label="会话入口" data-en-aria-label="Session actions">
           <button type="button" class="button" id="cli-history-button" aria-haspopup="dialog" aria-controls="cli-history-dialog">
-            <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#history"/></svg><span data-en="Open session">打开会话</span>
+            <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#history"/></svg><span data-en="Sessions">会话管理</span>
           </button>
           <button type="button" class="button button--quiet" id="cli-live-button" aria-haspopup="dialog" aria-label="CLI 实时" data-en-aria-label="Live CLI">
             <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#live"/></svg><span data-en="Live">实时</span>
@@ -166,7 +166,7 @@
       </header>
       <div id="banner" class="banner" hidden>
         <div class="stack stack--tight">
-          <p id="access-warning" class="small" role="alert" hidden data-en="No password: anyone who can reach this address can read sessions and run tools through OmO. Use a restricted private network.">未设密码：能访问此地址的人都能读取会话并通过 OmO 运行工具。请仅在受限私网中使用。</p>
+          <p id="access-warning" class="small" role="alert" hidden data-en="No password. Anyone with access can read sessions and run tools. Use a private network.">未设密码。能访问此地址的人都可读取会话、运行工具。仅限私网使用。</p>
           <p id="banner-text" class="error small" role="alert" hidden></p>
         </div>
         <button type="button" class="button button--quiet" id="retry" data-en="Reconnect" hidden>重新连接</button>
@@ -185,7 +185,7 @@
             <p id="inactive-copy" class="muted"></p>
             <section id="handoff-receipt" class="stack stack--tight" aria-labelledby="handoff-title" hidden>
               <h2 id="handoff-title" tabindex="-1" data-en="Session released from Web">已从 Web 释放</h2>
-              <p class="muted" data-en="Run this in your local terminal. After exiting the CLI, resume this session here.">在本机终端运行以下命令。退出 CLI 后，可在这里恢复同一会话。</p>
+              <p class="muted" data-en="Run this locally. Exit the CLI to resume here.">在本机运行。退出 CLI 后可在这里恢复。</p>
               <pre id="handoff-command" tabindex="0" aria-label="本机启动命令" data-en-aria-label="Local launch command"><code></code></pre>
               <div class="row"><button type="button" class="button button--primary" id="handoff-copy" data-en="Copy command">复制命令</button></div>
               <p id="handoff-copy-status" class="small muted" role="status" hidden></p>
@@ -321,7 +321,7 @@
               <details id="runtime-instructions" class="subpanel metric-breakdown">
                 <summary data-en="Project rules · AGENTS.md">项目规则 · AGENTS.md</summary>
                 <div class="fold-body stack stack--tight">
-                  <p class="small muted" data-en="Only the current working directory's file is shown; parent, global, and injected rules are excluded.">仅显示当前工作目录的原文件，不含上级、全局或动态注入的规则。</p>
+                  <p class="small muted" data-en="File in the current working directory.">当前工作目录中的文件。</p>
                   <p id="runtime-instructions-status" class="small muted" role="status"></p>
                   <pre id="runtime-instructions-text" tabindex="0" aria-label="AGENTS.md 原文" data-en-aria-label="Original AGENTS.md text" hidden></pre>
                 </div>
@@ -349,10 +349,13 @@
   </div>
   <dialog id="task-reader-dialog" class="task-reader-window" aria-labelledby="task-reader-title">
     <div class="task-reader-frame">
-      <header class="row row--between">
-        <div>
-          <h2 id="task-reader-title"></h2>
-          <p id="task-reader-model" class="small muted break" hidden></p>
+      <header class="task-reader-header">
+        <div class="task-reader-identity">
+          <h2 id="task-reader-title" dir="auto"></h2>
+          <p class="task-reader-facts small muted">
+            <span id="task-reader-state" hidden></span>
+            <bdi id="task-reader-model" dir="ltr" hidden></bdi>
+          </p>
         </div>
         <button id="task-reader-close" class="button button--quiet" type="button" autofocus data-en="Close">关闭</button>
       </header>
@@ -375,14 +378,13 @@
         <form id="workspace-browser-form" class="workspace-path-form">
           <label class="field">
             <span data-en="Absolute directory path">目录的绝对路径</span>
-            <input id="workspace-browser-path" class="path" type="text" dir="ltr" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="workspace-browser-hint">
+            <input id="workspace-browser-path" class="path" type="text" dir="ltr" required autocomplete="off" autocapitalize="off" spellcheck="false">
           </label>
           <button type="submit" id="workspace-browser-open" class="button button--primary" data-en="Open directory">打开目录</button>
-          <button type="button" id="workspace-browser-use" class="button" data-en="Use for next session">用于新会话</button>
-          <p id="workspace-browser-hint" class="small muted" data-en="Enter a new directory; contents appear after approval.">可输入新目录，获准后才显示内容。</p>
+          <button type="button" id="workspace-browser-use" class="button" data-en="Use for sessions">用于会话</button>
         </form>
-        <section class="subpanel stack stack--tight" aria-label="已授权目录浏览" data-en-aria-label="Authorized directory browser">
-          <label class="field" id="workspace-browser-root-field"><span data-en="Authorized directory">已授权目录</span><select id="workspace-browser-root" class="path" dir="ltr"></select></label>
+        <section class="subpanel stack stack--tight" aria-label="目录列表" data-en-aria-label="Directory list">
+          <label class="field" id="workspace-browser-root-field"><span data-en="Available directory">可用目录</span><select id="workspace-browser-root" class="path" dir="ltr"></select></label>
           <div class="row row--between">
             <h3 data-en="Folders and files">子目录与文件</h3>
             <button type="button" id="workspace-browser-up" class="button" data-en="Parent directory" disabled>上一级</button>
@@ -390,27 +392,8 @@
           <p id="workspace-browser-current" class="path notice small workspace-full-path" dir="ltr" tabindex="-1" hidden></p>
           <p id="workspace-browser-status" class="small muted" role="status"></p>
           <ul id="workspace-browser-entries" class="workspace-entries" aria-label="目录与文件名" data-en-aria-label="Directory and file names" hidden></ul>
-          <p class="small muted" data-en="Only names are shown; files are not opened.">只显示名称，不打开文件。</p>
         </section>
       </div>
-      <section class="workspace-approval stack" id="workspace-browser-approval" aria-labelledby="workspace-browser-approval-title" hidden>
-        <h3 id="workspace-browser-approval-title" tabindex="-1" aria-describedby="workspace-browser-approval-path workspace-browser-consequence" data-en="Allow access to this directory?">允许使用此目录？</h3>
-        <p id="workspace-browser-approval-path" class="path workspace-full-path" dir="ltr"></p>
-        <p id="workspace-browser-consequence" class="small" data-en="Until the Web service restarts, you can browse this directory and create, resume, or discover sessions in it, including read-only CLI follow. Existing session directories and native tool permissions stay unchanged.">授权在 Web 服务重启前有效，可浏览此目录，并在其中新建、恢复或发现会话（含只读跟随）。不更改现有会话目录或原生工具权限。</p>
-        <footer class="row">
-          <button type="button" id="workspace-browser-deny" class="button" data-en="Deny">拒绝</button>
-          <button type="button" id="workspace-browser-confirm" class="button button--primary" data-en="Allow and use">允许使用</button>
-        </footer>
-      </section>
-      <section class="workspace-approval stack" id="workspace-browser-browse-approval" aria-labelledby="workspace-browser-browse-title" hidden>
-        <h3 id="workspace-browser-browse-title" tabindex="-1" aria-describedby="workspace-browser-browse-path workspace-browser-browse-consequence" data-en="Allow browsing this directory?">允许浏览此目录？</h3>
-        <p id="workspace-browser-browse-path" class="path workspace-full-path" dir="ltr"></p>
-        <p id="workspace-browser-browse-consequence" class="small" data-en="Until the Web service restarts, you can browse this directory and its subdirectories. No session is created, resumed, or discovered in it, and existing workspaces and native permissions stay unchanged.">授权在 Web 服务重启前有效，可浏览此目录及其子目录。不创建、恢复或发现其中会话，不更改工作区或原生权限。</p>
-        <footer class="row">
-          <button type="button" id="workspace-browser-browse-deny" class="button" data-en="Deny">拒绝</button>
-          <button type="button" id="workspace-browser-browse-confirm" class="button button--primary" data-en="Allow browsing">允许浏览</button>
-        </footer>
-      </section>
     </div>
   </dialog>
   <dialog id="new-dialog" aria-labelledby="new-title">
@@ -431,7 +414,7 @@
       <div class="row row--between"><h2 id="manage-title" data-en="Manage session">会话管理</h2><button type="button" class="button button--quiet" data-close data-en="Close" autofocus>关闭</button></div>
       <section class="stack stack--tight" aria-label="转到 CLI" data-en-aria-label="Hand off to CLI">
         <div class="row"><button type="button" class="button" id="manage-handoff" aria-describedby="manage-handoff-note manage-handoff-status" data-en="Continue in CLI" disabled>转到 CLI</button></div>
-        <p id="manage-handoff-note" class="small muted" data-en="Release this session to continue in your local terminal. Unsent text and images stay here.">释放当前会话后，可在本机终端继续。未发送的文字和图片留在此页面。</p>
+        <p id="manage-handoff-note" class="small muted" data-en="Continue in your terminal. The draft stays here.">在本机终端继续，草稿留在 Web。</p>
         <p id="manage-handoff-status" class="small muted" role="status" tabindex="-1" hidden></p>
         <p id="manage-handoff-error" class="notice error small" role="alert" tabindex="-1" hidden></p>
       </section>
@@ -463,7 +446,7 @@
         </div>
         <form id="cli-live-form" class="stack stack--tight">
           <label class="field"><span data-en="Plain text message to the CLI">发给 CLI 的普通消息</span><textarea id="cli-live-input" rows="3" maxlength="64000" aria-describedby="cli-live-hint"></textarea></label>
-          <p id="cli-live-hint" class="small muted" data-en="Plain text only. Use the CLI for commands, permission approvals, and private interactions.">仅支持普通文字。命令、权限审批和私密交互请在 CLI 中处理。</p>
+          <p id="cli-live-hint" class="small muted" data-en="Text only. Use the CLI for commands and private actions.">仅发文字。命令和私密操作请在 CLI 处理。</p>
           <div class="row">
             <button type="submit" class="button button--primary" id="cli-live-send" data-en="Send" disabled>发送</button>
             <button type="button" class="button button--danger" id="cli-live-stop" data-en="Stop current turn" hidden>停止当前回合</button>
@@ -475,29 +458,41 @@
   </dialog>
   <dialog id="cli-history-dialog" aria-labelledby="cli-history-title">
     <div class="stack">
-      <div class="row row--between">
-        <h2 id="cli-history-title" data-en="Open a session">打开会话</h2>
+      <div class="cli-history-heading">
+        <h2 id="cli-history-title" data-en="Session manager">会话管理</h2>
         <button type="button" class="button button--quiet" id="cli-history-title-close" data-close data-en="Close">关闭</button>
       </div>
       <section id="cli-history-index" class="stack" aria-label="目录会话" data-en-aria-label="Directory sessions">
-        <div class="workspace-path-form">
-          <label class="field"><span data-en="Working directory">工作目录</span><select id="cli-history-directory" aria-describedby="cli-history-directory-path" autofocus></select></label>
-          <button type="button" class="button" id="cli-history-browse" aria-haspopup="dialog" aria-controls="workspace-browser-dialog" data-en="Browse directories" hidden>浏览目录</button>
-          <p id="cli-history-directory-path" class="path small muted workspace-full-path" dir="ltr" hidden></p>
+        <div class="cli-history-heading">
+          <h3 id="cli-history-directories-title" data-en="Choose directory">选择目录</h3>
+          <button type="button" class="button" id="cli-history-browse" aria-haspopup="dialog" aria-controls="workspace-browser-dialog" data-en="Browse" hidden>浏览</button>
         </div>
-        <p id="cli-history-directory-hint" class="small muted" data-en="Choose a directory to list sessions without opening one.">先选目录查看会话，不会直接打开。</p>
+        <ul id="cli-history-tree" class="command-list" aria-labelledby="cli-history-directories-title"></ul>
+        <p id="cli-history-directory-hint" class="small muted" hidden></p>
         <div id="cli-history-results" class="stack" hidden>
-          <label class="field"><span data-en="Filter by session name">按会话名称筛选</span><input id="cli-history-search" type="search" placeholder="会话名称" data-en-placeholder="Session name" autocomplete="off"></label>
+          <div class="cli-history-controls">
+            <label class="field"><span data-en="Filter sessions">筛选会话</span><input id="cli-history-search" type="search" autocomplete="off"></label>
+            <button type="button" class="button" id="cli-history-refresh" data-en="Refresh">刷新</button>
+          </div>
           <section id="cli-history-bookmarks" class="stack stack--tight" aria-labelledby="cli-history-bookmarks-title" hidden>
             <h3 id="cli-history-bookmarks-title" data-en="Opened in Web">已在 Web 打开</h3>
             <ul id="cli-history-web-list" class="command-list"></ul>
           </section>
           <section class="stack stack--tight" aria-labelledby="cli-history-list-title">
             <h3 id="cli-history-list-title" data-en="CLI history">CLI 历史</h3>
-            <ul id="cli-history-list" class="command-list" hidden></ul>
+            <div id="cli-history-bulk" class="row" role="group" aria-label="批量选择" data-en-aria-label="Bulk selection">
+              <p id="cli-history-count" class="small numerical" role="status" tabindex="-1"></p>
+              <button type="button" class="button button--quiet" id="cli-history-clear" data-en="Clear" disabled>清除</button>
+              <button type="button" class="button button--danger" id="cli-history-remove" aria-haspopup="dialog" data-en="Delete from CLI" disabled>从 CLI 删除</button>
+            </div>
+            <p id="cli-history-drag-hint" class="small muted" data-en="Drag across rows to select.">拖动可框选。</p>
+            <p id="cli-history-removing" class="small muted" role="status" tabindex="-1" hidden></p>
+            <p id="cli-history-removal-status" class="small" role="status" tabindex="-1" hidden></p>
+            <ul id="cli-history-removal-failures" class="notice error small" hidden></ul>
             <p id="cli-history-list-status" class="small muted" role="status" hidden></p>
             <p id="cli-history-list-error" class="notice error small" role="alert" hidden></p>
-            <div class="row"><button type="button" class="button" id="cli-history-refresh" data-en="Refresh list">刷新列表</button></div>
+            <ul id="cli-history-list" class="command-list" aria-labelledby="cli-history-list-title" hidden></ul>
+            <button type="button" class="button" id="cli-history-more" data-en="Show more" hidden>显示更多</button>
           </section>
         </div>
       </section>
@@ -526,6 +521,18 @@
         </section>
       </section>
     </div>
+    <div id="cli-history-marquee" aria-hidden="true" hidden></div>
+    <dialog id="cli-history-confirm" aria-labelledby="cli-history-confirm-count" aria-describedby="cli-history-confirm-effect">
+      <div class="stack">
+        <h2 id="cli-history-confirm-count"></h2>
+        <p id="cli-history-confirm-directory" class="path small muted workspace-full-path" dir="ltr"></p>
+        <p id="cli-history-confirm-effect" data-en="Moves journals to local recovery storage. Web bookmarks stay.">日志移至本机恢复目录。Web 书签保留。</p>
+        <footer class="row">
+          <button type="button" class="button" id="cli-history-confirm-cancel" data-en="Cancel">取消</button>
+          <button type="button" class="button button--danger" id="cli-history-confirm-remove" data-en="Delete from CLI">从 CLI 删除</button>
+        </footer>
+      </div>
+    </dialog>
   </dialog>
   <dialog id="command-dialog" aria-labelledby="command-title">
     <div class="stack">
@@ -542,7 +549,7 @@
           <dt data-en="↑ / ↓">↑ / ↓</dt><dd data-en="Move through command suggestions">在命令候选中移动</dd>
           <dt data-en="PageUp / PageDown">PageUp / PageDown</dt><dd data-en="Page through commands">翻页浏览命令</dd>
           <dt data-en="← / →">← / →</dt><dd data-en="Move between runtime tabs">在运行详情页签中移动</dd>
-          <dt data-en="Enter / Tab">Enter / Tab</dt><dd data-en="Insert the highlighted suggestion without running it">将高亮候选填入草稿，不执行</dd>
+          <dt data-en="Enter / Tab">Enter / Tab</dt><dd data-en="Fill the draft with the selected suggestion">将候选填入草稿</dd>
           <dt data-en="Escape">Escape</dt><dd data-en="Close suggestions or the current panel">关闭候选或当前面板</dd>
         </dl>
       </details>

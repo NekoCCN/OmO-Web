@@ -74,11 +74,10 @@ async function openPicker(browser: Bun.WebView, mobile: boolean): Promise<void> 
   await showRail(browser, mobile);
   await browser.click("#cli-history-button");
   await waitFor(browser, `document.querySelector("#cli-history-dialog").open
-    && document.activeElement.id === "cli-history-directory"
-    && document.activeElement.options.length === ${roots.length + 1}`);
-  await browser.press("Home");
-  await browser.press("ArrowDown");
-  await waitFor(browser, `document.querySelector("#cli-history-directory").value === ${JSON.stringify(roots[0])}
+    && document.activeElement.dataset.directory === ${JSON.stringify(roots[0])}
+    && document.querySelectorAll("#cli-history-tree button[data-directory]").length === ${roots.length}`);
+  await browser.press("Enter");
+  await waitFor(browser, `document.querySelector('#cli-history-tree > li > button[aria-expanded="true"]').dataset.directory === ${JSON.stringify(roots[0])}
     && ${query(row(bookmark, first.id))} && ${query(row(bookmark, second.id))}
     && !document.querySelector("#cli-history-refresh").hasAttribute("aria-disabled")`);
 }
@@ -187,7 +186,7 @@ for (const [width, locale] of [[1440, "en"], [390, "zh-CN"]] as const) {
     expect(snapshots).toEqual([first.id]);
     await openPicker(browser, mobile);
     await openBookmark(browser, second.id);
-    const storage = `JSON.parse(sessionStorage.getItem("omo-web-open-sessions")).sort()`;
+    const storage = `JSON.parse(localStorage.getItem("omo-web-open-sessions")).map(item => typeof item === "string" ? item : item.id).sort()`;
     expect(await browser.evaluate(storage)).toEqual([first.id, second.id]);
     await browser.click("#prompt");
     await browser.type(draft);
@@ -214,8 +213,8 @@ for (const [width, locale] of [[1440, "en"], [390, "zh-CN"]] as const) {
     expect(snapshots).toEqual([first.id, second.id]);
     await showRail(browser, mobile);
 
-    const pendingText = locale === "en" ? "Closing…" : "正在关闭…";
-    const failedText = locale === "en" ? "Couldn't confirm the session closed. Try again." : "无法确认会话已关闭，请重试。";
+    const pendingText = locale === "en" ? "Removing…" : "正在移除…";
+    const failedText = locale === "en" ? "Couldn't safely remove. Try again." : "无法安全移除，请重试。";
     const pending = (id: string) => `${query(close(id))}?.getAttribute("aria-disabled") === "true"
       && ${query(row(railLink, id))}?.textContent.includes(${JSON.stringify(pendingText)})`;
     const startClose = async (id: string) => {
@@ -297,13 +296,6 @@ for (const [width, locale] of [[1440, "en"], [390, "zh-CN"]] as const) {
     await openBookmark(browser, second.id, `!document.querySelector("#resume").hidden && !document.querySelector("#resume").disabled`);
     expect(snapshots).toEqual([first.id, second.id]);
     expect(writes).toEqual(expectedWrites);
-    await showRail(browser, mobile);
-    const refuseInactive = await startClose(second.id);
-    expect(await browser.evaluate(`document.querySelector("#resume").disabled`)).toBe(true);
-    await browser.evaluate(`document.querySelector("#resume").click()`);
-    refuseInactive(Response.json({ error: "Close refused" }, { status: 409 }));
-    await confirmFailure(false);
-    if (mobile) await browser.click("#close-navigation");
     expect(await browser.evaluate(`!document.querySelector("#resume").disabled`)).toBe(true);
     await browser.click("#resume");
     expectedWrites.push({ id: second.id, body: { action: "resume" } });
@@ -331,10 +323,10 @@ for (const [width, locale] of [[1440, "en"], [390, "zh-CN"]] as const) {
     await waitFor(browser, ready);
     await waitFor(browser, visibleConversation(second.id));
     await showRail(browser, mobile);
-    expect(await sessionIds(browser, railLink)).toEqual([second.id]);
+    expect(await sessionIds(browser, railLink)).toEqual([second.id, "beta-one", "unknown"]);
     expect(await sessionIds(browser, `${railLink}[aria-current="true"]`)).toEqual([second.id]);
     expect(snapshots).toEqual([first.id, second.id, second.id, second.id]);
-    expect(await browser.evaluate(storage)).toEqual([second.id]);
+    expect(await browser.evaluate(storage)).toEqual([second.id, "beta-one", "unknown"]);
     expect(writes).toEqual(expectedWrites);
     await capture(browser, width, "same-tab-reload");
   }, 20000);

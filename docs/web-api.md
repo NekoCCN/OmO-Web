@@ -38,7 +38,7 @@ CLI 实时的事件仅为 `{type:"cli-live", id}`；客户端只刷新当前已�
 
 `Activity` 是 `{status:"ok", updatedAt, connected?, language?, runs, tasks}` 或 `{status:"unavailable", reason}`。`updatedAt` 是快照时间（毫秒），`connected` 若有值，是快照写入时的状态；两者不代表当前活动。运行包括 DAG 节点、状态、尝试次数和依赖，任务包括子代理的摘要元数据；不返回 durable session ID、原始日志或快照文件路径。运行详情仅在原生明确返回 `unsupported` 时才回退读旧快照；普通 `500`、归属变化、超时与 HTTP 拒绝均不触发对 `/activity` 的读取，不把不可用当作空。
 
-## 工作区浏览与授权
+## 目录浏览与使用
 
 - `POST /api/workspaces/browse` `{path}` → `{path, parent: string|null, entries: [{name, path, kind:"directory"|"file"}], truncated: boolean}`。只列工作区或已明确允许浏览的目录及其规范子目录。`parent` 是路径，不代表上级已有许可；文件系统根目录返回 `parent:null`。每次从目录迭代器至多处理 256 项（另取一项判断是否截断），跳过符号链接、目录联接等非普通条目。不打开所列文件，不返回文件内容，不提供下载或执行。
 - `POST /api/workspaces/prepare` `{path, purpose?: "workspace"|"browse"}` → `{status:"authorized", path, workspaces: string[]}` 或 `{status:"confirmation_required", path, confirmation: string, expiresAt: number}`（`expiresAt` 为毫秒时间戳）。缺省为 `workspace`，检查精确工作区；`browse` 检查目录是否已在允许浏览的范围内。只校验目录，不枚举、不授权。路径使用宿主绝对路径；Windows 仅接受本机盘符绝对路径，不接受 UNC、设备、盘符相对路径或备用数据流。路径及浏览条目不接受控制字符、Unicode 格式控制（含双向格式字符）和行／段分隔符。不展开 `~` 或环境变量。
@@ -47,6 +47,8 @@ CLI 实时的事件仅为 `{type:"cli-live", id}`；客户端只刷新当前已�
 Bun 1.4.5 的 `opendir().read()` 可在首次读取时将整个目录的条目载入内存。256 项限制的是应用处理和响应大小，不是运行时枚举或内存的硬上限。
 
 会话新建、恢复、CLI 发现及跟随要求精确根；浏览某个子目录不会授权在其中运行。没有记录目录身份的旧 Web 会话，只能在仍与本次启动配置相符的原目录下列出和恢复，不能借临时授权重新绑定。新增授权只在当前 Web 服务运行期有效，不改配置、既有会话的工作目录或原生工具权限，也不是原生运行时沙箱。服务重启只加载配置的根。
+
+Web 前端在用户选择「打开目录」或「用于会话」后完成上述请求，不再显示中间确认页。服务端仍核对目录身份和用途。
 
 ## 写入
 
@@ -70,6 +72,12 @@ Bun 1.4.5 的 `opendir().read()` 可在首次读取时将整个目录的条目�
 | `answer` | `requestId` 和 `value` / `confirmed` / `cancelled` / `answers` 中的一种；按照原生问题约定回传 |
 
 附件最多 4 张，限 PNG/JPEG/GIF/WebP。Web 不设置原生工具审批预设。原生结构化提问（`method: question`）仍需显式提交 `answers`，私密输入不投射到浏览器。
+
+### 删除 CLI 历史
+
+`POST /api/cli-history/delete` 接受 `{cwd, ids, confirm: true}`。每批 1–32 个不同的 ID，来自对应目录的 `GET /api/cli-history?cwd=…`；文件发生变化时需重新读取。`200` 按提交顺序返回 `{results:[{id,status}]}`，每项可为 `deleted`、`stale`、`unsafe`、`in_use`、`unverified`、`failed` 或 `outcome_unknown`。结果未确认时先刷新，不自动重发。
+
+Linux 上用同文件系统的移动保留原始日志字节，目的地为原日志目录的 `.omo-web-trash/<UUID>/<原文件名去除 .jsonl>.trash`。不关闭占用日志的会话，不删除 Web 条目。手动恢复前先确认无进程持有日志，并保留目标处已有文件。
 
 ### 同一会话顺序换端
 

@@ -90,6 +90,9 @@ async function workbench(width: number, height: number, run: (browser: Bun.WebVi
   });
   await using browser = new Bun.WebView({ backend: { type: "chrome", path: chromium ?? undefined, url: false }, width, height });
   await seedOpenedSessions(browser, server.url, [session.id]);
+  await browser.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
+    if (location.origin === ${JSON.stringify(server.url.origin)}) localStorage.setItem("omo-web-language", "zh-CN");
+  ` });
   await browser.navigate(server.url.href);
   const viewport = await browser.evaluate<[number, number]>("([innerWidth, innerHeight])");
   if (viewport[0] !== width || viewport[1] !== height) await browser.resize(width, height);
@@ -147,20 +150,20 @@ for (const [width, height] of [[320, 420], [390, 844], [1440, 900]] as const) {
     await workbench(width, height, async browser => {
       if (width <= 760) await browser.click("#open-navigation");
       await captureAlignment(browser, `signed-in-rail-${width}`);
-      const result = await browser.evaluate<{ signOut: boolean; head: number; buttons: number[]; fields: number[] }>(`({
+      const result = await browser.evaluate<{ signOut: boolean; head: number; buttons: number[]; fields: [string, number][] }>(`({
         signOut: Boolean(document.querySelector("#auth-sign-out")),
         head: document.querySelector(".sidebar-head").getBoundingClientRect().height,
         buttons: [...document.querySelectorAll(".sidebar-head button:not([hidden])")]
           .filter(el => el.getClientRects().length).map(el => el.getBoundingClientRect().height),
         fields: [...document.querySelectorAll("#search, .session-rail .session-link")]
-          .filter(el => el.getClientRects().length).map(el => el.getBoundingClientRect().height)
+          .filter(el => el.getClientRects().length).map(el => [el.dataset.session ?? el.id, el.getBoundingClientRect().height])
       })`);
       if (width <= 760) {
         expect(result.head).toBeLessThanOrEqual(270);
         expect(result.buttons.length).toBeGreaterThanOrEqual(7);
         expect(result.buttons.every(height => height === 40)).toBe(true);
-        expect(result.fields.length).toBe(2);
-        expect(result.fields.every(height => height >= 44)).toBe(true);
+        expect(result.fields.map(([id]) => id)).toEqual(["search", initialSession.id]);
+        expect(result.fields.every(([, height]) => height >= 44)).toBe(true);
       }
       expect(result.signOut).toBe(false);
     }, false, undefined, false, undefined, true);
@@ -501,7 +504,18 @@ browserTest("overview refresh preserves focus on the command reached while nativ
   const command = '#runtime-metrics button[aria-label="插入命令：/other"]';
   await workbench(1440, 900, async browser => {
     await visible(browser, "#runtime-metrics .metric-highlights");
-    await browser.evaluate(`document.querySelector(${JSON.stringify(command)}).closest("details").querySelector("summary").focus()`);
+    await browser.evaluate(`new Promise((resolve, reject) => {
+      const panel = document.querySelector("#runtime-metrics");
+      const timer = setTimeout(() => { observer.disconnect(); reject(Error("Command options did not render")); }, 3500);
+      const observer = new MutationObserver(check);
+      function check() {
+        const summary = panel.querySelector(${JSON.stringify(command)})?.closest("details")?.querySelector("summary");
+        if (!summary) return;
+        observer.disconnect(); clearTimeout(timer); summary.focus(); resolve(true);
+      }
+      observer.observe(panel, { subtree: true, childList: true });
+      check();
+    })`);
     await browser.press("Enter");
     await browser.click("#details-refresh");
     try {

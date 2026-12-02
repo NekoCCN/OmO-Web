@@ -184,14 +184,14 @@ function snapshotSection(kind: Pane, snapshot: Snapshot): HTMLElement {
   const section = el("section", "subpanel stack stack--tight");
   section.append(el("h4", "", tr("磁盘快照 · 只读", "Saved snapshot · Read-only")));
   if (snapshot === "waiting") {
-    const status = el("p", "small muted", tr("正在查找已保存的快照…", "Looking for a saved snapshot…"));
+    const status = el("p", "small muted", tr("读取快照…", "Loading snapshot…"));
     status.setAttribute("role", "status");
     section.append(status);
   } else if (snapshot.status === "ok") {
     const entries = list(kind === "tasks" ? snapshot.tasks : snapshot.runs).map(object);
-    section.append(el("p", "small muted", tr(`保存时间：${timeText(snapshot.updatedAt)} · 非实时`, `Saved: ${timeText(snapshot.updatedAt)} · Not live`)));
+    section.append(el("p", "small muted", tr(`保存于 ${timeText(snapshot.updatedAt)}`, `Saved ${timeText(snapshot.updatedAt)}`)));
     section.append(entries.length ? rows(kind, entries, { snapshot }) : el("p", "small muted",
-      tr("快照没有此类记录，不代表当前没有。", "No matching records in the snapshot. There may still be live activity.")));
+      tr("快照无匹配记录。", "No matching records in snapshot.")));
   } else {
     section.append(el("p", "small muted", tr("没有可读快照。", "No readable snapshot.")));
   }
