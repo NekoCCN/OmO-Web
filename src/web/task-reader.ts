@@ -42,9 +42,10 @@ export function floatingTaskReader(dialog: HTMLDialogElement, elements: {
       return true;
     },
     keep(has: (key: string) => boolean) { if (selected && !has(selected.key)) close(); },
-    open({ key, task, trigger, read, keyboard }: {
+    open({ key, task, trigger, read, readTranscript, keyboard }: {
       readonly key: string; readonly task: TaskExecution; readonly trigger: HTMLButtonElement;
       readonly read: (key: string, cursor: string | undefined, signal: AbortSignal) => Promise<Wire>;
+      readonly readTranscript?: (key: string, cursor: string | undefined, signal: AbortSignal) => Promise<Wire>;
       readonly keyboard: boolean;
     }) {
       if (dialog.open && selected?.key === key) { closeButton.focus(); return; }
@@ -62,7 +63,7 @@ export function floatingTaskReader(dialog: HTMLDialogElement, elements: {
         const data = object(effective);
         const provider = str(data.provider), id = str(data.modelId), reasoning = str(data.reasoning);
         facts(provider && id ? { ...task, effectiveModel: `${provider}/${id}`, reasoning } : task, status);
-      }, read);
+      }, read, undefined, readTranscript);
       if (host.parentElement) host.parentElement.scrollTop = 0;
     },
   };

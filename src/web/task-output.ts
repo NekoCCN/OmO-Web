@@ -3,6 +3,8 @@ import type { Wire } from "./dom.ts";
 import { tr } from "./locale.ts";
 import { prose } from "./markdown.ts";
 import { knownActivityState } from "./native-activity.ts";
+import { Transcript } from "./transcript.ts";
+import type { TranscriptEntry } from "./transcript.ts";
 
 type Read = (key: string, cursor: string | undefined, signal: AbortSignal) => Promise<Wire>;
 export type BindTaskOutput = (detail: HTMLDetailsElement, host: HTMLElement, actions: HTMLElement, setModel: (effective?: Wire) => void) => void;
@@ -13,6 +15,7 @@ const labels = new Map([
 const encoder = new TextEncoder();
 const rowBytes = 2048; // Native task-output projection limit, not a UTF-16 character count.
 const cursorPattern = /^(?:0|[1-9]\d{0,3})\.[a-f0-9]{64}$/u;
+const transcriptCursor = /^(?:0|[1-9]\d{0,9})\.[a-f0-9]{64}$/u;
 
 function renderRow(row: Wire): HTMLElement {
   const item = el("li", "task-output-row");
@@ -49,7 +52,8 @@ export function createTaskOutput() {
     keep: (has: (key: string) => boolean) => { if (selected && !has(selected.key)) reset(); },
     refresh: () => selected?.refresh(),
     bind(key: string, detail: HTMLElement, host: HTMLElement, actions: HTMLElement | undefined,
-      setModel: SetFacts, read: Read, openReader?: (trigger: HTMLButtonElement, keyboard: boolean) => void) {
+      setModel: SetFacts, read: Read, openReader?: (trigger: HTMLButtonElement, keyboard: boolean) => void,
+      readTranscript?: Read) {
       const inTask = detail instanceof HTMLDetailsElement;
       const visible = () => (!inTask || detail.open) && detail.isConnected && !detail.closest("[hidden]");
       const opener = button("", () => {
@@ -99,6 +103,14 @@ export function createTaskOutput() {
         rows.setAttribute("role", "list");
         rows.setAttribute("aria-label", tr("子代理活动记录", "Subagent activity"));
         rows.hidden = true;
+        const conversation = el("div", "messages task-transcript");
+        conversation.setAttribute("aria-label", tr("子代理会话", "Subagent conversation"));
+        const empty = el("p", "small muted", tr("暂无消息", "No messages yet"));
+        let transcript: Transcript | undefined;
+        let entries: TranscriptEntry[] = [];
+        let structured = false;
+        let omitted = false;
+        let truncated = false;
         const actions = el("div", "task-output-actions");
         actions.setAttribute("role", "group");
         actions.setAttribute("aria-label", tr("输出操作", "Output actions"));
@@ -129,7 +141,7 @@ export function createTaskOutput() {
           root.removeAttribute("data-failed");
           status.classList.remove("notice", "error");
           status.textContent = tr("读取中…", "Loading…");
-          if (cursor !== displayedCursor) clearRows();
+          if (!structured && cursor !== displayedCursor) clearRows();
           next = previous = undefined;
           controls();
           // The roster can replace the detail element while this exact task's output is pending.
@@ -142,21 +154,76 @@ export function createTaskOutput() {
             status.textContent = message;
             if (focus === back || focus === more || rows.contains(focus)) refresh.focus({ preventScroll: true });
             clearRows();
+            if (message === changed || message === ownership) {
+              transcript?.reset();
+              conversation.remove();
+              empty.remove();
+              entries = [];
+              structured = false;
+            }
             if (focus === selected?.opener || root.contains(focus)) {
               root.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
             }
           };
-          void read(key, cursor, request.signal).then(data => {
+          const changed = tr("输出已更新，请刷新。", "Output changed. Refresh.");
+          const ownership = tr("任务归属未确认。", "Task ownership unverified.");
+          const result = async () => {
+            if (readTranscript && (structured || cursor === undefined)) {
+              const page = await readTranscript(key, cursor, request.signal);
+              if (!live() || page.status !== "unavailable" || page.reason !== "structured_absent" || cursor !== undefined) return page;
+            }
+            return read(key, cursor, request.signal);
+          };
+          void result().then(data => {
             if (!live()) return;
-            if (data.status === "stale") return fail(tr("输出已更新，请刷新。", "Output changed. Refresh."));
+            if (data.status === "stale") return fail(changed);
             if (data.status === "ownership_changed" || data.status === "not_found") {
               if (selected) { selected.model = undefined; selected.setModel(); }
-              return fail(tr("任务归属未确认。", "Task ownership unverified."));
+              return fail(ownership);
             }
             if (data.status === "unavailable" && data.reason === "unsupported") {
               return fail(tr("宿主不支持读取任务输出。", "The host does not support task output."));
             }
             const taskStatus = knownActivityState(str(data.taskStatus));
+            if (data.status === "ok" && data.source === "journal") {
+              const content = list(data.messages).map(object);
+              if (!taskStatus || !Array.isArray(data.messages) || content.length > 40 ||
+                !content.every(row => ["assistant", "user", "toolResult", "bashExecution"].includes(str(row.role)))) return fail();
+              structured = true;
+              if (!cursor) { entries = []; omitted = false; truncated = false; }
+              omitted ||= data.filtered === true;
+              truncated ||= data.truncated === true;
+              const offset = entries.length;
+              entries.push(...content.map((message, index) => ({ key: `task:${offset + index}`, message })));
+              if (!conversation.isConnected) {
+                root.append(empty, conversation);
+                const scroller = root.closest<HTMLElement>("#details-scroll, .task-reader-scroll") ?? root;
+                transcript = new Transcript(conversation, scroller, empty, false);
+              }
+              if (selected) selected.setModel(undefined, taskStatus);
+              status.textContent = [
+                truncated && tr("部分记录过长或未写完", "Some records are too long or incomplete"),
+                omitted && tr("已隐藏部分内容", "Some content hidden"),
+              ].filter(Boolean).join(" · ");
+              rows.hidden = true;
+              back.hidden = true;
+              more.textContent = tr("加载后续", "Load more");
+              more.setAttribute("aria-label", more.textContent);
+              next = transcriptCursor.test(str(data.next)) && data.next !== cursor ? str(data.next) : undefined;
+              transcript?.render(entries, "", new Map());
+              return;
+            }
+            if (structured) {
+              transcript?.reset();
+              empty.remove();
+              conversation.remove();
+              transcript = undefined;
+              entries = [];
+              structured = false;
+              back.hidden = false;
+              more.textContent = tr("下一页", "Next");
+              more.setAttribute("aria-label", tr("下一页", "Next page"));
+            }
             const content = list(data.rows).map(object);
             if (data.status !== "ok" || !taskStatus || (data.coverage !== "recent" && data.coverage !== "full") ||
               !Array.isArray(data.rows) || content.length > 6 ||
@@ -211,7 +278,10 @@ export function createTaskOutput() {
             if (pending === request) { pending = undefined; controls(); }
           });
         }
-        selected = { key, host, root, opener, setModel, visible, cancel: () => pending?.abort(),
+        selected = { key, host, root, opener, setModel, visible, cancel: () => {
+          pending?.abort();
+          transcript?.reset();
+        },
           refresh: () => { if (!pending) load(); } };
         host.append(root);
         syncOpener(opener, true);

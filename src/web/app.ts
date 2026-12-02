@@ -1,4 +1,4 @@
-import { Api, RequestError, parseSession, parseSessions, sessionPath } from "./api.ts";
+import { Api, RequestError, newClientMessageId, parseSession, parseSessions, sessionPath } from "./api.ts";
 import type { Action, BranchSource, Image, Mode, Session } from "./api.ts";
 import { byId, button, el, errorText, field, isImageType, list, notice, num, object, option, str } from "./dom.ts";
 import type { Wire } from "./dom.ts";
@@ -32,9 +32,11 @@ import { bindCommandListKeys } from "./command-list-keys.ts";
 import { projectCacheRates, projectContextUsage } from "../runtime-metrics.ts";
 import { bindProjectRules, readGenerationSpeed, thinkingLabels } from "./session-sidebar.ts";
 import { sessionRail } from "./session-rail.ts";
+import { bindSessionOverview } from "./session-overview.ts";
 import type { RailCloseState } from "./session-rail.ts";
 import type { GenerationSpeed } from "../stream-speed.ts";
 import { applyStaticLocale, saveUiLocale, tr, uiLocale } from "./locale.ts";
+import { createWorkbenchState } from "./workbench-state.ts";
 
 applyStaticLocale();
 
@@ -187,6 +189,42 @@ const focusCliLauncher = (id: string) => btn(mobile.matches ? "open-navigation" 
 const rail = sessionRail(box("session-list"), {
   open: openSession, pause: id => void closeRailSession(id, false),
   close: id => void closeRailSession(id, true), retry: retryRailSession, changed: renderSessions, fallback: inp("search"),
+  membership: (type, id) => {
+    if (!workbenchState.supported()) {
+      try {
+        const ids = [...rail.entries()].map(([key]) => key).filter(key => type !== "remove" || key !== id);
+        localStorage.setItem("omo-web-open-sessions", JSON.stringify(type === "open" && !ids.includes(id) ? [...ids, id] : ids));
+        sessionStorage.removeItem("omo-web-open-sessions");
+      } catch (error) { if (!(error instanceof DOMException)) throw error; }
+    }
+    void workbenchState.mutate({ type, id }).catch(() => undefined);
+  },
+});
+const workbenchState = createWorkbenchState(api, [...rail.entries()].map(([id]) => id), state => {
+  rail.replace(state.sessions);
+  for (const key of ["theme", "palette"] as const) {
+    const select = sel(key);
+    if (select.value !== state.preferences[key]) {
+      select.value = state.preferences[key];
+      select.dispatchEvent(new Event("workbench-apply"));
+    }
+    try { localStorage.setItem(`omo-web-${key}`, state.preferences[key]); }
+    catch (error) { if (!(error instanceof DOMException)) throw error; }
+  }
+  const language = state.preferences.language;
+  if ((language === "en" || language === "zh-CN") && language !== uiLocale) {
+    if ([...drafts.values()].some(draft => draft.text || draft.commandText || draft.images.length || draft.reading) ||
+      createPending || sending.size || writes.size || current?.requests.size || follow.active ||
+      [...railClosures.values()].some(close => close.status === "pending")) {
+      notice(box("language-feedback"), tr("语言设置已更改；请先处理草稿和当前操作。", "Language changed; finish drafts and current actions first."));
+    } else if (saveUiLocale(language)) {
+      location.reload();
+    }
+  }
+  if (bootstrapped && transport === "open" && !recovering && !bootError) restoreSelectedSession();
+}, error => {
+  if (error instanceof RequestError && error.code === "token_refused") void bootstrap(true);
+  console.error("Workbench state synchronization failed", error);
 });
 const webBranchViews = new WeakMap<BranchSource, View>();
 const showBranch = branchDialog(api, (session, text, source) => {
@@ -358,7 +396,10 @@ function rememberAppearance(select: HTMLSelectElement, key: string, apply: () =>
     apply();
     try { localStorage.setItem(key, select.value); }
     catch (error) { if (!(error instanceof DOMException)) throw error; }
+    const preference = key === "omo-web-theme" ? "theme" : "palette";
+    void workbenchState.mutate({ type: "preference", key: preference, value: select.value }).catch(() => undefined);
   });
+  select.addEventListener("workbench-apply", apply);
   apply();
 }
 
@@ -414,7 +455,7 @@ function startLanguage(): void {
   const select = sel("language-select");
   const feedback = box("language-feedback");
   select.value = uiLocale;
-  select.addEventListener("change", () => {
+  select.addEventListener("change", async () => {
     const next = select.value;
     if ((next !== "en" && next !== "zh-CN") || next === uiLocale) return;
     const refuse = (message: string) => {
@@ -444,6 +485,12 @@ function startLanguage(): void {
         return;
       }
     }
+    try {
+      await workbenchState.mutate({ type: "preference", key: "language", value: next });
+    } catch {
+      refuse(tr("无法保存语言设置。", "Could not save the language setting."));
+      return;
+    }
     if (!saveUiLocale(next)) {
       try { sessionStorage.removeItem(languageReturnKey); } catch { /* No bookmark was stored. */ }
       refuse(tr("浏览器无法保存语言设置。", "Could not save the language setting."));
@@ -463,6 +510,7 @@ function rememberSelectedSession(id?: string): void {
 }
 
 function restoreSelectedSession(): void {
+  if (!workbenchState.ready()) return;
   if (selectionRestored) return;
   selectionRestored = true;
   if (current) return;
@@ -746,6 +794,8 @@ async function bootstrap(reconcile = false): Promise<void> {
     const tokenChanged = token !== api.token;
     if (tokenChanged && current) invalidateHistoryOnConnectionChange(current);
     api.token = token;
+    workbenchState.configure(data.workbenchState === true);
+    void workbenchState.refresh();
     engine = object(data.engine);
     unprotected = data.unprotected === true;
     handoffSupport = object(data.handoff);
@@ -1734,6 +1784,7 @@ function renderLiveDetailsActivity(view: View): void {
 
 function onEvent(event: Wire): void {
   const type = str(event.type);
+  if (type === "workbench-state-changed") { void workbenchState.refresh(); return; }
   if (type === "cli-live") { live.invalidate(str(event.id)); return; }
   if (type === "ready" || type === "engine") {
     if (type === "engine") {
@@ -2076,7 +2127,7 @@ async function sendPrompt(): Promise<void> {
   const turn = selectedMode === "prompt" ? "" : str(view.state.currentTurnId);
   const old = draft.admission;
   const clientMessageId = old && old.text === text && old.mode === selectedMode && old.turn === turn && old.imageList === images
-    ? old.id : crypto.randomUUID();
+    ? old.id : newClientMessageId();
   draft.admission = { id: clientMessageId, text, mode: selectedMode, turn, imageList: images };
   draft.error = "";
   sending.add(id);
@@ -2144,7 +2195,7 @@ async function sendCommand(view: View): Promise<void> {
     renderView();
     return;
   }
-  const clientMessageId = draft.commandAdmission?.text === text ? draft.commandAdmission.id : crypto.randomUUID();
+  const clientMessageId = draft.commandAdmission?.text === text ? draft.commandAdmission.id : newClientMessageId();
   draft.commandAdmission = { text, id: clientMessageId };
   fail("");
   sending.add(id);
@@ -2657,7 +2708,8 @@ let detailsQueue: ReturnType<typeof createDetailsQueue> | undefined;
 let overviewDirty = false;
 let branchData: Wire | undefined;
 let memoryData: Wire | undefined;
-let nativeData: { tasks: Wire; dag: Wire; memory: Wire; taskIndex: ReturnType<typeof runtimeTaskIndex>; snapshot?: Wire } | undefined;
+let nativeData: { tasks: Wire; dag: Wire; memory: Wire; taskIndex: ReturnType<typeof runtimeTaskIndex>; snapshot?: Wire;
+  childTranscript?: boolean } | undefined;
 const taskOutput = createTaskOutput();
 const taskReaderDialog = dialog("task-reader-dialog");
 const taskReader = floatingTaskReader(taskReaderDialog, {
@@ -3329,10 +3381,15 @@ function renderNativeDetails(view: View): void {
       const query = cursor ? `?${new URLSearchParams({ cursor })}` : "";
       return api.request(`${sessionPath(view.session.id)}/native-runtime/task/${key}/output${query}`, undefined, signal);
     };
+    const readTranscript = data.childTranscript ? (key: string, cursor: string | undefined, request: AbortSignal) => {
+      const signal = AbortSignal.any([request, AbortSignal.timeout(28_000)]);
+      const query = cursor ? `?${new URLSearchParams({ cursor })}` : "";
+      return api.request(`${path}/native-runtime/task/${key}/transcript${query}`, undefined, signal);
+    } : undefined;
     taskOutput.bind(key, detail, host, actions, setModel, readOutput, (trigger, keyboard) => {
       const task = nativeData?.taskIndex.get(key);
-      if (current === view && task) taskReader.open({ key, task, trigger, read: readOutput, keyboard });
-    });
+      if (current === view && task) taskReader.open({ key, task, trigger, read: readOutput, readTranscript, keyboard });
+    }, readTranscript);
   } }));
   if (outputFocus?.getClientRects().length && document.activeElement === document.body) outputFocus.focus({ preventScroll: true });
   if (selection && anchorNode?.isConnected && focusNode?.isConnected && selectedText?.contains(focusNode) &&
@@ -3378,7 +3435,8 @@ function loadNativeDetails(view: View): void {
     }).then(data => {
       if (!live()) return;
       const tasks = object(data.tasks);
-      nativeData = { tasks, dag: object(data.dag), memory: object(data.memory), taskIndex: runtimeTaskIndex(tasks) };
+      nativeData = { tasks, dag: object(data.dag), memory: object(data.memory), taskIndex: runtimeTaskIndex(tasks),
+        childTranscript: "childTranscript" in data && data.childTranscript === true };
       pruneDagTargets("current", nativeData.dag);
       renderNativeDetails(view);
     }).finally(() => {
@@ -3465,6 +3523,7 @@ function listen(): void {
   });
   btn("cli-follow-stop").addEventListener("click", stopFollowing);
   btn("cli-history-button").addEventListener("click", () => openCliHistory());
+  bindSessionOverview(api);
   btn("cli-live-button").addEventListener("click", () => { follow.stop(); toggleNav(false); live.open(); });
   btn("web-branch-button").addEventListener("click", () => {
     if (current && !sessionTransitionPending(current.session.id)) {
@@ -3533,6 +3592,7 @@ function listen(): void {
     if (source) watchStream(source, false);
     if (document.hidden || !navigator.onLine || recoveryBlocked || connection !== "online") return;
     void fetchSessions();
+    void workbenchState.refresh();
     if (current) void loadWorkbenchStatus(current);
     if (current && inspector.open) loadDetails(current, true);
   });
@@ -3692,6 +3752,7 @@ function listen(): void {
       draft.error = "";
     }
     renderView();
+    if (!prompt.value) void workbenchState.refresh();
   });
   prompt.addEventListener("keydown", event => {
     if (completion.key(event)) return;

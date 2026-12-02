@@ -1,0 +1,146 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { startApp } from "../src/server.ts";
+
+const chromium = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable");
+const browserTest = test.skipIf(!chromium || typeof Bun.WebView !== "function");
+
+async function waitFor(browser: Bun.WebView, condition: string): Promise<void> {
+  await browser.evaluate(`new Promise((resolve, reject) => {
+    const observer = new MutationObserver(check);
+    const timer = setTimeout(() => { observer.disconnect(); reject(Error(${JSON.stringify(condition)})); }, 10000);
+    function check() { if (${condition}) { clearTimeout(timer); observer.disconnect(); resolve(true); } }
+    observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    check();
+  })`);
+}
+
+browserTest("separate origins share membership and appearance without disturbing a draft or resuming on restart", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ow-browser-"));
+  const settings = {
+    dataDir: join(root, "private"), workspaces: [root], port: 0,
+    engineCommand: [process.execPath, fileURLToPath(new URL("./engine-fixture.ts", import.meta.url))] as const,
+  };
+  let app = await startApp(settings);
+  let failNextWrite = false;
+  let retryObserved: ((status: number) => void) | undefined;
+  const proxy = () => Bun.serve({
+    hostname: "127.0.0.1", port: 0, idleTimeout: 0,
+    async fetch(request) {
+      const target = new URL(new URL(request.url).pathname + new URL(request.url).search, app.url);
+      const headers = new Headers(request.headers);
+      headers.set("Host", app.url.host);
+      if (target.pathname === "/api/workbench-state" && request.method === "POST" && failNextWrite) {
+        failNextWrite = false;
+        return Response.json({ code: "synthetic_failure", error: "Synthetic interruption" }, { status: 503 });
+      }
+      const response = await app.fetch(new Request(target, { method: request.method, headers,
+        ...(request.method === "GET" ? {} : { body: request.body }) }));
+      if (target.pathname === "/api/workbench-state" && request.method === "POST" && retryObserved) {
+        retryObserved(response.status);
+        retryObserved = undefined;
+      }
+      return response;
+    },
+  });
+  using originA = proxy();
+  using originB = proxy();
+  try {
+    let bootstrap = await (await fetch(new URL("/api/bootstrap", app.url))).json();
+    const create = async (name: string) => {
+      const response = await fetch(new URL("/api/sessions", app.url), {
+        method: "POST", headers: { "Content-Type": "application/json", "X-OmO-Token": bootstrap.token },
+        body: JSON.stringify({ cwd: root, name }),
+      });
+      expect(response.status).toBe(201);
+      return String((await response.json()).session.id);
+    };
+    const second = await create("Second synthetic session");
+    await app.stop();
+    app = await startApp(settings);
+    bootstrap = await (await fetch(new URL("/api/bootstrap", app.url))).json();
+    const first = await create("First synthetic session");
+    await using a = new Bun.WebView({ backend: { type: "chrome", path: chromium ?? undefined, url: false }, width: 1440, height: 900 });
+    await using b = new Bun.WebView({ backend: { type: "chrome", path: chromium ?? undefined, url: false }, width: 1440, height: 900 });
+    await a.navigate("about:blank");
+    await a.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
+      if (location.origin === ${JSON.stringify(originA.url.origin)} && !sessionStorage.getItem("seeded")) {
+        sessionStorage.setItem("seeded", "1");
+        sessionStorage.setItem("omo-web-open-sessions", ${JSON.stringify(JSON.stringify([first, second]))});
+        localStorage.setItem("omo-web-theme", "dark");
+        localStorage.setItem("omo-web-language", "en");
+      }
+    ` });
+    await a.navigate(originA.url.href);
+    const row = (id: string) => `[data-session="${id}"]`;
+    await waitFor(a, `document.querySelector(${JSON.stringify(row(first))}) && document.querySelector(${JSON.stringify(row(second))}) && document.querySelector("#connection").dataset.state === "online"`);
+    await a.click(row(first));
+    await waitFor(a, `!document.querySelector("#prompt").disabled`);
+    await a.click("#prompt");
+    await a.type("Keep this synthetic draft");
+    await b.navigate("about:blank");
+    await b.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
+      if (location.origin === ${JSON.stringify(originB.url.origin)} && !sessionStorage.getItem("seeded")) {
+        sessionStorage.setItem("seeded", "1");
+        sessionStorage.setItem("omo-web-open-sessions", JSON.stringify([{ id: "obsolete", cwd: "/retired/private-path", name: "/retired/private-path", updatedAt: 1, archived: false }]));
+        localStorage.setItem("omo-web-theme", "light");
+      }
+    ` });
+    await b.navigate(originB.url.href);
+    await waitFor(b, `document.querySelector(${JSON.stringify(row(first))}) && document.querySelector(${JSON.stringify(row(second))}) && !document.querySelector('[data-session="obsolete"]') && document.documentElement.dataset.theme === "dark"`);
+    expect(await b.evaluate(`document.body.textContent.includes("/retired/private-path")`)).toBe(false);
+    await b.click(`[data-remove-session="${second}"]`);
+    await waitFor(a, `!document.querySelector(${JSON.stringify(row(second))})`);
+    await b.evaluate(`(() => {
+      sessionStorage.setItem("omo-web-selected-session", ${JSON.stringify(second)});
+      localStorage.setItem("omo-web-open-sessions", ${JSON.stringify(JSON.stringify([first, second]))});
+    })()`);
+    await b.reload();
+    await waitFor(b, `document.querySelector("#connection").dataset.state === "online" &&
+      !document.querySelector(${JSON.stringify(row(second))}) &&
+      !JSON.parse(localStorage.getItem("omo-web-open-sessions") || "[]").includes(${JSON.stringify(second)})`);
+    expect(await b.evaluate(`document.querySelector("#welcome").hidden`)).toBe(false);
+    const mutateFrom = (browser: Bun.WebView, type: "open" | "remove", id: string, base: number) =>
+      browser.evaluate(`fetch("/api/workbench-state", { method: "POST",
+        headers: { "Content-Type": "application/json", "X-OmO-Token": ${JSON.stringify(bootstrap.token)} },
+        body: JSON.stringify(${JSON.stringify({ type, id, base })}) }).then(response => response.status)`);
+    let revision = (await (await fetch(new URL("/api/workbench-state", app.url))).json()).revision;
+    expect(await Promise.all([mutateFrom(a, "open", "concurrent-a", revision), mutateFrom(b, "open", "concurrent-b", revision)]))
+      .toEqual([200, 200]);
+    await waitFor(a, `document.querySelector(${JSON.stringify(row("concurrent-a"))}) && document.querySelector(${JSON.stringify(row("concurrent-b"))})`);
+    revision = (await (await fetch(new URL("/api/workbench-state", app.url))).json()).revision;
+    expect(await Promise.all([mutateFrom(a, "remove", "concurrent-a", revision), mutateFrom(b, "remove", "concurrent-b", revision)]))
+      .toEqual([200, 200]);
+    await waitFor(a, `!document.querySelector(${JSON.stringify(row("concurrent-a"))}) && !document.querySelector(${JSON.stringify(row("concurrent-b"))})`);
+    await b.evaluate(`(() => { const select = document.querySelector("#theme"); select.value = "light"; select.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await waitFor(a, `document.documentElement.dataset.theme === "light"`);
+    const retried = Promise.withResolvers<number>();
+    retryObserved = retried.resolve;
+    failNextWrite = true;
+    await b.evaluate(`(() => { const select = document.querySelector("#palette"); select.value = "teal"; select.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    expect(await retried.promise).toBe(200);
+    await waitFor(a, `document.documentElement.dataset.palette === "teal"`);
+    expect(await a.evaluate(`document.querySelector("#prompt").value`)).toBe("Keep this synthetic draft");
+    await b.evaluate(`(() => { const select = document.querySelector("#language-select"); select.value = "zh-CN"; select.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await waitFor(a, `!document.querySelector("#language-feedback").hidden`);
+    expect(await a.evaluate(`document.querySelector("#prompt").value`)).toBe("Keep this synthetic draft");
+    expect((await readFile(join(settings.dataDir, "workbench.sqlite"))).includes(Buffer.from("Keep this synthetic draft"))).toBe(false);
+    await a.evaluate(`localStorage.setItem("omo-web-language", "zh-CN")`);
+    await app.stop();
+    app = await startApp(settings);
+    await a.reload();
+    await waitFor(a, `document.querySelector(${JSON.stringify(row(first))}) && document.querySelector("#connection").dataset.state === "online"`);
+    const after = await (await fetch(new URL("/api/bootstrap", app.url))).json();
+    expect(after.sessions.find((session: { id: string }) => session.id === first).active).toBe(false);
+    expect(await a.evaluate(`Boolean(document.querySelector(${JSON.stringify(row(second))}))`)).toBe(false);
+    expect(await a.evaluate(`document.documentElement.dataset.theme`)).toBe("light");
+    expect(await a.evaluate(`document.documentElement.dataset.palette`)).toBe("teal");
+    expect(await a.evaluate(`document.documentElement.lang`)).toBe("zh-CN");
+  } finally {
+    await app.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60000);

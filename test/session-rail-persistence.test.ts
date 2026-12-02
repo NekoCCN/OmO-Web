@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { WorkbenchFixture } from "./workbench-state-fixture.ts";
 
 const chromium = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable");
 const browserTest = test.skipIf(!chromium || typeof Bun.WebView !== "function");
@@ -25,7 +26,8 @@ browserTest("explicit membership survives a fresh tab and an absent server row",
   const requests: string[] = [];
   const actions: string[] = [];
   const targets: string[] = [];
-  const catalog = () => Response.json({ sessions: present ? [session, sibling] : [sibling],
+  using workbench = new WorkbenchFixture();
+  const catalog = () => Response.json({ token: "fixture-token", workbenchState: true, sessions: present ? [session, sibling] : [sibling],
     workspaces: directoryAvailable ? [session.cwd, sibling.cwd] : [sibling.cwd], engine: { online: true } });
   using server = Bun.serve({
     hostname: "127.0.0.1", port: 0, idleTimeout: 0,
@@ -33,9 +35,9 @@ browserTest("explicit membership survives a fresh tab and an absent server row",
       "/": () => new Response(Bun.file("public/index.html")),
       "/app.js": () => new Response(bundle),
       "/api/bootstrap": catalog,
+      "/api/workbench-state": request => workbench.request(request),
       "/api/sessions": catalog,
-      "/api/events": () => new Response(new ReadableStream({ start(c) { c.enqueue(": ready\n\n"); } })
-        .pipeThrough(new TextEncoderStream()), { headers: { "Content-Type": "text/event-stream" } }),
+      "/api/events": () => workbench.stream(),
       "/api/sessions/:id": request => {
         requests.push(request.params.id);
         return Response.json({ session, state: {}, messages: [] });
@@ -89,11 +91,10 @@ browserTest("explicit membership survives a fresh tab and an absent server row",
   expect(targets).toEqual(["persisted", "persisted", "persisted"]);
   await using otherTab = new Bun.WebView({ backend: { type: "chrome", path: chromium ?? undefined, url: false }, width: 1440, height: 900 });
   await otherTab.navigate(server.url.href);
-  await otherTab.evaluate(`(() => {
-    const key = "omo-web-open-sessions";
-    const members = JSON.parse(localStorage.getItem(key));
-    members.push("sibling");
-    localStorage.setItem(key, JSON.stringify(members));
+  await otherTab.evaluate(`(async () => {
+    const state = await (await fetch("/api/workbench-state")).json();
+    await fetch("/api/workbench-state", { method: "POST", headers: { "Content-Type": "application/json", "X-OmO-Token": "fixture-token" },
+      body: JSON.stringify({ type: "open", id: "sibling", base: state.revision }) });
   })()`);
   await waitFor(browser, `document.querySelector('#session-list [data-session="sibling"]')`);
   await browser.evaluate(`(() => { sessionStorage.clear(); sessionStorage.setItem("seeded", "1"); })()`);
@@ -101,14 +102,14 @@ browserTest("explicit membership survives a fresh tab and an absent server row",
   await browser.reload();
   await waitFor(browser, `document.querySelector("#connection").dataset.state === "online"`);
   expect(await browser.evaluate(`Boolean(document.querySelector(${JSON.stringify(row)}))`)).toBe(true);
-  expect(await browser.evaluate(`document.querySelector(${JSON.stringify(row)})?.textContent`)).toContain(session.name);
+  expect(await browser.evaluate(`document.querySelector(${JSON.stringify(row)})?.textContent`)).toContain(session.id);
   expect(requests).toEqual(["persisted", "persisted"]);
   await browser.click(retry);
   expect(requests).toEqual(["persisted", "persisted"]);
   directoryAvailable = false;
   await browser.reload();
   await waitFor(browser, `document.querySelector("#connection").dataset.state === "online"`);
-  expect(await browser.evaluate(`document.querySelector(${JSON.stringify(row)})?.textContent`)).toContain(session.name);
+  expect(await browser.evaluate(`document.querySelector(${JSON.stringify(row)})?.textContent`)).toContain(session.id);
   expect(await browser.evaluate(`document.querySelector(${JSON.stringify(row)})?.closest("[data-cwd]").dataset.cwd`)).toBe("");
   await browser.click('[data-remove-session="persisted"]');
   expect(await browser.evaluate(`Boolean(document.querySelector(${JSON.stringify(row)}))`)).toBe(false);

@@ -710,7 +710,7 @@ realRuntime("reads two real Web bindings and seeded DAG/task records through iso
       const receipt = await response.text();
       expect(response.status).toBe(200);
       expect(JSON.parse(receipt)).toEqual({
-        tasks: { status: "empty" }, dag: unknownWindow,
+        tasks: { status: "empty" }, dag: unknownWindow, childTranscript: true,
         memory: { status: "ok", totalSteps: 0, reflectedSteps: 0 },
       });
       const snapshotUrl = new URL(url);
@@ -782,7 +782,7 @@ realRuntime("reads two real Web bindings and seeded DAG/task records through iso
           configuredModel: "fixture/review", upstream: [0] }],
     });
     expect(await (await fetch(b)).json()).toEqual({
-      tasks: { status: "empty" }, dag: unknownWindow, memory: { status: "ok", totalSteps: 0, reflectedSteps: 0 },
+      tasks: { status: "empty" }, dag: unknownWindow, memory: { status: "ok", totalSteps: 0, reflectedSteps: 0 }, childTranscript: true,
     });
     const cross = new URL(`${b.pathname}/dag/${key}?scope=history`, b);
     expect(await (await fetch(cross)).json()).toEqual({ status: "not_found" });

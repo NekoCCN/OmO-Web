@@ -69,8 +69,24 @@ browserTest("pause stops running and queued work without deleting the record or 
     await waitFor(freshTab, `document.querySelector('[data-session="${id}"]')`);
     expect(await freshTab.evaluate(`document.querySelector("#welcome").hidden`)).toBe(false);
     expect((await calls()).filter(line => line.startsWith("open_session "))).toEqual(paused.filter(line => line.startsWith("open_session ")));
+    await freshTab.evaluate(`(() => {
+      const original = window.fetch;
+      window.railWrite = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { window.fetch = original; reject(Error("membership write timed out")); }, 5000);
+        window.fetch = async (...args) => {
+          const response = await original(...args);
+          if (args[0] === "/api/workbench-state" && args[1]?.method === "POST" &&
+              JSON.parse(args[1].body).type === "remove" && JSON.parse(args[1].body).id === ${JSON.stringify(id)}) {
+            clearTimeout(timer); window.fetch = original;
+            if (response.ok) resolve(true); else reject(Error("membership write failed"));
+          }
+          return response;
+        };
+      });
+    })()`);
     await freshTab.click(`[data-remove-session="${id}"]`);
     await waitFor(freshTab, `!document.querySelector('[data-session="${id}"]')`);
+    await freshTab.evaluate("window.railWrite");
     expect(await freshTab.evaluate(`Boolean(document.querySelector('[data-session="${sibling}"]'))`)).toBe(true);
     expect(await journal.text()).toBe(original);
     expect((await calls()).filter(line => line.startsWith("close_session "))).toEqual(paused.filter(line => line.startsWith("close_session ")));
@@ -85,15 +101,16 @@ browserTest("pause stops running and queued work without deleting the record or 
         if (${seed}) await view.cdp("Page.addScriptToEvaluateOnNewDocument", { source:
           ${JSON.stringify(`if (location.origin === ${JSON.stringify(app.url.origin)}) sessionStorage.setItem("omo-web-open-sessions", ${JSON.stringify(JSON.stringify([id]))});`)} });
         await view.navigate(${JSON.stringify(app.url.href)});
-        const saved = await view.evaluate('localStorage.getItem("omo-web-open-sessions")');
         await view.evaluate(\`new Promise((resolve, reject) => {
           const observer = new MutationObserver(check);
-          const timer = setTimeout(() => { observer.disconnect(); reject(Error("rail row missing")); }, 5000);
-          function check() { if (document.querySelector('[data-session="${id}"]')) {
+          const timer = setTimeout(() => { observer.disconnect(); reject(Error("removed rail row reappeared")); }, 5000);
+          function check() { if (!document.querySelector('[data-session="${id}"]') &&
+              document.querySelector('[data-session="${sibling}"]') &&
+              document.querySelector("#connection").dataset.state === "online") {
             clearTimeout(timer); observer.disconnect(); resolve(true);
           } }
           observer.observe(document.body, { childList: true, subtree: true, attributes: true }); check();
-        })\`).catch(error => { throw Error("seed=${seed}; stored=" + saved + "; " + error); });
+        })\`).catch(error => { throw Error("seed=${seed}; " + error); });
         const closed = new Promise((resolve, reject) => {
           const timer = setTimeout(() => { watcher.close(); reject(Error("Chrome did not close")); }, 5000);
           const watcher = watch(${JSON.stringify(relaunchProfile)}, async (_, filename) => {

@@ -1,0 +1,41 @@
+name: Windows journal quarantine
+
+on:
+  push:
+    paths: [".github/workflows/windows-history.yml", "src/**", "test/session-overview.test.ts", "scripts/pack-*.ts", "package.json", "bun.lock"]
+  pull_request:
+    paths: [".github/workflows/windows-history.yml", "src/**", "test/session-overview.test.ts", "scripts/pack-*.ts", "package.json", "bun.lock"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quarantine:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - name: Verify quarantine on Windows and build the install package
+        shell: pwsh
+        run: |
+          $private = Join-Path $env:LOCALAPPDATA ('ov-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
+          New-Item -ItemType Directory -Path $private | Out-Null
+          $env:TMP = $env:TEMP = $env:TMPDIR = $private
+          $env:NODE_COMPILE_CACHE = Join-Path $private 'node-compile-cache'
+          $env:BUN_RUNTIME_TRANSPILER_CACHE_PATH = Join-Path $private 'bun-transpiler'
+          try {
+            bun test ./test/session-overview.test.ts --timeout 45000
+            if ($LASTEXITCODE -ne 0) { throw 'Windows journal tests failed' }
+            bun run npm:pack
+            if ($LASTEXITCODE -ne 0) { throw 'Package build failed' }
+          } finally {
+            Remove-Item -LiteralPath $private -Recurse -Force
+          }

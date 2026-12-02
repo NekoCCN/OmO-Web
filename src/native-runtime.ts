@@ -4,6 +4,7 @@ import type { Engine } from "./engine.ts";
 import { count, dagReply, dagStatuses, identity, projectDagRow, projectDagSnapshot,
   projectTasks, scopedTasks, RUNTIME_LIST_LIMIT } from "./native-runtime-projection.ts";
 import { projectTaskOutput, rememberTaskOutput, taskOutputPage } from "./native-runtime-task-output.ts";
+import { readChildTranscriptPage } from "./native-runtime-child-journal.ts";
 import type { DagScope, RuntimeTaskOwner } from "./native-runtime-projection.ts";
 import { array, entryId, WebError } from "./protocol.ts";
 import type { Action, WireObject } from "./protocol.ts";
@@ -25,6 +26,7 @@ export type NativeRuntimeBinding = Readonly<z.infer<typeof binding>> & RuntimeTa
   readonly route: string;
   readonly dagKey: (runId: string) => string;
   readonly taskOutputPageKey: (taskKey: string, offset: number, revision: string) => string;
+  readonly childTranscriptPageKey: (taskKey: string, offset: number, identity: string) => string;
 };
 
 /** Use the initial native state only when it agrees with the journal Web opened. */
@@ -43,6 +45,8 @@ export function bindNativeRuntime(raw: unknown, expected: {
     dagKey: runId => createHmac("sha256", secret).update(runId).digest("hex"),
     taskOutputPageKey: (taskKey, offset, revision) =>
       createHmac("sha256", secret).update(`task-output\0${taskKey}\0${offset}\0`).update(revision).digest("hex"),
+    childTranscriptPageKey: (taskKey, offset, identity) =>
+      createHmac("sha256", secret).update(`child-transcript\0${taskKey}\0${offset}\0`).update(identity).digest("hex"),
     taskKey: taskId => createHmac("sha256", secret).update("task\0").update(taskId).digest("hex") };
 }
 
@@ -55,6 +59,7 @@ type Failure =
 type Empty = { readonly status: "empty" };
 type DagRow = Readonly<ReturnType<typeof projectDagRow>>;
 export type NativeRuntimeSummary = {
+  readonly childTranscript?: true;
   readonly tasks: Failure | ReturnType<typeof projectTasks>;
   readonly dag: Failure | { readonly status: "unavailable"; readonly reason: "native_window_unverified" } |
     { readonly status: "ok"; readonly rows: readonly DagRow[]; readonly limitReached: boolean; readonly coverage: "native_window" };
@@ -118,6 +123,7 @@ export type RuntimeReadScope = {
   readonly target: NativeRuntimeBinding;
   readonly isCurrent: () => boolean;
   readonly verifyWorkspace: () => Promise<unknown>;
+  readonly childJournal?: { readonly agentDir: string };
 };
 
 async function bindingState({ engine, target, isCurrent, verifyWorkspace }: RuntimeReadScope): Promise<{ state: WireObject } | Failure> {
@@ -160,7 +166,7 @@ export async function readNativeRuntime(scope: RuntimeReadScope): Promise<Native
       readDagSection(scope, "current"),
       readExtension(scope, { name: "omo.memory.status", data: {} }, raw => projectMemory(raw, target.sessionId)),
     ]);
-    return { tasks, dag, memory };
+    return { tasks, dag, memory, ...(scope.childJournal && { childTranscript: true as const }) };
   });
   return "status" in result ? all(result) : result;
 }
@@ -224,6 +230,30 @@ export async function readNativeTaskOutput(scope: RuntimeReadScope | RuntimeInac
   if (!scope.isCurrent()) return ownershipChanged;
   if (result.status === "ok") rememberTaskOutput(key, result);
   return taskOutputPage(key, { cursor, sign: (offset, revision) => target.taskOutputPageKey(key, offset, revision) });
+}
+
+export async function readNativeChildTranscript(scope: RuntimeReadScope | RuntimeInactiveReason, key: string, cursor?: string) {
+  if (typeof scope === "string") return unavailable(scope);
+  const { target } = scope;
+  return withinBinding(scope, async () => {
+    const tasks = await readExtension(scope, { name: "omo.task.list", data: { parent_session_id: target.sessionId } },
+      raw => scopedTasks(raw, target));
+    if ("status" in tasks) return tasks;
+    const task = tasks.byKey.get(key);
+    if (!task) return notFound;
+    const guard = await sameBinding(scope);
+    if (guard || !scope.isCurrent()) return guard ?? ownershipChanged;
+    return readChildTranscriptPage({
+      agentDir: scope.childJournal?.agentDir,
+      cwd: target.cwd,
+      parentSessionId: target.sessionId,
+      taskId: task.id,
+      taskStatus: task.status,
+      cursor,
+      sign: (offset, identity) => target.childTranscriptPageKey(key, offset, identity),
+      verifyWorkspace: scope.verifyWorkspace,
+    });
+  });
 }
 
 export async function readNativeDag(scope: RuntimeReadScope | RuntimeInactiveReason, key: string, selection: DagScope) {

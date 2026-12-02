@@ -263,7 +263,8 @@ export class Transcript {
   private indexed?: readonly TranscriptEntry[];
   private indexedLength = 0;
 
-  constructor(private readonly root: HTMLElement, private readonly scroller: HTMLElement, private readonly empty: HTMLElement) {
+  constructor(private readonly root: HTMLElement, private readonly scroller: HTMLElement, private readonly empty: HTMLElement,
+    private readonly followTail = true) {
     this.status.setAttribute("role", "status");
     this.olderError.setAttribute("role", "status");
   }
@@ -285,7 +286,7 @@ export class Transcript {
     this.root.replaceChildren();
     this.status.textContent = "";
     this.empty.hidden = false;
-    this.scroller.scrollTop = 0;
+    if (this.followTail) this.scroller.scrollTop = 0;
   }
 
   render(entries: readonly TranscriptEntry[], liveKey: string, tools: ReadonlyMap<string, ToolTrace>, forceBottom = false,
@@ -329,7 +330,7 @@ export class Transcript {
       ? rowFocus.parentElement?.querySelector<HTMLElement>(".tool-summary")
       : rowFocus?.querySelector<HTMLElement>(".tool-summary");
     const nearEnd = scrollHeight - clientHeight - scrollTop < 72;
-    const follow = this.forceBottom || (nearEnd && !rowFocus && active !== this.older);
+    const follow = this.forceBottom || (this.followTail && nearEnd && !rowFocus && active !== this.older);
     this.forceBottom = false;
     const afterControls = this.olderError.nextElementSibling;
     const boundary = expand && afterControls instanceof HTMLElement ? afterControls : undefined;

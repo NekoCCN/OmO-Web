@@ -7,7 +7,7 @@ import { modelProfile, registeredModel } from "./model-options.ts";
 import type { ModelTarget } from "./model-options.ts";
 import { applyBackgroundAction, readBackground } from "./native-background.ts";
 import type { BackgroundAction } from "./native-background.ts";
-import { bindNativeRuntime, navigateSessionTree, readBranchRuntime, readCurrentTodo, readNativeDag, readNativeDagHistory,
+import { bindNativeRuntime, navigateSessionTree, readBranchRuntime, readCurrentTodo, readNativeChildTranscript, readNativeDag, readNativeDagHistory,
   readNativeRuntime, readNativeTaskOutput, readSessionTree, readTodoHistory, readWorkbenchStatus, unavailableNativeRuntime } from "./native-runtime.ts";
 import type { NativeRuntimeBinding, RuntimeInactiveReason, RuntimeReadScope } from "./native-runtime.ts";
 import type { DagScope } from "./native-runtime-projection.ts";
@@ -848,8 +848,10 @@ export class Sessions {
     if (this.engine.usesListeningTransport) return "unsupported";
     if (!live.runtime) return "binding_unverified";
     const host = this.engine.status;
+    const profileDir = this.hostGuard?.sameProfile === true ? this.hostGuard.profileDir : undefined;
     return {
       engine: this.engine, target: live.runtime, verifyWorkspace: () => this.#requireRowWorkspace(row),
+      ...(profileDir === undefined ? {} : { childJournal: { agentDir: resolve(profileDir) } }),
       isCurrent: () => {
         const current = this.#rows.get(id);
         return this.engine.status === host && this.#live.get(id) === live &&
@@ -961,6 +963,10 @@ export class Sessions {
 
   nativeTaskOutput(id: SessionKey, key: string, cursor?: string) {
     return readNativeTaskOutput(this.#runtimeRead(id), key, cursor);
+  }
+
+  nativeChildTranscript(id: SessionKey, key: string, cursor?: string) {
+    return readNativeChildTranscript(this.#runtimeRead(id), key, cursor);
   }
 
   nativeDagHistory(id: SessionKey) {

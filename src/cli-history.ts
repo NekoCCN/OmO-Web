@@ -8,6 +8,11 @@ import { WebError, record, transcriptMessage } from "./protocol.ts";
 import type { WireObject } from "./protocol.ts";
 import type { BranchSource } from "./session-branches.ts";
 import { WorkspaceAccess } from "./workspace-access.ts";
+import { moveWindowsJournal, windowsJournalMoveSupported } from "./windows-journal-move.ts";
+import { fileStamp, hasFsCode, historyStoreKey, nodeKey, owned, ownedDirectory,
+  sessionDirName, validHistoryId as validId } from "./cli-history-identity.ts";
+
+export { sessionDirName } from "./cli-history-identity.ts";
 
 /**
  * Scan and read budgets. An exact catalog checks only its native bucket and
@@ -57,14 +62,16 @@ export type CliSessionDetail = {
 type HistoryDirectory = { readonly root: string; readonly workspaceKey?: string };
 type FileRef = HistoryDirectory & { readonly path: string; readonly bucketKey?: string };
 export type ScopedBranchSource = BranchSource & { readonly workspaceKey?: string };
-type JournalSelection = { readonly path: string; readonly stamp: string; readonly bucketKey: string };
+type JournalSelection = { readonly path: string; readonly stamp: string; readonly bucketKey: string;
+  readonly profileKey?: string };
 export type ScopedSummary = CliSessionSummary & { readonly nativeSessionId: string; readonly workspaceKey?: string;
   readonly journal?: JournalSelection };
 export type HistoryDeleteStatus = "deleted" | "stale" | "unsafe" | "in_use" | "unverified" | "failed" | "outcome_unknown";
 export type HistoryOwner = { readonly nativeId?: string | null; readonly path?: string | null };
-type DeletionInventory = {
+export type DeletionInventory = {
   readonly bucket: string;
   readonly identity: BigIntStats;
+  readonly profileKey: string | undefined;
   readonly journalCounts: ReadonlyMap<string, number>;
   readonly mover: string;
   stamp: string;
@@ -253,13 +260,18 @@ export class CliHistory {
 
   /** One bounded exact-bucket identity pass per batch, not one transcript scan per selected row. */
   async deletionInventory(cwd: string): Promise<DeletionInventory | "unsafe" | "unverified"> {
-    if (process.platform !== "linux" || process.getuid === undefined || this.#agentDir === undefined) return "unverified";
-    const bucket = join(this.#agentDir, "sessions", sessionDirName(cwd));
+    if (!historyQuarantineSupported() || this.#agentDir === undefined) return "unverified";
+    const base = join(this.#agentDir, "sessions");
+    const bucket = join(base, sessionDirName(cwd));
     try {
       const mover = await nativeMoverRecord();
       if (!mover) return "unverified";
       const identity = await lstat(bucket, { bigint: true });
-      if (!ownedDirectory(identity) || await realpath(bucket) !== bucket) return "unsafe";
+      const windows = process.platform === "win32";
+      const canonical = await realpath(bucket);
+      if (windows ? !identity.isDirectory() || identity.ino === 0n || canonical.toLowerCase() !== bucket.toLowerCase()
+        : !ownedDirectory(identity) || canonical !== bucket) return "unsafe";
+      const profileKey = historyStoreKey(await lstat(this.#agentDir, { bigint: true }), await lstat(base, { bigint: true }));
       const counts = new Map<string, number>();
       const dir = await opendir(bucket);
       let entries = 0;
@@ -281,7 +293,7 @@ export class CliHistory {
       }
       const stamp = fileStamp(identity);
       if (fileStamp(await lstat(bucket, { bigint: true })) !== stamp) return "unverified";
-      return { bucket, identity, journalCounts: counts, mover, stamp };
+      return { bucket, identity, profileKey, journalCounts: counts, mover, stamp };
     } catch (error) {
       if (error instanceof UnsafeHistory || hasFsCode(error)) return "unsafe";
       throw error;
@@ -443,13 +455,10 @@ const moveLockName = "move.lock";
 const quarantineName = ".omo-web-trash";
 const movedMarker = "omo-desktop-moved.json";
 class UnsafeHistory extends Error {}
-const hasFsCode = (error: unknown): error is Error & { readonly code: string } =>
-  error instanceof Error && "code" in error && typeof error.code === "string";
-const nodeKey = (info: BigIntStats) => `${info.dev}:${info.ino}:${info.birthtimeNs}`;
-const fileStamp = (info: BigIntStats) =>
-  `${nodeKey(info)}:${info.ctimeNs}:${info.mtimeNs}:${info.size}:${info.uid}:${info.mode}:${info.nlink}`;
-const owned = (info: BigIntStats) => info.ino !== 0n && Number(info.uid) === process.getuid?.();
-const ownedDirectory = (info: BigIntStats) => info.isDirectory() && owned(info) && (info.mode & 0o022n) === 0n;
+
+export function historyQuarantineSupported(): boolean {
+  return (process.platform === "linux" && process.getuid !== undefined) || windowsJournalMoveSupported();
+}
 
 function shortHeader(text: string, size: number | bigint) {
   const cut = text.lastIndexOf("\n");
@@ -459,6 +468,7 @@ function shortHeader(text: string, size: number | bigint) {
 }
 
 async function nativeMoverRecord() {
+  if (process.platform === "win32") return JSON.stringify({ pid: process.pid });
   const boot = /^btime (\d+)$/m.exec(await readFile("/proc/stat", "utf8"));
   return boot && JSON.stringify({ pid: process.pid, bootAtMs: Number(boot[1]) * 1000, processStartedAtMs: webStartedAt });
 }
@@ -479,9 +489,12 @@ function containedJournal(info: BigIntStats, device: bigint) {
  * inode. Directory descriptors pin the source, lock, and private destination.
  * Never copy or unlink a journal, and never reclaim someone else's lease. */
 export function quarantineCliHistory(row: ScopedSummary, inventory: DeletionInventory): HistoryDeleteStatus {
+  if (!historyQuarantineSupported()) return "unverified";
+  if (process.platform === "win32") return moveWindowsJournal(row, inventory);
   const journal = row.journal;
   if (!journal || dirname(journal.path) !== inventory.bucket) return "unsafe";
   if (journal.bucketKey !== nodeKey(inventory.identity)) return "stale";
+  if (journal.profileKey !== undefined && journal.profileKey !== inventory.profileKey) return "stale";
   if ((inventory.journalCounts.get(row.nativeSessionId) ?? 0) > 1) return "unsafe";
   const uid = process.getuid?.();
   if (uid === undefined) return "unverified";
@@ -510,6 +523,12 @@ export function quarantineCliHistory(row: ScopedSummary, inventory: DeletionInve
     const current = statIfPresent(inventory.bucket);
     if (!current || !ownedDirectory(current) || nodeKey(current) !== nodeKey(inventory.identity) ||
         realpathSync(inventory.bucket) !== inventory.bucket) return false;
+    if (journal.profileKey !== undefined) {
+      const base = dirname(inventory.bucket);
+      if (historyStoreKey(lstatSync(dirname(base), { bigint: true }), lstatSync(base, { bigint: true })) !== journal.profileKey) {
+        return false;
+      }
+    }
     // Native may resolve a moved profile to a different holder directory.
     // Also reject ancestors where another uid could replace a path component.
     let child = current;
@@ -526,8 +545,12 @@ export function quarantineCliHistory(row: ScopedSummary, inventory: DeletionInve
   let lock: { readonly path: string; readonly identity: BigIntStats } | undefined;
   let moved = false;
   try {
-    const workspace = statIfPresent(row.cwd);
-    if (!workspace?.isDirectory() || nodeKey(workspace) !== row.workspaceKey || realpathSync(row.cwd) !== row.cwd) return "stale";
+    // Legacy picker selections are always workspace-bound. Overview binds
+    // to the profile instead and treats an unselected recorded cwd as data.
+    if (journal.profileKey === undefined || row.workspaceKey !== undefined) {
+      const workspace = statIfPresent(row.cwd);
+      if (!workspace?.isDirectory() || nodeKey(workspace) !== row.workspaceKey || realpathSync(row.cwd) !== row.cwd) return "stale";
+    }
     if (!inBucket()) return "unsafe";
     const device = inventory.identity.dev;
     const bucketFdPath = dirAt(inventory.bucket, device);
@@ -613,16 +636,6 @@ export function quarantineCliHistory(row: ScopedSummary, inventory: DeletionInve
       for (const fd of fds.reverse()) closeSync(fd);
     }
   }
-}
-
-/** Native per-cwd journal bucket under `<profile>/sessions`. Shared by discovery and
- * shared-store placement verification: both sides must resolve the identical directory. */
-export function sessionDirName(cwd: string): string {
-  return `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
-}
-
-function validId(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= 200 && !/[/\\\0]/.test(value);
 }
 
 function checkId(id: string): void {

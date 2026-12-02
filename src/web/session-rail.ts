@@ -7,15 +7,10 @@ const storageKey = "omo-web-open-sessions";
 function readEntries(stored: string | null, opened: Map<string, Session | undefined>): void {
   const entries: unknown = stored ? JSON.parse(stored) : [];
   for (const entry of list(entries)) {
-    if (typeof entry === "string" && entry && !opened.has(entry)) opened.set(entry, undefined);
+    if (typeof entry === "string" && /^[A-Za-z0-9_-]{1,128}$/u.test(entry) && !opened.has(entry)) opened.set(entry, undefined);
     else if (entry && typeof entry === "object" && !Array.isArray(entry)) {
       const value = entry as Record<string, unknown>;
-      if (typeof value.id !== "string" || !value.id || typeof value.cwd !== "string" ||
-        typeof value.name !== "string" || typeof value.updatedAt !== "number" || typeof value.archived !== "boolean") continue;
-      if (!opened.get(value.id)) opened.set(value.id, {
-        id: value.id, cwd: value.cwd, name: value.name, updatedAt: value.updatedAt, archived: value.archived,
-        active: false, running: false, settled: false,
-      });
+      if (typeof value.id === "string" && /^[A-Za-z0-9_-]{1,128}$/u.test(value.id) && !opened.has(value.id)) opened.set(value.id, undefined);
     }
   }
 }
@@ -82,6 +77,7 @@ export function sessionRail(host: HTMLElement, controls: {
   readonly close: (id: string) => void;
   readonly retry: (id: string) => void;
   readonly changed: () => void;
+  readonly membership: (type: "open" | "remove", id: string) => void;
   readonly fallback: HTMLInputElement;
 }) {
   const opened = restoreOpened();
@@ -89,37 +85,6 @@ export function sessionRail(host: HTMLElement, controls: {
   const groups = new Map<string, Group>();
   const rows = new Map<string, Row>();
   let serial = 0;
-  let durable = true;
-
-  function save(): void {
-    try {
-      localStorage.setItem(storageKey, JSON.stringify([...opened].map(([id, session]) => session
-        ? { id, name: session.name, cwd: session.cwd, updatedAt: session.updatedAt, archived: session.archived } : id)));
-      durable = true;
-      sessionStorage.removeItem(storageKey);
-    }
-    catch (error) {
-      if (!(error instanceof DOMException)) throw error;
-      durable = false;
-    }
-  }
-  function synchronize(): void {
-    if (!durable) return;
-    try {
-      const next = new Map<string, Session | undefined>();
-      readEntries(localStorage.getItem(storageKey), next);
-      opened.clear();
-      for (const [id, session] of next) opened.set(id, session);
-    } catch (error) {
-      if (!(error instanceof DOMException || error instanceof SyntaxError)) throw error;
-    }
-  }
-  save();
-  window.addEventListener("storage", event => {
-    if (event.key !== storageKey && event.key !== null) return;
-    synchronize();
-    controls.changed();
-  });
 
   function setFolded(group: Group, collapsed: boolean): void {
     group.toggle.setAttribute("aria-expanded", String(!collapsed));
@@ -254,25 +219,30 @@ export function sessionRail(host: HTMLElement, controls: {
   return {
     has: (id: string) => opened.has(id),
     open(session: Session): void {
-      synchronize();
       folded.delete(session.cwd);
+      const added = !opened.has(session.id);
       opened.set(session.id, session);
-      save();
+      if (added) controls.membership("open", session.id);
     },
     update(sessions: readonly Session[]): void {
-      synchronize();
-      let changed = false;
       for (const session of sessions) if (opened.has(session.id)) {
         opened.set(session.id, session);
-        changed = true;
       }
-      if (changed) save();
+    },
+    replace(ids: readonly string[]): void {
+      const next = new Map(ids.map(id => [id, opened.get(id)]));
+      opened.clear();
+      for (const [id, session] of next) opened.set(id, session);
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(ids));
+        sessionStorage.removeItem(storageKey);
+      } catch (error) { if (!(error instanceof DOMException)) throw error; }
+      controls.changed();
     },
     entries: () => opened.entries(),
     remove(id: string): boolean {
-      synchronize();
       if (!opened.delete(id)) return false;
-      save();
+      controls.membership("remove", id);
       return true;
     },
     render,

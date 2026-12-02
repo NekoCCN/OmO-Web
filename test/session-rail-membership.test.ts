@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { WorkbenchFixture } from "./workbench-state-fixture.ts";
 
 const chromium = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable") ?? Bun.which("google-chrome");
 const browserTest = test.skipIf(!chromium || typeof Bun.WebView !== "function");
@@ -105,8 +106,9 @@ for (const [width, locale] of [[1440, "en"], [390, "zh-CN"]] as const) {
     let workspaces: readonly string[] = roots;
     let closeResponse: Promise<Response> | undefined;
     let publish: ((event: object) => void) | undefined;
+    using workbench = new WorkbenchFixture();
     const asset = (path: string) => () => new Response(Bun.file(`public/${path}`));
-    const catalog = () => Response.json({ sessions: [...sessions.values()], workspaces, fileBrowser: { platform: "posix" }, engine: { online: true } });
+    const catalog = () => Response.json({ token: "fixture-token", sessions: [...sessions.values()], workspaces, fileBrowser: { platform: "posix" }, engine: { online: true }, workbenchState: true });
     using server = Bun.serve({
       hostname: "127.0.0.1", port: 0, idleTimeout: 0,
       routes: {
@@ -119,6 +121,7 @@ for (const [width, locale] of [[1440, "en"], [390, "zh-CN"]] as const) {
       "/agent-journal.css": asset("agent-journal.css"),
         "/icons.svg": asset("icons.svg"), "/favicon.svg": asset("favicon.svg"), "/app.js": () => new Response(bundle),
         "/api/bootstrap": catalog,
+        "/api/workbench-state": request => workbench.request(request, () => publish?.({ type: "workbench-state-changed" })),
         "/api/events": () => new Response(new ReadableStream({
           start(controller) {
             controller.enqueue(": fixture\n\n");
@@ -323,10 +326,10 @@ for (const [width, locale] of [[1440, "en"], [390, "zh-CN"]] as const) {
     await waitFor(browser, ready);
     await waitFor(browser, visibleConversation(second.id));
     await showRail(browser, mobile);
-    expect(await sessionIds(browser, railLink)).toEqual([second.id, "beta-one", "unknown"]);
+    expect(await sessionIds(browser, railLink)).toEqual([second.id]);
     expect(await sessionIds(browser, `${railLink}[aria-current="true"]`)).toEqual([second.id]);
     expect(snapshots).toEqual([first.id, second.id, second.id, second.id]);
-    expect(await browser.evaluate(storage)).toEqual([second.id, "beta-one", "unknown"]);
+    expect(await browser.evaluate(storage)).toEqual([second.id]);
     expect(writes).toEqual(expectedWrites);
     await capture(browser, width, "same-tab-reload");
   }, 20000);

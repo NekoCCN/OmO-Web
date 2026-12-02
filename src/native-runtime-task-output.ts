@@ -49,10 +49,10 @@ const team = /\[team message\b/u;
 const toolRecord = /^tool(\[error\])?: ([a-z][a-z\d_.-]{0,63})$/iu;
 const isBoundary = (line: string) => team.test(line) || control.test(line) || wire.test(line) || toolMalformed.test(line);
 
-const clean = (value: string) =>
+export const clean = (value: string) =>
   stripVTControlCharacters(value).replace(/[\p{Cf}\p{Cs}]|[^\S\r\n\t ]/gu, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/gu, "");
 
-function redactInline(value: string) {
+export function redactInline(value: string) {
   let text = value.replace(privateKey, hidden).replace(credential, "$1$2" + hidden);
   text = text.replace(bearerToken, "$1 " + hidden).replace(apiToken, hidden).replace(quotedPath, `$1${hidden}$1`);
   text = text.replace(homePath, hidden).replace(absPath, hidden);

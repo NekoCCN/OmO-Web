@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z, ZodError } from "zod";
-import { CliHistory, quarantineCliHistory } from "./cli-history.ts";
+import { CliHistory, historyQuarantineSupported, quarantineCliHistory, sessionDirName } from "./cli-history.ts";
 import type { HistoryDeleteStatus, ScopedSummary } from "./cli-history.ts";
 import { Engine } from "./engine.ts";
 import type { EngineStatus } from "./engine.ts";
@@ -11,10 +11,12 @@ import { NativeActivity } from "./native-activity.ts";
 import type { NativeActivityView } from "./native-activity.ts";
 import { backgroundActions } from "./native-background.ts";
 import { TASK_OUTPUT_PAGE_BYTES, taskOutputCursor } from "./native-runtime-task-output.ts";
+import { CHILD_TRANSCRIPT_PAGE_BYTES, childTranscriptCursor } from "./native-runtime-child-journal.ts";
 import { actions, emptyBody, openInput, sessionKey, WebError } from "./protocol.ts";
 import type { WireObject } from "./protocol.ts";
 import { branchSelection } from "./session-branches.ts";
 import { treeCursor } from "./session-entry-pages.ts";
+import { overviewId, SessionOverview } from "./session-overview.ts";
 import { Sessions } from "./sessions.ts";
 import { startSendFile } from "./send-file.ts";
 import { TerminalSessions } from "./terminal-sessions.ts";
@@ -25,6 +27,7 @@ import { headers, loadWebAccess, WebAccessConfigError } from "./web-access.ts";
 import { webAsset } from "./web-assets.ts";
 import { loginPage } from "./web-login.ts";
 import { WorkspaceAccess, workspacePlatform } from "./workspace-access.ts";
+import { WorkbenchState, workbenchMutation } from "./workbench-state.ts";
 
 export type AppSettings = {
   readonly dataDir: string;
@@ -54,11 +57,13 @@ const LIVE_TRANSCRIPT_EVENTS = new Set([
 const encoder = new TextEncoder();
 const workspacePath = z.strictObject({ path: z.string().min(1).max(4096), purpose: z.enum(["workspace", "browse"]).optional() });
 const workspaceDecision = z.strictObject({ confirmation: z.uuid(), allow: z.boolean() });
-const historyDeleteInput = z.strictObject({
-  cwd: workspacePath.shape.path, confirm: z.literal(true),
-  ids: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).min(1).max(MAX_HISTORY_DELETE_IDS)
+const overviewDeleteInput = z.strictObject({
+  confirm: z.literal(true),
+  ids: z.array(overviewId).min(1).max(MAX_HISTORY_DELETE_IDS)
     .refine(ids => new Set(ids).size === ids.length),
 });
+const historyDeleteInput = overviewDeleteInput.extend({ cwd: workspacePath.shape.path });
+type HistorySelection = { readonly id: string; readonly row?: ScopedSummary };
 const cliLiveActions = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("connect") }),
   z.strictObject({ action: z.literal("disconnect") }),
@@ -168,6 +173,7 @@ export async function startApp(settings: AppSettings) {
   const tokenBytes = Buffer.from(secret);
   const profile = settings.cliAgentDir?.trim() || undefined;
   const history = new CliHistory(profile, workspaces);
+  const overview = new SessionOverview(profile);
   const native = new NativeActivity(profile);
   let legacyHistorySessions = new Map<string, ScopedSummary>();
   const scopedHistorySessions = new Map<string, Map<string, ScopedSummary>>();
@@ -268,6 +274,7 @@ export async function startApp(settings: AppSettings) {
     { sameProfile: cliProfileDir !== undefined,
       ...(cliProfileDir === undefined ? {} : { profileDir: cliProfileDir }) });
   try { await sessions.load(); } catch (error) { await sendFile?.stop(); throw error; }
+  const workbenchState = new WorkbenchState(settings.dataDir);
   async function selectedHistory(id: string | undefined) {
     let selected = id === undefined ? undefined : legacyHistorySessions.get(id);
     if (id !== undefined) {
@@ -293,30 +300,50 @@ export async function startApp(settings: AppSettings) {
       const row = catalog?.get(id);
       return { id, row: row?.cwd === cwd && row.workspaceKey === workspaceKey ? row : undefined };
     });
-    if (!selections.some(item => item.row)) return { results: ids.map(id => ({ id, status: "stale" })) };
-    if (removingHistory) throw new WebError(409, "history_delete_busy", "已有一批 CLI 历史正在移除，请刷新后重试。");
-    removingHistory = true;
-    try {
-      const [inventory, webOwners, terminalOwners] = await Promise.all([
-        history.deletionInventory(cwd), sessions.cliHistoryOwners(), terminals.historyOwners(),
-      ]);
+    const removal = await removeHistorySelections(request, selections, async () => {
       if (await workspaces.exact(cwd) !== workspaceKey) {
         throw new WebError(403, "workspace_refused", "此工作目录未获授权或已不可用。");
       }
+    });
+    for (const { id, status } of removal.results) if (status === "deleted") catalog?.delete(id);
+    return removal;
+  }
+  async function removeHistorySelections(request: Request, selections: readonly HistorySelection[], checkWorkspace?: () => Promise<void>) {
+    if (!selections.some(item => item.row) || !historyQuarantineSupported()) {
+      return { results: selections.map(({ id, row }) => ({ id, status: row === undefined ? "stale" : "unverified" })) };
+    }
+    if (removingHistory) throw new WebError(409, "history_delete_busy", "已有一批 CLI 历史正在移除，请刷新后重试。");
+    removingHistory = true;
+    try {
+      const [webOwners, terminalOwners] = await Promise.all([sessions.cliHistoryOwners(), terminals.historyOwners()]);
+      await checkWorkspace?.();
       if (request.signal.aborted) throw new WebError(408, "request_aborted", "本次请求已取消。");
       const owners = [...(webOwners ?? []), ...(terminalOwners ?? [])];
+      const inventories = new Map<string, Awaited<ReturnType<CliHistory["deletionInventory"]>>>();
       const statusFor = async (row: ScopedSummary): Promise<HistoryDeleteStatus> => {
         if (owners.some(owner => owner.nativeId === row.nativeSessionId || (row.journal && owner.path === row.journal.path))) {
           return "in_use";
         }
-        if (!webOwners || !terminalOwners) return "unverified";
+        if (!webOwners || !terminalOwners || request.signal.aborted) return "unverified";
+        const bucket = sessionDirName(row.cwd);
+        const inventory = inventories.get(bucket) ?? await history.deletionInventory(row.cwd);
+        inventories.set(bucket, inventory);
         if (typeof inventory === "string") return inventory;
-        return sessions.removeCliHistory(row, () => request.signal.aborted ? "unverified" : quarantineCliHistory(row, inventory));
+        const remove = (selected: ScopedSummary) => request.signal.aborted ? "unverified" : quarantineCliHistory(selected, inventory);
+        if (row.journal?.profileKey === undefined) return sessions.removeCliHistory(row, () => remove(row));
+        const workspaceKey = await workspaces.exact(row.cwd);
+        if (workspaceKey === undefined) {
+          // No Web open may start for an unselected directory. Do not yield
+          // between this result and taking the Native lock, which also covers
+          // other Native processes and an open already past the workspace gate.
+          return remove(row);
+        }
+        const selected = { ...row, workspaceKey };
+        return sessions.removeCliHistory(selected, () => remove(selected));
       };
       const results: { id: string; status: HistoryDeleteStatus }[] = [];
       for (const { id, row } of selections) {
         const status = row === undefined ? "stale" : await statusFor(row);
-        if (status === "deleted") catalog?.delete(id);
         results.push({ id, status });
       }
       return { results };
@@ -384,10 +411,15 @@ export async function startApp(settings: AppSettings) {
             if (!(error instanceof WebError)) throw error;
           }
           return json({ token: secret, engine: browserEngineStatus(engine.status), workspaces: await workspaces.paths(), sessions: await sessions.scopedList(),
+            workbenchState: true,
             handoff: sessions.handoffSupport(), fileBrowser: { platform: workspacePlatform }, unprotected: access.unprotected,
             ...(auth ? { cookieSignIn: true } : {}) });
         }
         if (pathname === "/api/sessions") return json({ sessions: await sessions.scopedList() });
+        if (pathname === "/api/session-overview/groups") return json(await overview.groups(searchParams));
+        const overviewGroup = /^\/api\/session-overview\/groups\/([a-f0-9]{64})\/sessions$/u.exec(pathname);
+        if (overviewGroup?.[1]) return json(await overview.sessions(overviewId.parse(overviewGroup[1]), searchParams));
+        if (pathname === "/api/workbench-state") return json(workbenchState.snapshot());
         if (pathname === "/api/cli-follow") {
           const follow = await terminals.follow();
           return follow.status === "ok" ? terminalSnapshotJson(follow) : json(follow);
@@ -494,6 +526,10 @@ export async function startApp(settings: AppSettings) {
           return new Response(stream, { headers: { ...headers, Connection: "close",
             "Content-Type": "text/event-stream; charset=utf-8", "X-Accel-Buffering": "no" } });
         }
+      } else if (pathname === "/api/workbench-state") {
+        workbenchState.mutate(workbenchMutation.parse(await payload(request, 64 * 1024)));
+        fanout({ type: "workbench-state-changed" });
+        return json(workbenchState.snapshot());
       } else if (pathname === "/api/sessions") {
         const { cwd, name } = openInput.parse(await payload(request));
         return json({ session: await sessions.create(cwd, name) }, 201);
@@ -507,12 +543,16 @@ export async function startApp(settings: AppSettings) {
         const { confirmation, allow } = workspaceDecision.parse(await payload(request));
         return json(await workspaces.confirm(confirmation, allow));
       }
-      if (pathname === "/api/cli-history/delete") {
+      if (pathname === "/api/cli-history/delete" || pathname === "/api/session-overview/delete") {
         if (request.method !== "POST") throw new WebError(405, "method_not_allowed", "此入口只支持 POST。");
         if (request.headers.get("Origin") !== access.requestAuthority(request, url).origin) {
           throw new WebError(403, "origin_refused", "请求来源与监听地址不匹配。");
         }
         if (searchParams.size !== 0) throw new WebError(400, "invalid_request", "请求参数不正确。");
+        if (pathname === "/api/session-overview/delete") {
+          const { ids } = overviewDeleteInput.parse(await payload(request, MAX_HISTORY_DELETE_BYTES));
+          return json(await removeHistorySelections(request, ids.map(id => ({ id, row: overview.selection(id) }))));
+        }
         return json(await removeHistory(request));
       }
 
@@ -571,6 +611,14 @@ export async function startApp(settings: AppSettings) {
         if (searchParams.size > 1 || cursor?.success === false) throw new WebError(400, "invalid_request", "请求参数不正确。");
         const result = await sessions.nativeTaskOutput(sessionKey.parse(task[1]), task[2], cursor?.data);
         return jsonWithin(result, TASK_OUTPUT_PAGE_BYTES) ?? json({ status: "malformed" });
+      }
+      const child = /^\/api\/sessions\/([a-z0-9-]+)\/native-runtime\/task\/([a-f0-9]{64})\/transcript$/u.exec(pathname);
+      if (child?.[2]) {
+        if (request.method !== "GET") throw new WebError(405, "method_not_allowed", "此入口只支持 GET。");
+        const cursor = searchParams.size === 0 ? undefined : childTranscriptCursor.safeParse(searchParams.get("cursor"));
+        if (searchParams.size > 1 || cursor?.success === false) throw new WebError(400, "invalid_request", "请求参数不正确。");
+        const result = await sessions.nativeChildTranscript(sessionKey.parse(child[1]), child[2], cursor?.data);
+        return jsonWithin(result, CHILD_TRANSCRIPT_PAGE_BYTES) ?? json({ status: "malformed" });
       }
       const background = /^\/api\/sessions\/([a-z0-9-]+)\/background(\/actions)?$/u.exec(pathname);
       if (background?.[1]) {
@@ -692,6 +740,7 @@ export async function startApp(settings: AppSettings) {
       fetch,
     });
   } catch (error) {
+    workbenchState.close();
     await sendFile?.stop();
     throw error;
   }
@@ -710,6 +759,7 @@ export async function startApp(settings: AppSettings) {
         clearInterval(heartbeat);
         terminals.stop();
         sessions.stop();
+        workbenchState.close();
         for (const client of clients.keys()) disconnect(client);
         await Promise.all([server.stop(true), engine.stop(), sendFile?.stop()]);
       })();

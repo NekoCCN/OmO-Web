@@ -103,7 +103,10 @@ browserTest("Chromium keeps a ready overview while the explicit queue is held, f
   using frontend = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === "/app.js") return new Response(script);
-    if (url.pathname.startsWith("/api/")) requests.push(`${request.method} ${url.pathname}`);
+    if (url.pathname === "/api/workbench-state" && request.method === "POST") {
+      const body = await request.clone().json();
+      expect(body.type === "migrate" || (body.type === "preference" && body.key === "theme")).toBe(true);
+    } else if (url.pathname.startsWith("/api/")) requests.push(`${request.method} ${url.pathname}`);
     if (url.pathname.endsWith("/queue") && requests.filter(path => path.endsWith("/queue")).length === 1) {
       firstRead.resolve();
       await release.promise;

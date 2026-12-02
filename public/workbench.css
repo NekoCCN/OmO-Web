@@ -1080,3 +1080,18 @@ button.workspace-entry { color: var(--accent); }
   .workspace-path-form { grid-template-columns: minmax(0, 1fr); }
   #command-shortcuts .details-list { grid-template-columns: fit-content(36%) minmax(0, 1fr); }
 }
+#session-overview-dialog { inline-size: min(46rem, calc(100% - 2 * var(--s4))); }
+.sidebar-brand:has(#session-overview-button) { flex-wrap: nowrap; gap: var(--s1); }
+.sidebar-brand:has(#session-overview-button) .brand { margin-inline-end: auto; white-space: nowrap; overflow: hidden; }
+.sidebar-brand #close-navigation { flex: 0 0 auto; white-space: nowrap; }
+#session-overview-button {
+  inline-size: 40px; block-size: 40px; min-block-size: 40px;
+  flex: 0 0 40px; padding: 0; justify-content: center;
+}
+#session-overview-toolbar { position: sticky; inset-block-start: 0; z-index: 1; background: var(--surface); padding-block: var(--s2); }
+#session-overview-tree { user-select: none; }
+.session-overview-folder { overflow-wrap: anywhere; padding: var(--s3); background: var(--inset); border-radius: var(--r2); }
+.session-overview-branch > ul { padding-inline-start: var(--s3); }
+.session-overview-name { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
+#session-overview-tree .cli-history-row { display: flex; align-items: center; gap: var(--s2); }
+#session-overview-marquee { position: fixed; pointer-events: none; z-index: 2; border: var(--stroke) solid var(--accent); background: var(--accent-tint); opacity: .65; }

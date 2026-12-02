@@ -67,6 +67,10 @@
             <svg class="brand-mark" viewBox="0 0 15 15" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#hud-terminal"/></svg>
             <span data-en="OmO Web">OmO Web</span>
           </div>
+          <button type="button" class="button button--quiet" id="session-overview-button" aria-haspopup="dialog" aria-controls="session-overview-dialog"
+            aria-label="会话总览" data-en-aria-label="Session overview" title="会话总览" data-en-title="Session overview">
+            <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#history"/></svg>
+          </button>
           <button type="button" class="button button--quiet mobile-only" id="close-navigation" data-en="Close">关闭</button>
         </div>
         <div class="workspace-tools">
@@ -466,6 +470,35 @@
         </form>
       </section>
     </div>
+  </dialog>
+  <dialog id="session-overview-dialog" aria-labelledby="session-overview-title">
+    <div class="stack">
+      <header class="row row--between">
+        <h2 id="session-overview-title" data-en="Session overview">会话总览</h2>
+        <button type="button" class="button button--quiet" id="session-overview-close" data-en="Close">关闭</button>
+      </header>
+      <div class="row" id="session-overview-toolbar">
+        <span id="session-overview-count" role="status"></span>
+        <button type="button" class="button button--quiet" id="session-overview-clear" data-en="Clear">清除</button>
+        <button type="button" class="button button--quiet" id="session-overview-refresh" data-en="Refresh">刷新</button>
+        <button type="button" class="button button--danger" id="session-overview-delete" data-en="Delete from CLI">从 CLI 删除</button>
+      </div>
+      <p id="session-overview-status" role="status" hidden></p>
+      <ul id="session-overview-results" hidden></ul>
+      <ul id="session-overview-tree" class="command-list" aria-labelledby="session-overview-title"></ul>
+      <button type="button" class="button" id="session-overview-more" data-en="More folders" hidden>更多目录</button>
+    </div>
+    <div id="session-overview-marquee" class="history-marquee" hidden aria-hidden="true"></div>
+    <dialog id="session-overview-confirm" aria-labelledby="session-overview-confirm-title">
+      <div class="stack">
+        <h2 id="session-overview-confirm-title"></h2>
+        <p data-en="Selected logs move to local recovery storage.">所选日志将移到本机恢复目录。</p>
+        <footer class="row">
+          <button type="button" class="button" id="session-overview-cancel" data-en="Cancel">取消</button>
+          <button type="button" class="button button--danger" id="session-overview-apply" data-en="Delete from CLI">从 CLI 删除</button>
+        </footer>
+      </div>
+    </dialog>
   </dialog>
   <dialog id="cli-history-dialog" aria-labelledby="cli-history-title">
     <div class="stack">

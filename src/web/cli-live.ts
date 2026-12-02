@@ -1,4 +1,4 @@
-import { cliLivePath, RequestError } from "./api.ts";
+import { cliLivePath, RequestError, newClientMessageId } from "./api.ts";
 import type { Api, BranchSource, CliLiveAction } from "./api.ts";
 import { byId, errorText, list, notice, object, option, str } from "./dom.ts";
 import type { Wire } from "./dom.ts";
@@ -273,7 +273,7 @@ export function cliLive(api: Api, onClose: () => void, openBranch: (source: Bran
   byId("cli-live-form", HTMLFormElement).addEventListener("submit", event => {
     event.preventDefault();
     if (!btn("cli-live-send").disabled) {
-      void act(attached, { action: "input", mode: "prompt", clientMessageId: crypto.randomUUID(), message: input.value });
+      void act(attached, { action: "input", mode: "prompt", clientMessageId: newClientMessageId(), message: input.value });
     }
   });
   btn("cli-live-close").addEventListener("click", () => modal.close());
