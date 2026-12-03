@@ -499,6 +499,18 @@
         </footer>
       </div>
     </dialog>
+    <dialog id="session-overview-preview" aria-labelledby="session-overview-preview-title">
+      <div class="stack">
+        <header class="session-overview-preview-header">
+          <h2 id="session-overview-preview-title"></h2>
+          <button type="button" class="button button--quiet" id="session-overview-preview-close" data-en="Back" autofocus>返回</button>
+        </header>
+        <p id="session-overview-preview-status" class="small muted" role="status" hidden></p>
+        <button type="button" class="button" id="session-overview-preview-retry" data-en="Reload" hidden>重载</button>
+        <p id="session-overview-preview-empty" class="small muted" data-en="No messages." hidden>暂无消息。</p>
+        <div id="session-overview-preview-messages" class="messages"></div>
+      </div>
+    </dialog>
   </dialog>
   <dialog id="cli-history-dialog" aria-labelledby="cli-history-title">
     <div class="stack">

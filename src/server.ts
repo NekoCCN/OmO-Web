@@ -419,6 +419,11 @@ export async function startApp(settings: AppSettings) {
         if (pathname === "/api/session-overview/groups") return json(await overview.groups(searchParams));
         const overviewGroup = /^\/api\/session-overview\/groups\/([a-f0-9]{64})\/sessions$/u.exec(pathname);
         if (overviewGroup?.[1]) return json(await overview.sessions(overviewId.parse(overviewGroup[1]), searchParams));
+        const overviewTranscript = /^\/api\/session-overview\/sessions\/([a-f0-9]{64})(\/content)?$/u.exec(pathname);
+        if (overviewTranscript?.[1]) {
+          const id = overviewId.parse(overviewTranscript[1]);
+          return json(await (overviewTranscript[2] ? overview.transcriptContent(id, searchParams) : overview.transcript(id, searchParams)));
+        }
         if (pathname === "/api/workbench-state") return json(workbenchState.snapshot());
         if (pathname === "/api/cli-follow") {
           const follow = await terminals.follow();
@@ -759,6 +764,7 @@ export async function startApp(settings: AppSettings) {
         clearInterval(heartbeat);
         terminals.stop();
         sessions.stop();
+        overview.stop();
         workbenchState.close();
         for (const client of clients.keys()) disconnect(client);
         await Promise.all([server.stop(true), engine.stop(), sendFile?.stop()]);

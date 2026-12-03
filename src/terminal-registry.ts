@@ -8,6 +8,8 @@ import { z } from "zod";
 
 const registryName = /^[0-9a-f]{16}$/;
 const socketName = /^t-[0-9a-f]{16}\.sock$/;
+const rpcHostSocketName = /^p-[0-9a-f]{16}\.sock$/;
+const rpcHostLaunchProfileId = /^[0-9a-f]{64}$/;
 const MAX_REGISTRY_ENTRIES = 256;
 const MAX_SOCKET_PATH_BYTES = 103;
 const MAX_REGISTRY_BYTES = 8_192;
@@ -26,6 +28,14 @@ const pointer = z.object({
 });
 const generation = z.object({
   instance_id: z.uuid(), generation: z.literal(0), launchProfileId: z.literal("tui"),
+  pid: z.int().positive(), processStartTime: startTime, socket: z.string(), writer,
+});
+const manifestRpcHost = z.object({
+  layout: z.literal(2), registry_version: z.literal(1), endpoint_kind: z.literal("rpc_host"),
+  socket: z.string().min(1).max(MAX_SOCKET_PATH_BYTES), created_at: z.iso.datetime(),
+});
+const generationRpcHost = z.object({
+  instance_id: z.uuid(), generation: z.literal(0), launchProfileId: z.string().regex(rpcHostLaunchProfileId),
   pid: z.int().positive(), processStartTime: startTime, socket: z.string(), writer,
 });
 
@@ -196,4 +206,59 @@ export async function registeredTerminal(registry: TerminalRegistry, name: strin
     endpointFile.stamp, owner.stamp, current.stamp, version(socketInfo), secret.stamp, hash(secret.bytes)]));
   const endpoint: TerminalEndpoint = { instance, socket, stamp, name };
   return { endpoint, secret: secret.bytes };
+}
+
+/**
+ * True only for a structurally valid, filesystem-bound rpc_host registration that
+ * lives outside the terminal registry. A valid rpc_host shares its pointer writer
+ * with the creating terminal but its generation pid/processStartTime belong to the
+ * RPC host daemon, so only the writer linkage is required. The socket file, secret,
+ * and process liveness are deliberately not required: a dead endpoint must not
+ * block history ownership once the registry metadata itself is authenticated.
+ * Unknown kinds and any malformed metadata return false (fail closed).
+ */
+export async function verifiedRpcHostRegistration(registry: TerminalRegistry, name: string): Promise<boolean> {
+  const dir = join(registry.directory, name);
+  if (!(await directoryChain(dir, true)) || !(await directoryChain(registry.directory, true))) return false;
+  const endpointFile = await registryFile(join(dir, "endpoint.json"), manifestRpcHost);
+  if (!endpointFile) return false;
+  const socket = endpointFile.value.socket;
+  const filename = basename(socket);
+  if (!rpcHostSocketName.test(filename) || hash(socket).slice(0, 16) !== name) return false;
+
+  const primary = join(registry.profile, "rpc", "shards", filename);
+  if (Buffer.byteLength(primary) <= MAX_SOCKET_PATH_BYTES) {
+    if (socket !== primary) return false;
+  } else {
+    const fallbackName = `senpi-rpc-${hash(registry.profile).slice(0, 8)}`;
+    const scopedRoot = join(tmpdir(), fallbackName);
+    const scoped = join(scopedRoot, "shards", filename);
+    const fallback = Buffer.byteLength(scoped) <= MAX_SOCKET_PATH_BYTES ? scopedRoot : join("/tmp", fallbackName);
+    if (socket !== join(fallback, "shards", filename) || !(await directoryChain(fallback, true))) return false;
+  }
+  if (Buffer.byteLength(socket) > MAX_SOCKET_PATH_BYTES) return false;
+  const socketDirectoryId = await directoryChain(dirname(socket), true);
+  if (!socketDirectoryId) return false;
+
+  const owner = await registryFile(join(dir, "host.pid"), pointer);
+  if (!owner) return false;
+  const instance = owner.value.instance_id;
+  if (owner.value.generation_dir !== `generations/${instance}`) return false;
+  const generations = join(dir, "generations");
+  const generationDir = join(generations, instance);
+  const generationDirectoryId = await directoryChain(generationDir, true);
+  if (!generationDirectoryId || !(await directoryChain(generations, true))) return false;
+  const entries = await fileOperation(opendir(generations));
+  if (!entries) return false;
+  try {
+    const first = await fileOperation(entries.read());
+    if (!first?.isDirectory() || first.name !== instance || await fileOperation(entries.read()) !== null) return false;
+  } finally {
+    await fileOperation(entries.close());
+  }
+  const current = await registryFile(join(generationDir, "host.pid"), generationRpcHost);
+  if (!current || current.value.instance_id !== instance || current.value.socket !== socket ||
+    current.value.writer.pid !== owner.value.writer.pid ||
+    current.value.writer.startTime !== owner.value.writer.startTime) return false;
+  return true;
 }

@@ -134,6 +134,88 @@ function pagedSkill(row: WireObject, cursor: string): { readonly row: WireObject
   if (jsonBytes(projected) <= INLINE_BYTES) return { row: projected, instructions: skillInputInstructions(skill) };
 }
 
+export type ProjectedTranscriptRow = {
+  readonly row: WireObject;
+  readonly chunks: readonly string[] | undefined;
+  readonly omitted: boolean;
+  /** Serialized size of the full row before any large-row preview substitution. */
+  readonly inlineBytes: number;
+};
+
+/** Pure transcript projection shared by the interactive capture and overview
+ * journal paging: the same webRow/preview/skill decisions, returned without
+ * touching disk. Rows larger than INLINE_BYTES become a small preview plus
+ * raw text chunks paged through the content cursor; every other suspended
+ * case is flagged through `omitted` instead of silently dropped. `cursor` is
+ * only embedded when the row needs paging. */
+export function projectTranscriptRow(raw: WireObject, cursor: string, pageToolResult = false): ProjectedTranscriptRow | undefined {
+  const projected = webRow(raw);
+  if (!projected) return;
+  let { row, omitted } = projected;
+  const size = jsonBytes(row);
+  let chunks: string[] | undefined;
+  if (size > INLINE_BYTES) {
+    const skill = pagedSkill(row, cursor);
+    const role = row.role;
+    const textTool = pageToolResult && role === "toolResult" && row.fileChange === undefined &&
+      (typeof row.content === "string" || (Array.isArray(row.content) && row.content.length === 1 && record(row.content[0]).type === "text"));
+    const text = skill?.instructions ?? (role === "user" || role === "assistant" || role === "custom" || textTool
+      ? typeof row.content === "string" ? row.content
+        : Array.isArray(row.content) && row.content.length === 1 ? record(row.content[0]).text : undefined
+      : undefined);
+    const small = skill?.row ?? preview(row);
+    if (typeof text === "string" && (skill || text.length > PREVIEW_UNITS)) {
+      chunks = [];
+      for (let start = 0; start < text.length;) {
+        const end = textEnd(text, start, TEXT_UNITS);
+        // JSON string records preserve lone surrogates as well as valid Unicode pairs.
+        chunks.push(text.slice(start, end));
+        start = end;
+      }
+      if (!skill) small.historyContent = { cursor };
+      // Other large fields aren't expanded by this text cursor.
+      if (Object.keys(small).some(key => key !== "content" && key !== "historyContent" &&
+        !(textTool && key === "truncated") && small[key] !== row[key])) {
+        omitted = true;
+      }
+    } else {
+      omitted = true;
+    }
+    row = small;
+  }
+  return { row, chunks, omitted, inlineBytes: size };
+}
+
+export const TRANSCRIPT_CURSOR_PAGE = 1;
+export const TRANSCRIPT_CURSOR_CONTENT = 2;
+export type TranscriptCursor = { readonly kind: typeof PAGE | typeof CONTENT; readonly row: number; readonly chunk: number };
+
+/** One opaque cursor codec: 16-byte capture identity, kind, row and chunk as
+ * unsigned 32-bit big-endian, plus a 16-byte HMAC, base64url (55 characters).
+ * Tokens never serialize a filename, native id or offset. */
+export function encodeTranscriptCursor(identity: Buffer, key: Buffer, kind: number, row: number, chunk: number): string {
+  const payload = Buffer.alloc(25);
+  identity.copy(payload);
+  payload[16] = kind;
+  payload.writeUInt32BE(row, 17);
+  payload.writeUInt32BE(chunk, 21);
+  const mac = createHmac("sha256", key).update(payload).digest().subarray(0, 16);
+  return Buffer.concat([payload, mac]).toString("base64url");
+}
+
+export function decodeTranscriptCursor(identity: Buffer, key: Buffer, token: string, content: boolean): TranscriptCursor {
+  if (!/^[A-Za-z0-9_-]{55}$/u.test(token)) throw staleTranscript();
+  const bytes = Buffer.from(token, "base64url");
+  const kind = content ? TRANSCRIPT_CURSOR_CONTENT : TRANSCRIPT_CURSOR_PAGE;
+  if (bytes.length !== CURSOR_BYTES || bytes[16] !== kind || !bytes.subarray(0, 16).equals(identity)) {
+    throw staleTranscript();
+  }
+  const row = bytes.readUInt32BE(17);
+  const chunk = bytes.readUInt32BE(21);
+  if (!timingSafeEqual(Buffer.from(token), Buffer.from(encodeTranscriptCursor(identity, key, kind, row, chunk)))) throw staleTranscript();
+  return { kind, row, chunk };
+}
+
 /** A per-capture ring: write projected rows in Native order, evict whole oldest rows on wrap.
  * Offsets, lengths and counters are the only retained history index; no Native raw row goes to disk. */
 export class TranscriptCapture {
@@ -165,40 +247,12 @@ export class TranscriptCapture {
   append(raw: WireObject, compatibility = false): void {
     this.seen = true;
     if (this.#closed) return; // An invalidated request may still be draining its Native reply.
-    const projected = webRow(raw);
+    const projected = projectTranscriptRow(raw, this.#token(CONTENT, this.#next, 0));
     if (!projected) return;
-    let { row } = projected;
     if (projected.omitted) this.markOmitted();
-    const chunks: Buffer[] = [];
-    const size = jsonBytes(row);
-    if (compatibility && size > COMPAT_ROW_BYTES) { this.markOmitted(); return; }
-    if (size > INLINE_BYTES) {
-      const cursor = this.#token(CONTENT, this.#next, 0);
-      const skill = pagedSkill(row, cursor);
-      const role = row.role;
-      const text = skill?.instructions ?? (role === "user" || role === "assistant" || role === "custom"
-        ? typeof row.content === "string" ? row.content
-          : Array.isArray(row.content) && row.content.length === 1 ? record(row.content[0]).text : undefined
-        : undefined);
-      const small = skill?.row ?? preview(row);
-      if (typeof text === "string" && (skill || text.length > PREVIEW_UNITS)) {
-        for (let start = 0; start < text.length;) {
-          const end = textEnd(text, start, TEXT_UNITS);
-          // JSON string records preserve lone surrogates as well as valid Unicode pairs.
-          chunks.push(Buffer.from(JSON.stringify(text.slice(start, end))));
-          start = end;
-        }
-        if (!skill) small.historyContent = { cursor };
-        // Other large fields aren't expanded by this text cursor.
-        if (Object.keys(small).some(key => key !== "content" && key !== "historyContent" && small[key] !== row[key])) {
-          this.markOmitted();
-        }
-      } else {
-        this.markOmitted();
-      }
-      row = small;
-    }
-    const buffers = [Buffer.from(JSON.stringify(row)), ...chunks];
+    if (compatibility && projected.inlineBytes > COMPAT_ROW_BYTES) { this.markOmitted(); return; }
+    const chunks = projected.chunks?.map(text => Buffer.from(JSON.stringify(text))) ?? [];
+    const buffers = [Buffer.from(JSON.stringify(projected.row)), ...chunks];
     const total = buffers.reduce((n, bytes) => n + DIGEST_BYTES + bytes.length, 0);
     if (total > TRANSCRIPT_CAPTURE_BYTES) { this.markOmitted(); return; }
     const position = this.#head % TRANSCRIPT_CAPTURE_BYTES;
@@ -223,26 +277,11 @@ export class TranscriptCapture {
   }
 
   #token(kind: Cursor["kind"], row: number, chunk: number): string {
-    const payload = Buffer.alloc(25);
-    this.#identity.copy(payload);
-    payload[16] = kind;
-    payload.writeUInt32BE(row, 17);
-    payload.writeUInt32BE(chunk, 21);
-    const mac = createHmac("sha256", this.key).update(payload).digest().subarray(0, 16);
-    return Buffer.concat([payload, mac]).toString("base64url");
+    return encodeTranscriptCursor(this.#identity, this.key, kind, row, chunk);
   }
 
   cursor(token: string, content: boolean): Cursor {
-    if (!/^[A-Za-z0-9_-]{55}$/u.test(token)) throw staleTranscript();
-    const bytes = Buffer.from(token, "base64url");
-    const kind = content ? CONTENT : PAGE;
-    if (bytes.length !== CURSOR_BYTES || bytes[16] !== kind || !bytes.subarray(0, 16).equals(this.#identity)) {
-      throw staleTranscript();
-    }
-    const row = bytes.readUInt32BE(17);
-    const chunk = bytes.readUInt32BE(21);
-    if (!timingSafeEqual(Buffer.from(token), Buffer.from(this.#token(kind, row, chunk)))) throw staleTranscript();
-    return { kind, row, chunk };
+    return decodeTranscriptCursor(this.#identity, this.key, token, content);
   }
 
   #read(span: Span | undefined): unknown {

@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { TranscriptCache, TRANSCRIPT_CACHE_COUNT, TRANSCRIPT_CAPTURE_BYTES, TRANSCRIPT_CAPTURE_ROWS,
+import { TranscriptCache, projectTranscriptRow, TRANSCRIPT_CACHE_COUNT, TRANSCRIPT_CAPTURE_BYTES, TRANSCRIPT_CAPTURE_ROWS,
   TRANSCRIPT_STAGING_COUNT, TRANSCRIPT_TTL_MS } from "../src/transcript-pages.ts";
 
 function withCache(run: (cache: TranscriptCache, root: string) => void) {
@@ -39,6 +39,33 @@ test("wraps the capped file and retains newest rows and their content", () => {
     expect(stamps).toEqual(Array.from({ length: rows.length }, (_, i) => 34 - rows.length + i));
     const newest = rows.at(-1)!.historyContent as { cursor: string };
     expect(capture.content(capture.cursor(newest.cursor, true)).text).toStartWith("33-x");
+  });
+});
+
+test("shared projection returns the capture row and the same content chunks", () => {
+  withCache(cache => {
+    const text = "ab".repeat(400_000);
+    const capture = begin(cache, "owner");
+    capture.append({ role: "assistant", content: text, timestamp: 7 });
+    cache.commit(capture);
+    const page = capture.page();
+    const row = page.messages[0]!;
+    const cursor = (row.historyContent as { cursor: string }).cursor;
+    const direct = projectTranscriptRow({ role: "assistant", content: text, timestamp: 7 }, cursor);
+    expect(direct?.row).toEqual(row);
+    expect(direct?.chunks?.join("")).toBe(text);
+    let assembled = "";
+    let token: string | undefined = cursor;
+    while (token) {
+      const chunk = capture.content(capture.cursor(token, true));
+      assembled += chunk.text;
+      token = chunk.nextCursor;
+    }
+    expect(assembled).toBe(text);
+    const inline = projectTranscriptRow({ role: "user", content: "hi", timestamp: 1 }, cursor);
+    expect(inline?.row).toEqual({ role: "user", content: "hi", timestamp: 1 });
+    expect(inline?.chunks).toBeUndefined();
+    expect(inline?.omitted).toBe(false);
   });
 });
 

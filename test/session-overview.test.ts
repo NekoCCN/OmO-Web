@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test } from "bun:test";
+import { expect, onTestFinished, spyOn, test } from "bun:test";
 import { link, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -300,6 +300,360 @@ windows("Windows moves only stable, idle journals across groups and retains orig
     expect(await readFile(join(trash, slot, `${file.name}.trash`))).toEqual(file.bytes);
   }
 }, 45_000);
+
+linux("paginates the exact profile transcript for an unselected historical cwd and pages big content", async () => {
+  const f = await fixture();
+  const line = (value: unknown) => JSON.stringify(value);
+  async function seedTranscript(cwd: string, name: string, texts: readonly string[]) {
+    const dir = f.bucket(cwd);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const durable = crypto.randomUUID();
+    const lines = [line({ type: "session", version: 3, id: durable, cwd }), line({ type: "session_info", id: "title", name })];
+    let prev = "title";
+    texts.forEach((text, i) => {
+      const id = `m${i}`;
+      lines.push(line({ type: "message", id, parentId: prev, message: { role: i % 2 ? "assistant" : "user", content: text, timestamp: 1_700_000_000_000 + i } }));
+      prev = id;
+    });
+    const path = join(dir, `${name}.jsonl`);
+    const bytes = Buffer.from([...lines, ""].join("\n"));
+    await writeFile(path, bytes, { mode: 0o600 });
+    return { path, durable, bytes };
+  }
+  const historical = join(f.root, "historical", "not-existing");
+  const big = "x".repeat(300_000);
+  const small = Array.from({ length: 90 }, (_, i) => `small-${i}`);
+  await seedTranscript(historical, "transcript-main", [...small, big]);
+  await seedTranscript(join(f.root, "other-historical"), "transcript-other", Array.from({ length: 50 }, (_, i) => `other-${i}`));
+  const pick = await f.selections();
+  const id = pick("transcript-main");
+  const other = pick("transcript-other");
+  expect(await Bun.file(historical).exists()).toBe(false);
+  expect((await (await f.get("/api/bootstrap")).json()).workspaces).toEqual([f.workspace]);
+  const base = `${overview}/sessions/${id}`;
+  const firstResponse = await f.get(base);
+  expect(firstResponse.status).toBe(200);
+  const first: any = await firstResponse.json();
+  expect(typeof first.page.id).toBe("string");
+  expect(first.page.olderCursor).toMatch(/^[A-Za-z0-9_-]{55}$/u);
+  const newest = first.messages.at(-1);
+  expect(newest.historyContent.cursor).toMatch(/^[A-Za-z0-9_-]{55}$/u);
+  let cursor: string | undefined = newest.historyContent.cursor;
+  let text = "";
+  let chunks = 0;
+  while (cursor) {
+    const response = await f.get(`${base}/content?cursor=${encodeURIComponent(cursor)}`);
+    expect(response.status).toBe(200);
+    const chunk: any = await response.json();
+    text += chunk.text;
+    cursor = chunk.nextCursor;
+    chunks++;
+    if (chunks > 100) throw new Error("Content paging did not terminate");
+  }
+  expect(chunks).toBeGreaterThan(1);
+  expect(text).toBe(big);
+  const all = [...first.messages];
+  let older: string | undefined = first.page.olderCursor;
+  let pages = 1;
+  while (older) {
+    const response = await f.get(`${base}?cursor=${encodeURIComponent(older)}`);
+    expect(response.status).toBe(200);
+    const page: any = await response.json();
+    expect(page.page.id).toBe(first.page.id);
+    all.unshift(...page.messages);
+    older = page.page.olderCursor;
+    pages++;
+  }
+  expect(pages).toBeGreaterThan(1);
+  expect(all).toHaveLength(91);
+  expect(all.slice(0, 90).map((m: any) => m.content)).toEqual(small);
+  expect(String(all.at(-1).content)).toStartWith("xxxx");
+  const goodOlder = first.page.olderCursor as string;
+  expect((await f.get(`${base}?cursor=${encodeURIComponent(goodOlder)}&extra=1`)).status).toBe(400);
+  expect((await f.get(`${base}?cursor=a&cursor=b`)).status).toBe(400);
+  expect((await f.get(`${base}/content`)).status).toBe(400);
+  expect((await f.get(`${base}/content?cursor=${encodeURIComponent(newest.historyContent.cursor)}&extra=1`)).status).toBe(400);
+  const otherBase = `${overview}/sessions/${other}`;
+  const otherFirst: any = await (await f.get(otherBase)).json();
+  for (const [path, token] of [[base, otherFirst.page.olderCursor], [base, newest.historyContent.cursor], [`${base}/content`, goodOlder]] as const) {
+    const response = await f.get(`${path}?cursor=${encodeURIComponent(token)}`);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: expect.stringMatching(/stale/u) });
+  }
+});
+
+linux("invalidates overview transcript cursors when the journal is replaced or deleted", async () => {
+  const f = await fixture();
+  const line = (value: unknown) => JSON.stringify(value);
+  async function seedTranscript(cwd: string, name: string, count: number) {
+    const dir = f.bucket(cwd);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const durable = crypto.randomUUID();
+    const lines = [line({ type: "session", version: 3, id: durable, cwd }), line({ type: "session_info", id: "title", name })];
+    let prev = "title";
+    for (let i = 0; i < count; i++) {
+      lines.push(line({ type: "message", id: `m${i}`, parentId: prev, message: { role: "user", content: `row-${name}-${i}`, timestamp: 1_700_000_000_000 + i } }));
+      prev = `m${i}`;
+    }
+    const path = join(dir, `${name}.jsonl`);
+    const bytes = Buffer.from([...lines, ""].join("\n"));
+    await writeFile(path, bytes, { mode: 0o600 });
+    return { path, durable, bytes };
+  }
+  const replaced = await seedTranscript(join(f.root, "replaced-historical"), "replace-me", 50);
+  const pick = await f.selections();
+  const replacedBase = `${overview}/sessions/${pick("replace-me")}`;
+  const first: any = await (await f.get(replacedBase)).json();
+  const older = first.page.olderCursor as string;
+  await writeFile(replaced.path, Buffer.concat([replaced.bytes, Buffer.from(`${line({ type: "session_info", id: "late", parentId: "m49", name: "replaced" })}\n`)]));
+  expect((await f.get(`${replacedBase}?cursor=${encodeURIComponent(older)}`)).status).toBe(409);
+  expect((await f.get(replacedBase)).status).toBe(409);
+  const deleted = await seedTranscript(join(f.root, "deleted-historical"), "delete-me", 50);
+  const pick2 = await f.selections();
+  const deletedBase = `${overview}/sessions/${pick2("delete-me")}`;
+  const deletedFirst: any = await (await f.get(deletedBase)).json();
+  const deletedOlder = deletedFirst.page.olderCursor as string;
+  await rm(deleted.path);
+  expect((await f.get(`${deletedBase}?cursor=${encodeURIComponent(deletedOlder)}`)).status).toBe(409);
+  expect((await f.get(deletedBase)).status).toBe(409);
+});
+
+linux("serves a transcript for a journal larger than the legacy 8 MiB read cap", async () => {
+  const f = await fixture();
+  const line = (value: unknown) => JSON.stringify(value);
+  async function seedTranscript(cwd: string, name: string, texts: readonly string[]) {
+    const dir = f.bucket(cwd);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const durable = crypto.randomUUID();
+    const lines = [line({ type: "session", version: 3, id: durable, cwd }), line({ type: "session_info", id: "title", name })];
+    let prev = "title";
+    texts.forEach((text, i) => {
+      lines.push(line({ type: "message", id: `m${i}`, parentId: prev, message: { role: "user", content: text, timestamp: 1_700_000_000_000 + i } }));
+      prev = `m${i}`;
+    });
+    const path = join(dir, `${name}.jsonl`);
+    const bytes = Buffer.from([...lines, ""].join("\n"));
+    await writeFile(path, bytes, { mode: 0o600 });
+    return { path, bytes };
+  }
+  const cwd = join(f.root, "large-historical");
+  const texts = Array.from({ length: 120 }, (_, i) => `row-${i}-` + "y".repeat(100_000));
+  const seeded = await seedTranscript(cwd, "large", texts);
+  expect(seeded.bytes.length).toBeGreaterThan(8 * 1024 * 1024);
+  const pick = await f.selections();
+  const base = `${overview}/sessions/${pick("large")}`;
+  const first: any = await (await f.get(base)).json();
+  expect(first.transcript).toBeUndefined();
+  expect(first.messages.length).toBeGreaterThan(0);
+  const all = [...first.messages];
+  let older: string | undefined = first.page.olderCursor;
+  while (older) {
+    const page: any = await (await f.get(`${base}?cursor=${encodeURIComponent(older)}`)).json();
+    all.unshift(...page.messages);
+    older = page.page.olderCursor;
+  }
+  expect(all).toHaveLength(120);
+  expect(all.map((m: any) => String(m.content).slice(0, 7))).toEqual(texts.map(t => t.slice(0, 7)));
+});
+
+linux("pages past the old capture row budget to the first row", async () => {
+  const f = await fixture();
+  const line = (value: unknown) => JSON.stringify(value);
+  const cwd = join(f.root, "many-historical");
+  const dir = f.bucket(cwd);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const durable = crypto.randomUUID();
+  const lines = [line({ type: "session", version: 3, id: durable, cwd }), line({ type: "session_info", id: "title", name: "many" })];
+  let prev = "title";
+  for (let i = 0; i < 9000; i++) {
+    lines.push(line({ type: "message", id: `m${i}`, parentId: prev, message: { role: "user", content: `row-${i}`, timestamp: 1_700_000_000_000 + i } }));
+    prev = `m${i}`;
+  }
+  await writeFile(join(dir, "many.jsonl"), Buffer.from([...lines, ""].join("\n")), { mode: 0o600 });
+  const pick = await f.selections();
+  const base = `${overview}/sessions/${pick("many")}`;
+  const firstResponse = await f.get(base);
+  expect(firstResponse.status).toBe(200);
+  const firstText = await firstResponse.text();
+  // The serialized page respects the 256 KiB budget even at 40 rows.
+  expect(firstText.length).toBeLessThanOrEqual(256 * 1024);
+  const first: any = JSON.parse(firstText);
+  expect(first.transcript).toBeUndefined();
+  expect(first.messages).toHaveLength(40);
+  expect(String(first.messages.at(-1).content)).toBe("row-8999");
+  const all = [...first.messages];
+  let older: string | undefined = first.page.olderCursor;
+  let pages = 1;
+  while (older) {
+    const response = await f.get(`${base}?cursor=${encodeURIComponent(older)}`);
+    expect(response.status).toBe(200);
+    const page: any = await response.json();
+    expect(page.page.id).toBe(first.page.id);
+    expect(page.transcript).toBeUndefined();
+    all.unshift(...page.messages);
+    older = page.page.olderCursor;
+    pages++;
+    if (pages > 300) throw new Error("Paging did not terminate");
+  }
+  expect(pages).toBe(225);
+  expect(all).toHaveLength(9000);
+  expect(all.map((m: any) => String(m.content))).toEqual(Array.from({ length: 9000 }, (_, i) => `row-${i}`));
+});
+
+linux("pages past the old 60 MiB capture budget to the first row", async () => {
+  const f = await fixture();
+  const line = (value: unknown) => JSON.stringify(value);
+  const cwd = join(f.root, "huge-historical");
+  const dir = f.bucket(cwd);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const durable = crypto.randomUUID();
+  const lines = [line({ type: "session", version: 3, id: durable, cwd }), line({ type: "session_info", id: "title", name: "huge" })];
+  let prev = "title";
+  for (let i = 0; i < 680; i++) {
+    lines.push(line({ type: "message", id: `m${i}`, parentId: prev, message: { role: "user", content: `row-${i}-` + "y".repeat(100_000), timestamp: 1_700_000_000_000 + i } }));
+    prev = `m${i}`;
+  }
+  await writeFile(join(dir, "huge.jsonl"), Buffer.from([...lines, ""].join("\n")), { mode: 0o600 });
+  // The journal itself is larger than the old 60 MiB budget; indexed paging
+  // still reaches the first row without a truncated marker.
+  const pick = await f.selections();
+  const base = `${overview}/sessions/${pick("huge")}`;
+  const firstResponse = await f.get(base);
+  expect(firstResponse.status).toBe(200);
+  const firstText = await firstResponse.text();
+  expect(firstText.length).toBeLessThanOrEqual(256 * 1024);
+  const first: any = JSON.parse(firstText);
+  expect(first.transcript).toBeUndefined();
+  const all = [...first.messages];
+  let older: string | undefined = first.page.olderCursor;
+  let pages = 1;
+  while (older) {
+    const response = await f.get(`${base}?cursor=${encodeURIComponent(older)}`);
+    expect(response.status).toBe(200);
+    const page: any = await response.json();
+    expect(page.page.id).toBe(first.page.id);
+    all.unshift(...page.messages);
+    older = page.page.olderCursor;
+    pages++;
+    if (pages > 1200) throw new Error("Paging did not terminate");
+  }
+  expect(all).toHaveLength(680);
+  expect(all.map((m: any, i: number) => String(m.content).slice(0, `row-${i}-`.length))).toEqual(Array.from({ length: 680 }, (_, i) => `row-${i}-`));
+});
+
+linux("pages the full text of oversized tool results without sending it inline", async () => {
+  const f = await fixture();
+  const line = (value: unknown) => JSON.stringify(value);
+  const cwd = join(f.root, "tool-historical");
+  const dir = f.bucket(cwd);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const durable = crypto.randomUUID();
+  const huge = "q".repeat(300_000);
+  const lines = [line({ type: "session", version: 3, id: durable, cwd }), line({ type: "session_info", id: "title", name: "tool" })];
+  let prev = "title";
+  for (let i = 0; i < 45; i++) {
+    lines.push(line({ type: "message", id: `m${i}`, parentId: prev, message: { role: "user", content: `row-${i}`, timestamp: 1_700_000_000_000 + i } }));
+    prev = `m${i}`;
+  }
+  lines.push(line({ type: "message", id: "m45", parentId: prev, message: { role: "toolResult", toolName: "read", toolCallId: "call-1",
+    content: [{ type: "text", text: huge }], timestamp: 1_700_000_000_045 } }));
+  await writeFile(join(dir, "tool.jsonl"), Buffer.from([...lines, ""].join("\n")), { mode: 0o600 });
+  const pick = await f.selections();
+  const base = `${overview}/sessions/${pick("tool")}`;
+  const first: any = await (await f.get(base)).json();
+  expect(first.transcript).toBeUndefined();
+  const tool = first.messages.at(-1);
+  expect(tool.role).toBe("toolResult");
+  expect(tool.truncated).toBe(true);
+  expect(tool.historyContent.cursor).toMatch(/^[A-Za-z0-9_-]{55}$/u);
+  expect(JSON.stringify(tool.content).length).toBeLessThan(4096);
+  let cursor: string | undefined = tool.historyContent.cursor;
+  let output = "";
+  for (let i = 0; cursor && i < 64; i++) {
+    const response = await f.get(`${base}/content?cursor=${encodeURIComponent(cursor)}`);
+    expect(response.status).toBe(200);
+    const bytes = await response.text();
+    expect(Buffer.byteLength(bytes)).toBeLessThanOrEqual(64 * 1024);
+    const chunk = JSON.parse(bytes) as { text: string; nextCursor?: string };
+    output += chunk.text;
+    cursor = chunk.nextCursor;
+  }
+  expect(cursor).toBeUndefined();
+  expect(output).toBe(huge);
+  const older: any = await (await f.get(`${base}?cursor=${encodeURIComponent(first.page.olderCursor)}`)).json();
+  expect(String(older.messages[0].content)).toBe("row-0");
+  expect(older.transcript).toBeUndefined();
+});
+
+linux("flags a journal whose middle line exceeds the scan line budget as truncated", async () => {
+  const f = await fixture();
+  const line = (value: unknown) => JSON.stringify(value);
+  const cwd = join(f.root, "overlong-historical");
+  const dir = f.bucket(cwd);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const durable = crypto.randomUUID();
+  const lines = [line({ type: "session", version: 3, id: durable, cwd }), line({ type: "session_info", id: "title", name: "overlong" }),
+    line({ type: "message", id: "m0", parentId: "title", message: { role: "user", content: "row-0", timestamp: 1_700_000_000_000 } }),
+    line({ type: "message", id: "m1", parentId: "m0", message: { role: "user", content: "z".repeat(5 * 1024 * 1024), timestamp: 1_700_000_000_001 } }),
+    line({ type: "message", id: "m2", parentId: "m1", message: { role: "user", content: "row-2", timestamp: 1_700_000_000_002 } })];
+  await writeFile(join(dir, "overlong.jsonl"), Buffer.from([...lines, ""].join("\n")), { mode: 0o600 });
+  const pick = await f.selections();
+  const first: any = await (await f.get(`${overview}/sessions/${pick("overlong")}`)).json();
+  expect(first.transcript).toEqual({ status: "truncated" });
+  // The overlong line is skipped and its successor's parent chain is broken,
+  // so only the newest message is reachable; the loss is flagged, not hidden.
+  expect(first.messages.map((m: any) => String(m.content))).toEqual(["row-2"]);
+  expect(first.page.olderCursor).toBeUndefined();
+});
+
+linux("applies latest-branch context edits when paging the journal", async () => {
+  const f = await fixture();
+  const line = (value: unknown) => JSON.stringify(value);
+  const cwd = join(f.root, "edited-historical");
+  const dir = f.bucket(cwd);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const durable = crypto.randomUUID();
+  const lines = [line({ type: "session", version: 3, id: durable, cwd }), line({ type: "session_info", id: "title", name: "edited" }),
+    line({ type: "message", id: "m0", parentId: "title", message: { role: "user", content: "old", timestamp: 1_700_000_000_000 } }),
+    line({ type: "message", id: "m1", parentId: "m0", message: { role: "user", content: "removed", timestamp: 1_700_000_000_001 } }),
+    line({ type: "context_edit", id: "e0", parentId: "m1", targetId: "m0", replacement: "new" }),
+    line({ type: "context_edit", id: "e1", parentId: "e0", targetId: "m1", replacement: null }),
+    line({ type: "message", id: "m2", parentId: "e1", message: { role: "user", content: "kept", timestamp: 1_700_000_000_002 } })];
+  await writeFile(join(dir, "edited.jsonl"), Buffer.from([...lines, ""].join("\n")), { mode: 0o600 });
+  const pick = await f.selections();
+  const first: any = await (await f.get(`${overview}/sessions/${pick("edited")}`)).json();
+  expect(first.messages.map((m: any) => String(m.content))).toEqual(["new", "kept"]);
+  expect(first.transcript).toBeUndefined();
+});
+
+linux("expires overview transcript cursors after the index lifetime", async () => {
+  const f = await fixture();
+  const line = (value: unknown) => JSON.stringify(value);
+  const cwd = join(f.root, "expiring-historical");
+  const dir = f.bucket(cwd);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const durable = crypto.randomUUID();
+  const lines = [line({ type: "session", version: 3, id: durable, cwd }), line({ type: "session_info", id: "title", name: "expiring" })];
+  let prev = "title";
+  for (let i = 0; i < 50; i++) {
+    lines.push(line({ type: "message", id: `m${i}`, parentId: prev, message: { role: "user", content: `row-${i}`, timestamp: 1_700_000_000_000 + i } }));
+    prev = `m${i}`;
+  }
+  await writeFile(join(dir, "expiring.jsonl"), Buffer.from([...lines, ""].join("\n")), { mode: 0o600 });
+  const pick = await f.selections();
+  const base = `${overview}/sessions/${pick("expiring")}`;
+  const first: any = await (await f.get(base)).json();
+  const older = first.page.olderCursor as string;
+  expect((await f.get(`${base}?cursor=${encodeURIComponent(older)}`)).status).toBe(200);
+  const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 6 * 60_000);
+  try {
+    const expired = await f.get(`${base}?cursor=${encodeURIComponent(older)}`);
+    expect(expired.status).toBe(409);
+    expect(await expired.json()).toMatchObject({ code: expect.stringMatching(/stale/u) });
+  } finally {
+    clock.mockRestore();
+  }
+});
 
 windows("Windows refuses a reparse quarantine target without touching the outside directory", async () => {
   const f = await fixture();

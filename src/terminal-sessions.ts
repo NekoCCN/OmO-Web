@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { HistoryOwner } from "./cli-history.ts";
 import { WebError } from "./protocol.ts";
 import type { WireObject } from "./protocol.ts";
-import { discoverTerminalRegistry, registeredTerminal } from "./terminal-registry.ts";
+import { discoverTerminalRegistry, registeredTerminal, verifiedRpcHostRegistration } from "./terminal-registry.ts";
 import type { TerminalEndpoint, TerminalRegistry } from "./terminal-registry.ts";
 import {
   admissionReply, attachReply, canonicalDirectory, displayText, interruptReply, isAssistant, leafReply, parse,
@@ -123,7 +123,9 @@ export class TerminalSessions {
 
   /** Read-only ownership proof for history writes. Unlike the public list,
    * ambiguity, a broken registration, or an unreadable peer fails closed.
-   * Check every registered instance, even one outside the browser's cwd scope. */
+   * Check every registered instance, even one outside the browser's cwd scope.
+   * Only a verified rpc_host registration is outside the terminal registry;
+   * unknown or malformed registrations still fail closed. */
   async historyOwners(): Promise<readonly HistoryOwner[] | undefined> {
     if (!this.#agentDir || this.#stopped) return;
     const registry = await discoverTerminalRegistry(this.#agentDir);
@@ -138,11 +140,20 @@ export class TerminalSessions {
     }
     const expires = AbortSignal.timeout(PROBE_MS);
     const active = () => !this.#stopped && !expires.aborted;
+    const rpcHosts = new Set<string>();
     const probe = async (lane: number) => {
       for (let i = lane; i < registry.names.length; i += PROBE_LANES) {
         if (!active()) return false;
-        const registered = await registeredTerminal(registry, registry.names[i]);
-        if (!registered) return false;
+        const name = registry.names[i];
+        if (name === undefined) return false;
+        const registered = await registeredTerminal(registry, name);
+        if (!registered) {
+          if (await verifiedRpcHostRegistration(registry, name)) {
+            rpcHosts.add(name);
+            continue;
+          }
+          return false;
+        }
         const { endpoint } = registered;
         let peer: TerminalPeer | undefined;
         try {
@@ -167,6 +178,10 @@ export class TerminalSessions {
     const latest = await discoverTerminalRegistry(this.#agentDir);
     if (!latest || !active() || checked.includes(false) || latest.names.length !== registry.names.length ||
         latest.names.some(name => !registry.names.includes(name)) || !await ownershipRegistryIntact(latest) || !active()) return;
+    for (const name of rpcHosts) {
+      if (!await verifiedRpcHostRegistration(latest, name)) return;
+    }
+    if (!active()) return;
     return owners;
   }
 

@@ -47,10 +47,11 @@ export class TranscriptHistory {
   private readonly requests = new Map<string, AbortController>();
   private readonly contents = new Map<string, Content>();
 
-  constructor(page: Page, private readonly api: Api, private readonly sessionId: string,
+  constructor(page: Page, private readonly api: Api, sessionId: string,
     private readonly current: () => boolean, private readonly enabled: () => boolean,
     private readonly tail: () => readonly TranscriptEntry[],
-    private readonly changed: (added?: number) => void, private readonly reload: () => void) {
+    private readonly changed: (added?: number) => void, private readonly reload: () => void,
+    private readonly endpoint = `${sessionPath(sessionId)}/transcript`) {
     this.id = page.id;
     this.olderCursor = page.olderCursor;
   }
@@ -100,7 +101,7 @@ export class TranscriptHistory {
     this.changed();
     let added: number | undefined;
     try {
-      const endpoint = `${sessionPath(this.sessionId)}/transcript${content ? "/content" : ""}`;
+      const endpoint = `${this.endpoint}${content ? "/content" : ""}`;
       const data = await this.api.request(`${endpoint}?${new URLSearchParams({ cursor })}`, undefined,
         AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]));
       if (ownsReply()) added = apply(data);

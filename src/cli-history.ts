@@ -727,6 +727,9 @@ function parse(text: string): { header: WireObject | undefined; entries: WireObj
   return { header, entries };
 }
 
+/** Same bounded journal parser for exact-profile reads; callers validate identity. */
+export { parse as parseJournal };
+
 function nameOf(entries: readonly WireObject[], cwd: string): string {
   let name: string | undefined;
   for (const entry of entries) {
@@ -735,7 +738,25 @@ function nameOf(entries: readonly WireObject[], cwd: string): string {
   return name ?? cwd;
 }
 
-function project(entries: readonly WireObject[]): readonly WireObject[] {
+/** Fresh context-edit replacement for one visible message, or undefined when the
+ * edit removes it. Pure; shared by the legacy projection below and overview
+ * journal paging, which re-reads the edit line on each page instead of
+ * keeping a message cache. */
+export function applyContextReplacement(base: WireObject, replacement: unknown): WireObject | undefined {
+  if (replacement === null || replacement === undefined) return;
+  const content = typeof replacement === "string" &&
+    (base.role === "assistant" || base.role === "toolResult")
+    ? [{ type: "text", text: replacement }]
+    : replacement;
+  return { ...base, content };
+}
+
+/** Visible raw messages on the latest branch, with context edits applied, before
+ * transcriptMessage projection. Callers that project themselves (TranscriptCapture
+ * and overview journal paging) must use this so custom display and tool-result
+ * details survive one projection; the legacy path below is the only place the
+ * last-N slice applies. */
+export function projectJournalEntries(entries: readonly WireObject[]): WireObject[] {
   const byId = new Map<string, WireObject>();
   for (const entry of entries) byId.set(entry.id as string, entry);
   const path: WireObject[] = [];
@@ -757,17 +778,19 @@ function project(entries: readonly WireObject[]): readonly WireObject[] {
     if (entry.type !== "message") continue;
     const base = record(entry.message);
     if (edits.has(entry.id as string)) {
-      const replacement = edits.get(entry.id as string);
-      if (replacement === null || replacement === undefined) continue;
-      const content = typeof replacement === "string" &&
-        (base.role === "assistant" || base.role === "toolResult")
-        ? [{ type: "text", text: replacement }]
-        : replacement;
-      const visible = transcriptMessage({ ...base, content });
-      if (visible) messages.push(visible);
+      const replaced = applyContextReplacement(base, edits.get(entry.id as string));
+      if (replaced) messages.push(replaced);
       continue;
     }
-    const visible = transcriptMessage(entry.message);
+    messages.push(base);
+  }
+  return messages;
+}
+
+function project(entries: readonly WireObject[]): readonly WireObject[] {
+  const messages: WireObject[] = [];
+  for (const raw of projectJournalEntries(entries)) {
+    const visible = transcriptMessage(raw);
     if (visible) messages.push(visible);
   }
   return messages.slice(-CLI_HISTORY_LIMITS.maxMessages);

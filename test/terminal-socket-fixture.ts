@@ -35,6 +35,31 @@ export async function refuseTerminalTranscript(peer: Socket, id: unknown): Promi
     errorCode: "response_too_large", error: "fixture-private" }) + "\n");
 }
 
+export async function addRpcHostRegistration(agentDir: string) {
+  const instance = randomUUID();
+  const file = `p-${randomBytes(8).toString("hex")}.sock`;
+  const socket = join(agentDir, "rpc", "shards", file);
+  const registryDir = join(agentDir, "rpc-host-daemon", sha(socket).slice(0, 16));
+  const generationDir = join(registryDir, "generations", instance);
+  const manifest = join(registryDir, "endpoint.json");
+  const pointer = join(registryDir, "host.pid");
+  const generation = join(generationDir, "host.pid");
+  const writer = { pid: process.pid, startTime: "2026-11-25T10:00:00.000Z" };
+  const launchProfileId = randomBytes(32).toString("hex");
+  const secured = (path: string, value: unknown) => writeFile(path, JSON.stringify(value), { mode: 0o600 });
+  await Promise.all([join(agentDir, "rpc", "shards"), generationDir].map(path => mkdir(path, privateDir)));
+  await Promise.all([
+    secured(manifest, { layout: 2, registry_version: 1, endpoint_kind: "rpc_host", socket, created_at: new Date().toISOString() }),
+    secured(pointer, { layout: 2, instance_id: instance, generation_dir: `generations/${instance}`, writer }),
+    secured(generation, {
+      instance_id: instance, generation: 0, launchProfileId, pid: process.pid + 100,
+      processStartTime: "2026-11-25T10:01:00.000Z", socket, writer,
+      engineVersion: "2026.11.23", engineOrdinal: [2026, 11, 23, 0, 0],
+    }),
+  ]);
+  return { agentDir, registryDir, socket, instance, manifest, pointer, generationDir, generation, launchProfileId, writer };
+}
+
 export async function terminalFixture(options: { readonly fallback?: boolean } = {}) {
   const root = await mkdtemp(join(tmpdir(), "ow-t-"));
   const agentDir = options.fallback ? join(root, "p".repeat(85)) : join(root, "profile");

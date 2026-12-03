@@ -1094,4 +1094,28 @@ button.workspace-entry { color: var(--accent); }
 .session-overview-branch > ul { padding-inline-start: var(--s3); }
 .session-overview-name { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
 #session-overview-tree .cli-history-row { display: flex; align-items: center; gap: var(--s2); }
+.session-overview-preview-button { flex: none; }
+#session-overview-preview {
+  inline-size: min(54rem, calc(100% - 2 * var(--s4)));
+  max-block-size: calc(100dvh - 2 * var(--s4));
+}
+.session-overview-preview-header {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start; gap: var(--s3);
+  position: sticky; inset-block-start: 0; z-index: 1;
+  background: var(--surface); padding-block: var(--s2);
+}
+#session-overview-preview-title {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; overflow-wrap: anywhere;
+}
+#session-overview-preview-messages { min-inline-size: 0; }
+@media (max-width: 540px) {
+  #session-overview-tree .cli-history-row {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 0;
+  }
+  #session-overview-tree .cli-history-checkbox { grid-row: 1 / span 2; }
+  .session-overview-date { grid-column: 2; grid-row: 2; }
+  .session-overview-preview-button { grid-column: 3; grid-row: 1 / span 2; }
+}
 #session-overview-marquee { position: fixed; pointer-events: none; z-index: 2; border: var(--stroke) solid var(--accent); background: var(--accent-tint); opacity: .65; }

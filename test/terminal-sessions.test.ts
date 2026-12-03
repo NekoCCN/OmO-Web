@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmod, mkdir, rename, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { TerminalSessions } from "../src/terminal-sessions.ts";
-import { terminalFixture, transcriptPadding, writeLargeTerminalTranscript, writeTerminalBytes } from "./terminal-socket-fixture.ts";
+import { addRpcHostRegistration, terminalFixture, transcriptPadding, writeLargeTerminalTranscript, writeTerminalBytes } from "./terminal-socket-fixture.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -405,4 +405,47 @@ test("rejects command and attachment input instead of expanding the native RPC a
   await expect(f.adapter.input(id, { ...input, message: " /quit " })).rejects.toMatchObject({ code: "terminal_invalid_input" });
   expect(f.trace.filter(row => row.type === "prompt")).toEqual([]);
   expect(f.state.running).toBe(false);
+});
+
+test("treats a verified rpc_host registration as outside the terminal registry for history ownership", async () => {
+  const f = await setup();
+  const ownersBefore = await f.adapter.historyOwners();
+  expect(ownersBefore).toEqual([{ nativeId: f.state.durable, path: "/fixture-private" }]);
+  const acceptedBefore = f.state.acceptedSecrets;
+  await addRpcHostRegistration(f.agentDir);
+  // Public discovery still reports exactly the TUI and does not probe the rpc_host socket.
+  const session = await f.discover();
+  expect(session.cwd).toBe(f.cwd);
+  const acceptedAfterDiscover = f.state.acceptedSecrets;
+  expect(acceptedAfterDiscover).toBe(acceptedBefore + 1);
+  // History ownership succeeds with only the TUI owner; the rpc_host socket is absent on purpose,
+  // proving a dead endpoint does not block once its metadata is filesystem-bound and valid.
+  expect(await f.adapter.historyOwners()).toEqual([{ nativeId: f.state.durable, path: "/fixture-private" }]);
+  expect(f.state.acceptedSecrets).toBe(acceptedAfterDiscover + 1);
+});
+
+test.each([
+  ["unknown endpoint_kind"],
+  ["rpc_host with a TUI launch profile"],
+  ["rpc_host socket outside shards"],
+  ["rpc_host generation writer mismatch"],
+  ["rpc_host with competing generations"],
+  ["rpc_host with missing generation record"],
+] as const)("fails closed when a mixed %s registration is malformed", async (caseName) => {
+  const f = await setup();
+  const rpc = await addRpcHostRegistration(f.agentDir);
+  if (caseName === "unknown endpoint_kind") {
+    await writeFile(rpc.manifest, JSON.stringify({ layout: 2, registry_version: 1, endpoint_kind: "unknown_kind", socket: rpc.socket, created_at: new Date().toISOString() }), { mode: 0o600 });
+  } else if (caseName === "rpc_host with a TUI launch profile") {
+    await writeFile(rpc.generation, JSON.stringify({ instance_id: rpc.instance, generation: 0, launchProfileId: "tui", pid: process.pid + 100, processStartTime: "2026-11-25T10:01:00.000Z", socket: rpc.socket, writer: rpc.writer }), { mode: 0o600 });
+  } else if (caseName === "rpc_host socket outside shards") {
+    await writeFile(rpc.manifest, JSON.stringify({ layout: 2, registry_version: 1, endpoint_kind: "rpc_host", socket: join(rpc.agentDir, "rpc", "tui", "p-0000000000000000.sock"), created_at: new Date().toISOString() }), { mode: 0o600 });
+  } else if (caseName === "rpc_host generation writer mismatch") {
+    await writeFile(rpc.generation, JSON.stringify({ instance_id: rpc.instance, generation: 0, launchProfileId: rpc.launchProfileId, pid: process.pid + 100, processStartTime: "2026-11-25T10:01:00.000Z", socket: rpc.socket, writer: { pid: process.pid + 999, startTime: rpc.writer.startTime } }), { mode: 0o600 });
+  } else if (caseName === "rpc_host with competing generations") {
+    await mkdir(join(dirname(rpc.generationDir), "unexpected-generation"), { mode: 0o700 });
+  } else {
+    await rename(rpc.generation, `${rpc.generation}.old`);
+  }
+  expect(await f.adapter.historyOwners()).toBeUndefined();
 });
