@@ -41,7 +41,7 @@ OMO_WEB_WORKSPACES="$HOME/path/to/your-project" bun start
 把 `VERSION` 和 `TAG` 换成实际发布的版本和标签。可从 [GitHub Releases](https://github.com/NekoCCN/OmO-Web/releases) 页面直接下载两个文件。已安装并登录 `gh` 的用户也可执行下例。
 
 ```sh
-VERSION="0.1.22"
+VERSION="0.1.23"
 TAG="v$VERSION"
 ARCHIVE="omo-web-$VERSION.tar.gz"
 gh release download "$TAG" --repo NekoCCN/OmO-Web --pattern "$ARCHIVE" --pattern "$ARCHIVE.sha256" &&
@@ -112,7 +112,7 @@ npm install -g omo-web
 
 macOS 校验可用 `(cd dist && shasum -a 256 -c "$ARCHIVE.sha256")` 等效。
 
-为每个版本准备 `docs/releases/$VERSION.md`，例如 [0.1.22 发行说明](releases/0.1.22.md)。校验文件只记录文件名，请在相应包所在目录执行。`--verify-tag` 不创建标签；上传后先下载校验草稿资产，再发布。发布到 npm 时，使用与 GitHub 同一份已验证的 `.tgz`。其他渠道见[分发选型](distribution.md)。
+为每个版本准备 `docs/releases/$VERSION.md`，例如 [0.1.23 发行说明](releases/0.1.23.md)。校验文件只记录文件名，请在相应包所在目录执行。`--verify-tag` 不创建标签；上传后先下载校验草稿资产，再发布。发布到 npm 时，使用与 GitHub 同一份已验证的 `.tgz`。其他渠道见[分发选型](distribution.md)。
 
 ## 剩余缺口
 
