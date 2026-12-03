@@ -57,23 +57,35 @@
 .tool-details[data-state="success"] > .tool-summary .tool-state { color: var(--muted); }
 
 .tool-attachment {
-  display: flex;
+  display: grid;
+  grid-template: "name action" auto "size action" auto / minmax(0, 1fr) auto;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 0 var(--s1);
-  min-block-size: 44px;
+  column-gap: var(--s3);
+  min-block-size: var(--touch);
   max-inline-size: calc(100% - 2 * var(--s2));
   inline-size: fit-content;
   margin: var(--s1) var(--s2);
   padding: var(--s1) var(--s2);
+  border: var(--stroke) solid var(--line);
   border-radius: var(--r1);
-  color: var(--accent);
-  background: var(--accent-tint);
-  text-underline-offset: 0.18em;
+  color: var(--ink);
+  background: var(--tool-surface);
+  font-size: var(--small);
+  line-height: 1.35;
+  text-decoration: none;
   overflow-wrap: anywhere;
 }
 
-.tool-attachment:hover { background: var(--hover); }
+.tool-attachment-name { grid-area: name; font-weight: 650; }
+.tool-attachment-size { grid-area: size; color: var(--muted); font-size: var(--caption); }
+.tool-attachment-action {
+  grid-area: action;
+  color: var(--accent);
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
+.tool-attachment:is(:hover, :active) { background: var(--hover); }
 .tool-attachment:focus-visible { outline: var(--focus) solid var(--accent); }
 
 .message--tool:not(.tool-group *):has(> .tool-card-preview) {

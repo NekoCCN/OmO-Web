@@ -68,6 +68,11 @@ export type ScopedSummary = CliSessionSummary & { readonly nativeSessionId: stri
   readonly journal?: JournalSelection };
 export type HistoryDeleteStatus = "deleted" | "stale" | "unsafe" | "in_use" | "unverified" | "failed" | "outcome_unknown";
 export type HistoryOwner = { readonly nativeId?: string | null; readonly path?: string | null };
+export type DeletionInventoryCause = "ok" | "unsupported" | "mover-unverified" | "scan-budget" | "bucket-changed" | "unsafe";
+export type DeletionInventoryResult = {
+  readonly inventory: DeletionInventory | "unsafe" | "unverified";
+  readonly cause: DeletionInventoryCause;
+};
 export type DeletionInventory = {
   readonly bucket: string;
   readonly identity: BigIntStats;
@@ -260,17 +265,28 @@ export class CliHistory {
 
   /** One bounded exact-bucket identity pass per batch, not one transcript scan per selected row. */
   async deletionInventory(cwd: string): Promise<DeletionInventory | "unsafe" | "unverified"> {
-    if (!historyQuarantineSupported() || this.#agentDir === undefined) return "unverified";
+    return (await this.deletionInventoryDetailed(cwd)).inventory;
+  }
+  /** Bounded per-cause receipt for the inventory above (codes only, no
+   * paths). A busy bucket moving under the scan retries once before
+   * failing closed; quarantine still revalidates the stamp and the exact
+   * journal identity at move time. */
+  async deletionInventoryDetailed(cwd: string): Promise<DeletionInventoryResult> {
+    const first = await this.#deletionInventoryOnce(cwd);
+    return first.cause === "bucket-changed" ? await this.#deletionInventoryOnce(cwd) : first;
+  }
+  async #deletionInventoryOnce(cwd: string): Promise<DeletionInventoryResult> {
+    if (!historyQuarantineSupported() || this.#agentDir === undefined) return { inventory: "unverified", cause: "unsupported" };
     const base = join(this.#agentDir, "sessions");
     const bucket = join(base, sessionDirName(cwd));
     try {
       const mover = await nativeMoverRecord();
-      if (!mover) return "unverified";
+      if (!mover) return { inventory: "unverified", cause: "mover-unverified" };
       const identity = await lstat(bucket, { bigint: true });
       const windows = process.platform === "win32";
       const canonical = await realpath(bucket);
       if (windows ? !identity.isDirectory() || identity.ino === 0n || canonical.toLowerCase() !== bucket.toLowerCase()
-        : !ownedDirectory(identity) || canonical !== bucket) return "unsafe";
+        : !ownedDirectory(identity) || canonical !== bucket) return { inventory: "unsafe", cause: "unsafe" };
       const profileKey = historyStoreKey(await lstat(this.#agentDir, { bigint: true }), await lstat(base, { bigint: true }));
       const counts = new Map<string, number>();
       const dir = await opendir(bucket);
@@ -278,13 +294,13 @@ export class CliHistory {
       let journals = 0;
       for await (const entry of dir) {
         // Do not guess uniqueness when the directory exceeds the exact-catalog budget.
-        if (++entries > 2 * CLI_HISTORY_LIMITS.maxFilesPerDir) return "unverified";
+        if (++entries > 2 * CLI_HISTORY_LIMITS.maxFilesPerDir) return { inventory: "unverified", cause: "scan-budget" };
         if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
-        if (++journals > CLI_HISTORY_LIMITS.maxFilesPerDir) return "unverified";
+        if (++journals > CLI_HISTORY_LIMITS.maxFilesPerDir) return { inventory: "unverified", cause: "scan-budget" };
         const handle = await open(join(bucket, entry.name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
         try {
           const info = await handle.stat();
-          if (!info.isFile()) return "unsafe";
+          if (!info.isFile()) return { inventory: "unsafe", cause: "unsafe" };
           const header = shortHeader(await readAt(handle, 0, Math.min(info.size, DELETE_HEADER_BYTES)), info.size);
           if (header && validId(header.id)) counts.set(header.id, (counts.get(header.id) ?? 0) + 1);
         } finally {
@@ -292,10 +308,10 @@ export class CliHistory {
         }
       }
       const stamp = fileStamp(identity);
-      if (fileStamp(await lstat(bucket, { bigint: true })) !== stamp) return "unverified";
-      return { bucket, identity, profileKey, journalCounts: counts, mover, stamp };
+      if (fileStamp(await lstat(bucket, { bigint: true })) !== stamp) return { inventory: "unverified", cause: "bucket-changed" };
+      return { inventory: { bucket, identity, profileKey, journalCounts: counts, mover, stamp }, cause: "ok" };
     } catch (error) {
-      if (error instanceof UnsafeHistory || hasFsCode(error)) return "unsafe";
+      if (error instanceof UnsafeHistory || hasFsCode(error)) return { inventory: "unsafe", cause: "unsafe" };
       throw error;
     }
   }

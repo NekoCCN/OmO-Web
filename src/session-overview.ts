@@ -168,6 +168,14 @@ export class SessionOverview {
     return { id, name, cwd: row.cwd, updatedAt: row.updatedAt, nativeSessionId: row.nativeSessionId, journal: row.journal };
   }
 
+  /** Verified directory for a direct file download. Same catalog/profile
+   * freshness gate as transcript selection; workspace authorization is the
+   * caller's exact check on the returned cwd. */
+  async downloadWorkspace(id: string): Promise<string> {
+    const { row } = await this.#selection(id);
+    return row.cwd;
+  }
+
   async #selection(id: string) {
     const selected = this.#lookup(id);
     if (selected?.token.kind !== "selection" || this.#profile === undefined) throw stale();

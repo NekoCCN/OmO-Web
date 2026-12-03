@@ -144,3 +144,85 @@ browserTest("separate origins share membership and appearance without disturbing
     await rm(root, { recursive: true, force: true });
   }
 }, 60000);
+
+browserTest("durable archived view restores without opening a conversation or taking over the other tab", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ow-nav-browser-"));
+  const settings = {
+    dataDir: join(root, "private"), workspaces: [root], port: 0,
+    engineCommand: [process.execPath, fileURLToPath(new URL("./engine-fixture.ts", import.meta.url))] as const,
+  };
+  const app = await startApp(settings);
+  const proxy = () => Bun.serve({
+    hostname: "127.0.0.1", port: 0, idleTimeout: 0,
+    async fetch(request) {
+      const target = new URL(new URL(request.url).pathname + new URL(request.url).search, app.url);
+      const headers = new Headers(request.headers);
+      headers.set("Host", app.url.host);
+      return app.fetch(new Request(target, { method: request.method, headers,
+        ...(request.method === "GET" ? {} : { body: request.body }) }));
+    },
+  });
+  using originA = proxy();
+  using originB = proxy();
+  try {
+    const bootstrap = await (await fetch(new URL("/api/bootstrap", app.url))).json();
+    const create = async (name: string) => {
+      const response = await fetch(new URL("/api/sessions", app.url), {
+        method: "POST", headers: { "Content-Type": "application/json", "X-OmO-Token": bootstrap.token },
+        body: JSON.stringify({ cwd: root, name }),
+      });
+      expect(response.status).toBe(201);
+      return String((await response.json()).session.id);
+    };
+    const alpha = await create("Alpha synthetic");
+    const state = async () => (await (await fetch(new URL("/api/workbench-state", app.url))).json());
+    {
+      const revision = (await state()).revision;
+      const response = await fetch(new URL("/api/workbench-state", app.url), {
+        method: "POST", headers: { "Content-Type": "application/json", "X-OmO-Token": bootstrap.token },
+        body: JSON.stringify({ type: "open", id: alpha, base: revision }),
+      });
+      expect(response.status).toBe(200);
+    }
+    await using a = new Bun.WebView({ backend: { type: "chrome", path: chromium ?? undefined, url: false }, width: 1440, height: 900 });
+    await using b = new Bun.WebView({ backend: { type: "chrome", path: chromium ?? undefined, url: false }, width: 1440, height: 900 });
+    await a.navigate(originA.url.href);
+    await waitFor(a, `document.querySelector("#connection").dataset.state === "online" && document.querySelector('#archived')`);
+    await waitFor(a, `document.querySelector('[data-session="${alpha}"]')`);
+    await a.click("#archived");
+    await waitFor(a, `document.querySelector("#archived").getAttribute("aria-pressed") === "true"`);
+    {
+      const deadline = Date.now() + 10000;
+      let seen = false;
+      while (Date.now() < deadline) {
+        seen = (await state()).navigation.archived;
+        if (seen === true) break;
+        await Bun.sleep(50);
+      }
+      expect(seen).toBe(true);
+    }
+    await b.navigate(originB.url.href);
+    await waitFor(b, `document.querySelector("#connection").dataset.state === "online" && document.querySelector("#archived").getAttribute("aria-pressed") === "true"`);
+    expect(await b.evaluate(`!document.querySelector("#welcome").hidden`)).toBe(true);
+    expect(await b.evaluate(`document.querySelector('[data-session="${alpha}"]') === null`)).toBe(true);
+    await b.click("#recent");
+    await waitFor(b, `document.querySelector("#recent").getAttribute("aria-pressed") === "true"`);
+    {
+      const deadline = Date.now() + 10000;
+      let seen = true;
+      while (Date.now() < deadline) {
+        seen = (await state()).navigation.archived;
+        if (seen === false) break;
+        await Bun.sleep(50);
+      }
+      expect(seen).toBe(false);
+    }
+    expect(await a.evaluate(`document.querySelector("#archived").getAttribute("aria-pressed") === "true"`)).toBe(true);
+    await a.reload();
+    await waitFor(a, `document.querySelector("#connection").dataset.state === "online" && document.querySelector("#recent").getAttribute("aria-pressed") === "true" && document.querySelector('[data-session="${alpha}"]')`);
+    expect(await a.evaluate(`!document.querySelector("#welcome").hidden`)).toBe(true);
+  } finally {
+    await app.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60000);

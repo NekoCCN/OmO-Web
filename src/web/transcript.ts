@@ -2,6 +2,8 @@ import { button, codeBlock, el, fold, isImageType, list, num, object, str } from
 import type { Wire } from "./dom.ts";
 import { tr, uiLocale } from "./locale.ts";
 import { markdownRichLimit, prose } from "./markdown.ts";
+import { sessionDownloadBase } from "./path-download.ts";
+import type { SessionDownloadKind } from "./path-download.ts";
 import { parseSkillInput, skillInputInstructions, skillInputNames } from "../skill-input.ts";
 import { groupToolCalls, ToolDisplay, visibleToolTarget } from "./tool-display.ts";
 import type { ToolTrace } from "./tool-display.ts";
@@ -49,13 +51,13 @@ function renderSkill(part: Wire, previous?: HTMLElement): HTMLDetailsElement {
   return node;
 }
 
-function renderPart(part: Wire, kind: "markdown" | "plain" | "tool", previous?: HTMLElement): HTMLElement | undefined {
+function renderPart(part: Wire, kind: "markdown" | "plain" | "tool", previous?: HTMLElement, downloadBase?: string): HTMLElement | undefined {
   if (kind === "tool" && part.type !== "text" && part.type !== "image" && part.type !== "image_placeholder" && part.type !== "imagePlaceholder") return;
   switch (part.type) {
     case "text": {
       const text = str(part.text);
       if (!text) return;
-      return kind === "markdown" ? prose(text, previous) : kind === "tool" ? codeBlock(text) : el("p", "plain", text);
+      return kind === "markdown" ? prose(text, previous, downloadBase) : kind === "tool" ? codeBlock(text) : el("p", "plain", text);
     }
     case "thinking": {
       const thinking = str(part.thinking);
@@ -112,6 +114,7 @@ type MessageView = {
   readonly writing?: HTMLElement;
   readonly time?: HTMLElement; readonly timestamp: unknown; readonly role: string;
   readonly parts: readonly PartView[]; readonly notices: readonly HTMLElement[]; readonly metadata: string;
+  readonly downloadBase?: string;
 };
 
 const writingVisibility = new IntersectionObserver((entries, observer) => {
@@ -121,7 +124,8 @@ const writingVisibility = new IntersectionObserver((entries, observer) => {
   }
 });
 
-function renderMessage(message: Wire, live: boolean, renderCall: (part: Wire, index: number) => HTMLElement | undefined, previous?: MessageView): MessageView {
+function renderMessage(message: Wire, live: boolean, renderCall: (part: Wire, index: number) => HTMLElement | undefined,
+  previous?: MessageView, downloadBase?: string): MessageView {
   const role = roleOf(message);
   const before = previous?.role === role ? previous : undefined;
   const conversational = role === "user" || role === "assistant";
@@ -167,13 +171,13 @@ function renderMessage(message: Wire, live: boolean, renderCall: (part: Wire, in
   const rendered = messageParts(message).map((part, index): PartView => {
     if (part.type === "toolCall") return { part, node: renderCall(part, index) };
     const old = before?.parts[index];
-    if (old) {
+    if (old && (role !== "assistant" || part.type !== "text" || before?.downloadBase === downloadBase)) {
       const keys = Object.keys(part);
       if (old.part === part || (keys.length === Object.keys(old.part).length && keys.every(key => Object.hasOwn(old.part, key) && part[key] === old.part[key]))) return old;
     }
     const oldNode = old?.part.type === part.type ? old?.node : undefined;
     const current = part.type === skillInstructions ? renderSkill(part, oldNode)
-      : renderPart(part, role === "assistant" ? "markdown" : "plain", oldNode);
+      : renderPart(part, role === "assistant" ? "markdown" : "plain", oldNode, downloadBase);
     if (current instanceof HTMLDetailsElement && oldNode instanceof HTMLDetailsElement) current.open = oldNode.open;
     return { part, node: current };
   });
@@ -210,7 +214,7 @@ function renderMessage(message: Wire, live: boolean, renderCall: (part: Wire, in
     if (current !== next) body.insertBefore(current, next);
     next = current.nextElementSibling;
   }
-  return { node, body, header, speaker, writing, time, timestamp: message.timestamp, role, parts: rendered, notices, metadata };
+  return { node, body, header, speaker, writing, time, timestamp: message.timestamp, role, parts: rendered, notices, metadata, downloadBase };
 }
 
 type Row = { readonly key: string; readonly message?: Wire; readonly tool?: ToolTrace; readonly live?: boolean; readonly hasCalls?: boolean };
@@ -223,6 +227,7 @@ type RenderInput = {
 type ContentView = {
   readonly key: string; readonly node: HTMLElement; readonly output: HTMLElement;
   readonly button: HTMLButtonElement; readonly status: HTMLElement; count: number; length: number; control?: HistoryControl;
+  downloadBase?: string;
 };
 const pageSize = 80;
 const loadOlderLabel = tr("加载更早消息", "Load older messages");
@@ -264,7 +269,7 @@ export class Transcript {
   private indexedLength = 0;
 
   constructor(private readonly root: HTMLElement, private readonly scroller: HTMLElement, private readonly empty: HTMLElement,
-    private readonly followTail = true) {
+    private readonly followTail = true, private readonly downloadKind?: SessionDownloadKind) {
     this.status.setAttribute("role", "status");
     this.olderError.setAttribute("role", "status");
   }
@@ -319,6 +324,8 @@ export class Transcript {
     if (this.frame !== undefined) cancelAnimationFrame(this.frame);
     this.frame = undefined;
     const { entries, liveKey, tools, history, sessionId } = this.latest;
+    const downloadBase = this.downloadKind && sessionId ? sessionDownloadBase(this.downloadKind, sessionId) : undefined;
+    const attachmentSessionId = this.downloadKind === "web" ? sessionId : undefined;
     const prepended = this.prepended;
     this.prepended = undefined;
     const expand = expandLocal || prepended !== undefined;
@@ -422,7 +429,7 @@ export class Transcript {
         view.open = this.openTools.delete(key);
         this.toolViews.set(key, view);
       }
-      view.update(call, tool, result, sessionId);
+      view.update(call, tool, result, attachmentSessionId);
       const body = view.node.querySelector<HTMLElement>(":scope > .tool-details > .fold-body");
       if (body) this.renderHistoryContent(body, result && history?.content(result));
       return view.node;
@@ -461,7 +468,7 @@ export class Transcript {
           if (group[0] !== part) { groupedElsewhere = true; return; }
           const members = group.flatMap(call => renderCall(key, call) ?? []);
           return this.toolViews.get(`id:${id}`)?.groupWith(members);
-        });
+        }, downloadBase);
         const messageView = this.cache.get(row.key)?.view;
         if (messageView) {
           const content = history?.content(message);
@@ -471,7 +478,7 @@ export class Transcript {
           const pagedSkill = skillHost && str(object(message.historyContent).skillNames);
           // Text cursors read from the start of the original, not from the end of the preview.
           if (textParts.length === 1 && textParts[0]?.node) textParts[0].node.hidden = !pagedSkill && Boolean(content?.chunks.length);
-          this.renderHistoryContent(messageView.body, pagedSkill ? undefined : content, message.role === "assistant" && textParts.length === 1);
+          this.renderHistoryContent(messageView.body, pagedSkill ? undefined : content, message.role === "assistant" && textParts.length === 1, downloadBase);
           if (skillHost) this.renderHistoryContent(skillHost, pagedSkill ? content : undefined);
         }
         if (groupedElsewhere && node.classList.contains("message--tool-only") && !this.cache.get(row.key)?.view.body.childElementCount) {
@@ -512,7 +519,7 @@ export class Transcript {
     if (!expand && active === this.older && this.older.hidden) this.scroller.focus({ preventScroll: true });
   }
 
-  private renderHistoryContent(host: HTMLElement, content?: HistoryContent, markdown = false): void {
+  private renderHistoryContent(host: HTMLElement, content?: HistoryContent, markdown = false, downloadBase?: string): void {
     let view = this.contentViews.get(host);
     if (view && (!content || view.key !== content.key)) {
       const focused = view.node.contains(document.activeElement);
@@ -545,7 +552,7 @@ export class Transcript {
       const previousLength = view.length;
       view.length += additions.reduce((size, chunk) => size + chunk.length, 0);
       if (markdown && view.length <= markdownRichLimit) {
-        prose(content.chunks.join(""), view.output);
+        prose(content.chunks.join(""), view.output, downloadBase);
         target = view.output;
       } else {
         const beyond = markdown && previousLength <= markdownRichLimit;
@@ -558,7 +565,10 @@ export class Transcript {
         view.output.append(...chunks);
         target = chunks.find(chunk => chunk.textContent);
       }
+    } else if (markdown && view.count && view.length <= markdownRichLimit && view.downloadBase !== downloadBase) {
+      prose(content.chunks.join(""), view.output, downloadBase);
     }
+    view.downloadBase = downloadBase;
     view.count = content.chunks.length;
     view.output.hidden = !view.count;
     const label = content.control?.reload ? reloadLabel : content.control?.busy ? tr("正在读取…", "Loading…")
@@ -578,12 +588,13 @@ export class Transcript {
     if (moveFocus) this.scroller.focus({ preventScroll: true });
   }
 
-  private updateMessage(row: Row, message: Wire, renderCall: (part: Wire, index: number) => HTMLElement | undefined): HTMLElement {
+  private updateMessage(row: Row, message: Wire, renderCall: (part: Wire, index: number) => HTMLElement | undefined,
+    downloadBase?: string): HTMLElement {
     const { key, hasCalls } = row;
     const live = Boolean(row.live);
     const previous = this.cache.get(key);
-    if (!hasCalls && previous && previous.message === message && previous.live === live) return previous.view.node;
-    const view = renderMessage(message, live, renderCall, previous?.view);
+    if (!hasCalls && previous && previous.message === message && previous.live === live && previous.view.downloadBase === downloadBase) return previous.view.node;
+    const view = renderMessage(message, live, renderCall, previous?.view, downloadBase);
     if (previous && view.node !== previous.view.node) previous.view.node.remove();
     if (!previous) {
       const open = this.openFolds.get(key);

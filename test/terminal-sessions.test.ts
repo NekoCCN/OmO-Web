@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmod, mkdir, rename, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { TerminalSessions } from "../src/terminal-sessions.ts";
 import { addRpcHostRegistration, terminalFixture, transcriptPadding, writeLargeTerminalTranscript, writeTerminalBytes } from "./terminal-socket-fixture.ts";
@@ -407,6 +407,42 @@ test("rejects command and attachment input instead of expanding the native RPC a
   expect(f.state.running).toBe(false);
 });
 
+test("re-probes when a registration lands mid-probe instead of failing the whole batch", async () => {
+  const f = await setup();
+  let added = false;
+  f.state.beforeListSessions = async () => {
+    if (added) return;
+    added = true;
+    await addRpcHostRegistration(f.agentDir);
+  };
+  // Transient registry after startup: the rpc_host daemon registered while
+  // the owner probe was already running. One bounded re-probe settles on the
+  // stable registry; the proof itself is unchanged (every peer answered).
+  expect(await f.adapter.historyOwnersDetailed()).toEqual({
+    owners: [{ nativeId: f.state.durable, path: "/fixture-private" }], cause: "ok",
+  });
+  expect(added).toBe(true);
+});
+test("re-probes a terminal that answers late once instead of failing the whole batch", async () => {
+  const f = await setup();
+  let calls = 0;
+  f.state.beforeProtocolReply = async () => {
+    if (++calls === 1) await new Promise(resolve => setTimeout(resolve, 2000)); // past the 1.5s peer timeout
+  };
+  expect(await f.adapter.historyOwnersDetailed()).toEqual({
+    owners: [{ nativeId: f.state.durable, path: "/fixture-private" }], cause: "ok",
+  });
+  expect(calls).toBeGreaterThan(1);
+});
+test("keeps a persistent unverifiable terminal closed with a bounded cause", async () => {
+  const f = await setup();
+  f.state.wrongInstance = true;
+  expect(await f.adapter.historyOwners()).toBeUndefined();
+  const proof = await f.adapter.historyOwnersDetailed();
+  expect(proof.owners).toBeUndefined();
+  expect(proof.cause).toBe("terminal-mismatch");
+  expect(JSON.stringify(proof)).not.toContain(f.agentDir);
+});
 test("treats a verified rpc_host registration as outside the terminal registry for history ownership", async () => {
   const f = await setup();
   const ownersBefore = await f.adapter.historyOwners();
@@ -422,6 +458,24 @@ test("treats a verified rpc_host registration as outside the terminal registry f
   // proving a dead endpoint does not block once its metadata is filesystem-bound and valid.
   expect(await f.adapter.historyOwners()).toEqual([{ nativeId: f.state.durable, path: "/fixture-private" }]);
   expect(f.state.acceptedSecrets).toBe(acceptedAfterDiscover + 1);
+});
+
+test("accepts a retired rpc_host manifest after Native removes its pointer, generations and socket", async () => {
+  const f = await setup();
+  const rpc = await addRpcHostRegistration(f.agentDir);
+  const dir = dirname(rpc.manifest);
+  await rm(join(dir, "host.pid"));
+  await rm(rpc.generationDir, { recursive: true });
+  for (const name of ["reservations", "handover-parked"]) await mkdir(join(dir, name), { mode: 0o700 });
+  expect(await f.adapter.historyOwnersDetailed()).toEqual({
+    owners: [{ nativeId: f.state.durable, path: "/fixture-private" }], cause: "ok",
+  });
+  const payload = join(dir, "reservations", "leftover");
+  await writeFile(payload, "unknown reservation");
+  expect((await f.adapter.historyOwnersDetailed()).cause).toBe("registration-unverified");
+  await rm(payload);
+  await writeFile(rpc.socket, "unexpected socket path");
+  expect((await f.adapter.historyOwnersDetailed()).cause).toBe("registration-unverified");
 });
 
 test.each([

@@ -8,6 +8,7 @@ on:
       - "public/**"
       - "src/**"
       - "test/workspace-access.test.ts"
+      - "test/workspace-download.test.ts"
       - "test/engine-fixture.ts"
       - "package.json"
       - "bun.lock"
@@ -17,6 +18,7 @@ on:
       - "public/**"
       - "src/**"
       - "test/workspace-access.test.ts"
+      - "test/workspace-download.test.ts"
       - "test/engine-fixture.ts"
       - "package.json"
       - "bun.lock"
@@ -40,4 +42,4 @@ jobs:
           bun-version: "1.4.5"
       - run: bun install --frozen-lockfile
       - run: bun run check
-      - run: bun test ./test/workspace-access.test.ts --timeout 15000
+      - run: bun test ./test/workspace-access.test.ts ./test/workspace-download.test.ts --timeout 15000

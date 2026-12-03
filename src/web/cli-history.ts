@@ -35,7 +35,7 @@ export function cliHistory(api: Api, picker: Picker) {
   const resume = btn("cli-history-resume");
   const resumeStatus = box("cli-history-resume-status");
   const resumeError = box("cli-history-resume-error");
-  const transcript = new Transcript(box("cli-history-messages"), modal, box("cli-history-empty"));
+  const transcript = new Transcript(box("cli-history-messages"), modal, box("cli-history-empty"), true, "history");
   const tree = cliHistoryTree(api, { ...picker, renderBookmarks }, openRecord);
   let selected: HistoryRow | undefined;
   let reading: AbortController | undefined;
@@ -138,7 +138,7 @@ export function cliHistory(api: Api, picker: Picker) {
         const toolId = roleOf(message) === "toolResult" && str(message.toolCallId);
         return { key: toolId ? `result:${toolId}` : `history-${i}`, message };
       });
-      transcript.render(entries, "", new Map());
+      transcript.render(entries, "", new Map(), false, undefined, undefined, row.id);
       requestAnimationFrame(() => { if (!request.signal.aborted && modal.open && selected === row) modal.scrollTop = 0; });
     } catch (error) {
       if (request.signal.aborted || !modal.open || selected !== row) return;

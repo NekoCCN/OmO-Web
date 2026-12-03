@@ -16,6 +16,15 @@ import type { TerminalBranchIdentity, TerminalInput, TerminalInputResult, Termin
 import { TERMINAL_ENTRY_BYTES, TerminalPeer, TerminalRefusal, terminalOffline, terminalProtocol } from "./terminal-wire.ts";
 import { WorkspaceAccess } from "./workspace-access.ts";
 
+export type HistoryOwnersCause =
+  | "ok" | "stopped" | "no-profile" | "registry-unreadable" | "registration-unverified"
+  | "terminal-unreachable" | "terminal-mismatch" | "terminal-protocol"
+  | "registry-changed" | "registry-unverified" | "probe-expired";
+export type HistoryOwnersProof = {
+  readonly owners: readonly HistoryOwner[] | undefined;
+  readonly cause: HistoryOwnersCause;
+};
+const MAX_HISTORY_OWNERS_ATTEMPTS = 3;
 export type { TerminalBranchIdentity, TerminalInput, TerminalInputResult, TerminalMessage, TerminalSession, TerminalSnapshot, TerminalState } from "./terminal-view.ts";
 
 type Candidate = {
@@ -127,62 +136,90 @@ export class TerminalSessions {
    * Only a verified rpc_host registration is outside the terminal registry;
    * unknown or malformed registrations still fail closed. */
   async historyOwners(): Promise<readonly HistoryOwner[] | undefined> {
-    if (!this.#agentDir || this.#stopped) return;
+    return (await this.historyOwnersDetailed()).owners;
+  }
+  /** Bounded per-cause receipt for the ownership proof above. A transient
+   * registry (a registration landing mid-probe) or a briefly unresponsive
+   * terminal must not turn a whole delete batch into `unverified`: re-probe
+   * is bounded and still requires a stable registry with every peer
+   * answering, and persistent failure stays closed with a cause code only
+   * (no paths, pids, or socket names). Server wiring decides whether to
+   * surface the cause; historyOwners() keeps its exact contract. */
+  async historyOwnersDetailed(): Promise<HistoryOwnersProof> {
+    let failure: HistoryOwnersProof = { owners: undefined, cause: "probe-expired" };
+    for (let attempt = 0; attempt < MAX_HISTORY_OWNERS_ATTEMPTS; attempt++) {
+      failure = await this.#historyOwnersOnce();
+      if (failure.owners !== undefined || failure.cause === "stopped" || failure.cause === "no-profile") return failure;
+    }
+    return failure;
+  }
+  async #historyOwnersOnce(): Promise<HistoryOwnersProof> {
+    const failed = (cause: HistoryOwnersCause): HistoryOwnersProof => ({ owners: undefined, cause });
+    if (!this.#agentDir) return failed("no-profile");
+    if (this.#stopped) return failed("stopped");
     const registry = await discoverTerminalRegistry(this.#agentDir);
     const owners: HistoryOwner[] = [...this.#attachments.values()].map(slot => ({ nativeId: slot.candidate.sessionId }));
     if (!registry) {
       try { await lstat(resolve(this.#agentDir, "rpc-host-daemon")); }
       catch (error) {
         if (!(error instanceof Error) || !("code" in error)) throw error;
-        if (error.code === "ENOENT") return owners;
+        if (error.code === "ENOENT") return { owners, cause: "ok" };
       }
-      return undefined;
+      return failed("registry-unreadable");
     }
     const expires = AbortSignal.timeout(PROBE_MS);
     const active = () => !this.#stopped && !expires.aborted;
+    const expired = (): HistoryOwnersCause => this.#stopped ? "stopped" : "probe-expired";
     const rpcHosts = new Set<string>();
-    const probe = async (lane: number) => {
+    const probe = async (lane: number): Promise<HistoryOwnersCause> => {
       for (let i = lane; i < registry.names.length; i += PROBE_LANES) {
-        if (!active()) return false;
+        if (!active()) return expired();
         const name = registry.names[i];
-        if (name === undefined) return false;
+        if (name === undefined) return "registration-unverified";
         const registered = await registeredTerminal(registry, name);
         if (!registered) {
           if (await verifiedRpcHostRegistration(registry, name)) {
             rpcHosts.add(name);
             continue;
           }
-          return false;
+          return "registration-unverified";
         }
         const { endpoint } = registered;
         let peer: TerminalPeer | undefined;
         try {
           peer = await this.#connect(registry, endpoint, active, undefined, expires);
           const info = parse(ownerProtocol, await peer.request({ type: "get_protocol_info", observe: true }));
-          if (info.instanceId !== endpoint.instance) return false;
+          if (info.instanceId !== endpoint.instance) return "terminal-mismatch";
           const { sessions: [row] } = parse(ownerListing, await peer.request({ type: "list_sessions", observe: true }));
           if ((row.durableSessionId && row.durableSessionId !== row.sessionId) ||
               (await registeredTerminal(registry, endpoint.name))?.endpoint.stamp !== endpoint.stamp ||
-              peer.closed) return false;
+              peer.closed) return "terminal-mismatch";
           owners.push({ nativeId: row.sessionId, path: row.sessionPath });
         } catch (error) {
           if (!(error instanceof WebError)) throw error;
-          return false;
+          if (error.code === "terminal_not_found") return "terminal-mismatch";
+          if (error.code === "terminal_protocol" || error.code === "terminal_read_limit") return "terminal-protocol";
+          return "terminal-unreachable";
         } finally {
           peer?.close();
         }
       }
-      return true;
+      return "ok";
     };
     const checked = await Promise.all(Array.from({ length: PROBE_LANES }, (_, lane) => probe(lane)));
+    const laneFailure = checked.find(cause => cause !== "ok");
+    if (laneFailure !== undefined) return failed(laneFailure);
     const latest = await discoverTerminalRegistry(this.#agentDir);
-    if (!latest || !active() || checked.includes(false) || latest.names.length !== registry.names.length ||
-        latest.names.some(name => !registry.names.includes(name)) || !await ownershipRegistryIntact(latest) || !active()) return;
+    if (!latest || !active()) return failed(latest ? expired() : "registry-changed");
+    if (latest.names.length !== registry.names.length ||
+        latest.names.some(name => !registry.names.includes(name))) return failed("registry-changed");
+    if (!await ownershipRegistryIntact(latest)) return failed("registry-unverified");
+    if (!active()) return failed(expired());
     for (const name of rpcHosts) {
-      if (!await verifiedRpcHostRegistration(latest, name)) return;
+      if (!await verifiedRpcHostRegistration(latest, name)) return failed("registry-changed");
     }
-    if (!active()) return;
-    return owners;
+    if (!active()) return failed(expired());
+    return { owners, cause: "ok" };
   }
 
   follow(): Promise<Follow> {
@@ -305,6 +342,16 @@ export class TerminalSessions {
       this.#invalidate(slot);
       return { interrupted: true, turnId };
     });
+  }
+
+  /** Verified workspace directory for a direct file download. The candidate
+   * must still be the discovered terminal with its exact workspace key. */
+  async downloadWorkspace(id: string): Promise<string> {
+    const candidate = this.#candidates.get(id);
+    if (!candidate) throw terminalMissing();
+    await this.#verifyRegistration(candidate);
+    if (this.#candidates.get(id) !== candidate) throw terminalMissing();
+    return candidate.cwd;
   }
 
   branchIdentity(id: string): Promise<TerminalBranchIdentity> {

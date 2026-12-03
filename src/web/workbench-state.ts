@@ -4,12 +4,14 @@ import { list, object } from "./dom.ts";
 type Key = "theme" | "palette" | "language";
 type Preference = { readonly type: "preference"; readonly key: Key; readonly value: string };
 type Membership = { readonly type: "open"; readonly id: string } | { readonly type: "remove"; readonly id: string };
-type Operation = Preference | Membership;
+type Navigation = { readonly type: "navigation"; readonly archived: boolean };
+type Operation = Preference | Membership | Navigation;
 type Snapshot = {
   readonly initialized: boolean;
   readonly revision: number;
   readonly sessions: readonly string[];
   readonly preferences: Readonly<Record<Key, string>>;
+  readonly navigation: { readonly archived: boolean };
 };
 type Pending = { readonly operation: Operation; readonly resolve: () => void; readonly reject: (error: unknown) => void; base?: number };
 const choices: Readonly<Record<Key, readonly string[]>> = {
@@ -33,8 +35,15 @@ function snapshot(value: unknown): Snapshot {
     !Object.entries(choices).every(([key, values]) => typeof preferences[key] === "string" && values.includes(preferences[key] as string))) {
     throw new Error("Invalid workbench state response");
   }
+  let archived = false;
+  if (data.navigation !== undefined) {
+    const navigation = object(data.navigation);
+    if (typeof navigation.archived !== "boolean") throw new Error("Invalid workbench state response");
+    archived = navigation.archived;
+  }
   return { initialized: data.initialized, revision: data.revision, sessions: sessions as string[],
-    preferences: { theme: String(preferences.theme), palette: String(preferences.palette), language: String(preferences.language) } };
+    preferences: { theme: String(preferences.theme), palette: String(preferences.palette), language: String(preferences.language) },
+    navigation: { archived } };
 }
 
 export function createWorkbenchState(api: Api, legacyIds: readonly string[], apply: (state: Snapshot) => void,
@@ -58,12 +67,14 @@ export function createWorkbenchState(api: Api, legacyIds: readonly string[], app
     if (!current) return;
     const sessions = new Set(current.sessions);
     const preferences = { ...current.preferences };
+    let archived = current.navigation.archived;
     for (const { operation } of pending) {
       if (operation.type === "open") sessions.add(operation.id);
       else if (operation.type === "remove") sessions.delete(operation.id);
+      else if (operation.type === "navigation") archived = operation.archived;
       else if (operation.key !== "language") preferences[operation.key] = operation.value;
     }
-    apply({ ...current, sessions: [...sessions], preferences });
+    apply({ ...current, sessions: [...sessions], preferences, navigation: { archived } });
   }
 
   function accept(value: unknown): void {
@@ -98,7 +109,8 @@ export function createWorkbenchState(api: Api, legacyIds: readonly string[], app
             const a = item.operation;
             const b = following.operation;
             if ((a.type === "preference" && b.type === "preference" && a.key === b.key) ||
-              (a.type !== "preference" && b.type !== "preference" && a.id === b.id)) following.base = next.revision;
+              ("id" in a && "id" in b && a.id === b.id) ||
+              (a.type === "navigation" && b.type === "navigation")) following.base = next.revision;
           }
           accept(next);
           item.resolve();

@@ -13,6 +13,8 @@ const modelId = "web-smoke";
 const cliMarker = "CLI history smoke test.";
 const commandMarker = "Native template expansion for workbench smoke.";
 const compactMarker = "Keep the isolated compaction verification marker.";
+const automaticTitle = "Workbench Title Smoke";
+let titleRequests = 0;
 let received = 0;
 let expandedCommand = false;
 let compactInstructionsSeen = false;
@@ -23,6 +25,9 @@ const provider = Bun.serve({
     assert.equal(new URL(request.url).pathname, "/v1/chat/completions");
     const params = await request.json();
     assert.equal(params.model, modelId);
+    const naming = params.messages.some((entry: { role?: string; content?: unknown }) =>
+      entry.role === "system" && JSON.stringify(entry.content).includes("<title>"));
+    if (naming) titleRequests++;
     received++;
     if (JSON.stringify(params.messages.at(-1)).includes(commandMarker)) expandedCommand = true;
     if (JSON.stringify(params.messages.at(-1)).includes(compactMarker)) compactInstructionsSeen = true;
@@ -30,8 +35,9 @@ const provider = Bun.serve({
       id: "chatcmpl-web-smoke", object: "chat.completion.chunk", created: 1795460000, model: modelId,
       choices: [{ index: 0, delta, finish_reason }],
     })}\n\n`;
-    return new Response(data({ role: "assistant", content: "Native RPC " }, null)
-      + data({ content: "stream verified." }, null) + data({}, "stop") + "data: [DONE]\n\n",
+    return new Response((naming ? data({ role: "assistant", content: `<title>${automaticTitle}</title>` }, null)
+      : data({ role: "assistant", content: "Native RPC " }, null) + data({ content: "stream verified." }, null))
+      + data({}, "stop") + "data: [DONE]\n\n",
     { headers: { "Content-Type": "text/event-stream" } });
   },
 });
@@ -102,6 +108,7 @@ try {
   assert(wire.includes('"type":"message_update"'), "Expected a real message_update event");
   assert(wire.includes(answer), "Expected the final text in the stream");
   assert.equal(received, 1);
+  assert.equal(titleRequests, 0, "Explicitly named conversations must not request an automatic title");
   const initial = await first.get(path);
   assert(!Object.hasOwn(initial.state, "permissionPreset"), "Web must not project a permission preset");
   assert(!Object.hasOwn(initial.state, "effectivePermissionPreset"), "Web must not project an effective preset");
@@ -152,6 +159,54 @@ try {
     await commandReader.cancel();
   }
 
+  const untitled = await later.post("/api/sessions", { cwd: workspace }, 201);
+  const titlePath = `/api/sessions/${untitled.session.id}`;
+  const deadline = AbortSignal.timeout(15_000);
+  const titleStream = await fetch(`${later.origin}/api/events`, { signal: deadline });
+  const titleReader = titleStream.body!.pipeThrough(new TextDecoderStream()).getReader();
+  try {
+    approvalWire = "";
+    await later.post(`${titlePath}/actions`, { action: "prompt", message: "Investigate automatic naming of new workbench conversations." });
+    await readUntil(titleReader, '"type":"agent_settled"');
+    assert.equal(titleRequests, 1, "An unnamed Web conversation should call the Native title generator once");
+    for (;;) {
+      const titles = await later.get("/api/sessions");
+      if (titles.sessions.find((row: { id: string }) => row.id === untitled.session.id)?.name === automaticTitle) break;
+      if (deadline.aborted) throw new Error("Web session catalog did not receive the Native title");
+      await Bun.sleep(20);
+    }
+  } finally {
+    await titleReader.cancel().catch(() => {});
+  }
+
+  if (process.env.OMO_WEB_TITLE_BROWSER === "1") {
+    const chrome = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable");
+    assert(chrome, "Browser title smoke needs Chromium");
+    await using browser = new Bun.WebView({ backend: { type: "chrome", path: chrome, url: false }, width: 1440, height: 900 });
+    const wait = (condition: string) => browser.evaluate(`new Promise((resolve, reject) => {
+      const end = performance.now() + 12000;
+      function check() {
+        if (${condition}) resolve(true);
+        else if (performance.now() > end) reject(Error(${JSON.stringify(condition)}));
+        else requestAnimationFrame(check);
+      }
+      check();
+    })`);
+    await browser.navigate(later.origin);
+    await wait('document.querySelector("#connection").dataset.state === "online"');
+    await browser.click("#new-sidebar");
+    await browser.click("#create");
+    await wait('!document.querySelector("#prompt").disabled && document.querySelector("#session-title").textContent === "新会话"');
+    await browser.click("#prompt");
+    await browser.type("Diagnose automatic conversation naming through the browser.");
+    await wait('!document.querySelector("#send").disabled');
+    await browser.click("#send");
+    await wait(`document.querySelector("#session-title").textContent === ${JSON.stringify(automaticTitle)} &&
+      document.querySelector("#session-list").textContent.includes(${JSON.stringify(automaticTitle)})`);
+    assert.equal(titleRequests, 2);
+    console.log("NATIVE_TITLE_BROWSER_OK");
+  }
+
   const cli = Bun.spawn([settings.engineCommand[0], "-p", "--offline", "--no-approve", "--name", "CLI smoke history", cliMarker], {
     cwd: workspace, env: process.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 20_000,
   });
@@ -164,7 +219,11 @@ try {
   assert(cliSnapshot.messages.some((m: { role: string; content: { text?: string }[] }) =>
     m.role === "assistant" && m.content.some(block => block.text === answer)));
   assert(!(await later.get("/api/sessions")).sessions.some((row: { name: string }) => row.name === "CLI smoke history"));
-  console.log(`NATIVE PASS · ${later.boot.engine.version} · stream, no approval override, restart and resume, template execution, manual compaction, CLI-created read-only history`);
+  await later.connection.stop();
+  const afterTitles = await connect();
+  app = afterTitles.connection;
+  assert.equal(afterTitles.boot.sessions.find((row: { id: string }) => row.id === untitled.session.id)?.name, automaticTitle);
+  console.log(`NATIVE PASS · ${later.boot.engine.version} · stream, no approval override, restart and resume, template execution, manual compaction, CLI-created read-only history, automatic titles`);
 } finally {
   await app?.stop();
   await provider.stop(true);

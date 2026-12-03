@@ -27,6 +27,7 @@ import { headers, loadWebAccess, WebAccessConfigError } from "./web-access.ts";
 import { webAsset } from "./web-assets.ts";
 import { loginPage } from "./web-login.ts";
 import { WorkspaceAccess, workspacePlatform } from "./workspace-access.ts";
+import { downloadWorkspaceFile } from "./workspace-download.ts";
 import { WorkbenchState, workbenchMutation } from "./workbench-state.ts";
 
 export type AppSettings = {
@@ -309,42 +310,47 @@ export async function startApp(settings: AppSettings) {
     return removal;
   }
   async function removeHistorySelections(request: Request, selections: readonly HistorySelection[], checkWorkspace?: () => Promise<void>) {
+    const unverified = (reason: string) => ({ status: "unverified" as const, ...(checkWorkspace ? {} : { reason }) });
     if (!selections.some(item => item.row) || !historyQuarantineSupported()) {
-      return { results: selections.map(({ id, row }) => ({ id, status: row === undefined ? "stale" : "unverified" })) };
+      return { results: selections.map(({ id, row }) => ({ id,
+        ...(row === undefined ? { status: "stale" as const } : unverified("unsupported")) })) };
     }
     if (removingHistory) throw new WebError(409, "history_delete_busy", "已有一批 CLI 历史正在移除，请刷新后重试。");
     removingHistory = true;
     try {
-      const [webOwners, terminalOwners] = await Promise.all([sessions.cliHistoryOwners(), terminals.historyOwners()]);
+      const [webOwners, terminal] = await Promise.all([sessions.cliHistoryOwners(), terminals.historyOwnersDetailed()]);
       await checkWorkspace?.();
       if (request.signal.aborted) throw new WebError(408, "request_aborted", "本次请求已取消。");
-      const owners = [...(webOwners ?? []), ...(terminalOwners ?? [])];
-      const inventories = new Map<string, Awaited<ReturnType<CliHistory["deletionInventory"]>>>();
-      const statusFor = async (row: ScopedSummary): Promise<HistoryDeleteStatus> => {
+      const owners = [...(webOwners ?? []), ...(terminal.owners ?? [])];
+      const inventories = new Map<string, Awaited<ReturnType<CliHistory["deletionInventoryDetailed"]>>>();
+      const statusFor = async (row: ScopedSummary): Promise<{ status: HistoryDeleteStatus; reason?: string }> => {
         if (owners.some(owner => owner.nativeId === row.nativeSessionId || (row.journal && owner.path === row.journal.path))) {
-          return "in_use";
+          return { status: "in_use" };
         }
-        if (!webOwners || !terminalOwners || request.signal.aborted) return "unverified";
+        if (request.signal.aborted) return unverified("request-ended");
+        if (!webOwners) return unverified("web-owners-unverified");
+        if (!terminal.owners) return unverified(terminal.cause);
         const bucket = sessionDirName(row.cwd);
-        const inventory = inventories.get(bucket) ?? await history.deletionInventory(row.cwd);
-        inventories.set(bucket, inventory);
-        if (typeof inventory === "string") return inventory;
+        const proof = inventories.get(bucket) ?? await history.deletionInventoryDetailed(row.cwd);
+        inventories.set(bucket, proof);
+        const { inventory } = proof;
+        if (inventory === "unverified") return unverified(proof.cause);
+        if (inventory === "unsafe") return { status: inventory };
         const remove = (selected: ScopedSummary) => request.signal.aborted ? "unverified" : quarantineCliHistory(selected, inventory);
-        if (row.journal?.profileKey === undefined) return sessions.removeCliHistory(row, () => remove(row));
-        const workspaceKey = await workspaces.exact(row.cwd);
-        if (workspaceKey === undefined) {
-          // No Web open may start for an unselected directory. Do not yield
-          // between this result and taking the Native lock, which also covers
-          // other Native processes and an open already past the workspace gate.
-          return remove(row);
+        let status: HistoryDeleteStatus;
+        if (row.journal?.profileKey === undefined) {
+          status = await sessions.removeCliHistory(row, () => remove(row));
+        } else {
+          const workspaceKey = await workspaces.exact(row.cwd);
+          // Unselected directories go directly to the Native move lock.
+          const selected = { ...row, workspaceKey };
+          status = workspaceKey === undefined ? remove(row) : await sessions.removeCliHistory(selected, () => remove(selected));
         }
-        const selected = { ...row, workspaceKey };
-        return sessions.removeCliHistory(selected, () => remove(selected));
+        return status === "unverified" ? unverified(request.signal.aborted ? "request-ended" : "journal-unverified") : { status };
       };
-      const results: { id: string; status: HistoryDeleteStatus }[] = [];
+      const results: { id: string; status: HistoryDeleteStatus; reason?: string }[] = [];
       for (const { id, row } of selections) {
-        const status = row === undefined ? "stale" : await statusFor(row);
-        results.push({ id, status });
+        results.push({ id, ...(row === undefined ? { status: "stale" as const } : await statusFor(row)) });
       }
       return { results };
     } finally {
@@ -650,6 +656,29 @@ export async function startApp(settings: AppSettings) {
         await sessions.authorizeAttachment(id);
         return await sendFile.store.download(id, attachment[2], request.headers);
       }
+      const download = /^\/api\/downloads\/(web|history|overview|live)\/([a-z0-9-]+)$/u.exec(pathname);
+      if (download?.[1] && download?.[2]) {
+        if (request.method !== "GET") throw new WebError(405, "method_not_allowed", "此入口只支持 GET。");
+        if (searchParams.size !== 1) throw new WebError(400, "invalid_request", "请求参数不正确。");
+        const path = searchParams.get("path");
+        if (path === null) throw new WebError(400, "invalid_request", "请求参数不正确。");
+        const scope = download[1];
+        const rawId = download[2];
+        let workspace: string;
+        if (scope === "web") {
+          workspace = await sessions.downloadWorkspace(sessionKey.parse(rawId));
+        } else if (scope === "history") {
+          workspace = (await selectedHistory(rawId)).cwd;
+        } else if (scope === "overview") {
+          workspace = await overview.downloadWorkspace(overviewId.parse(rawId));
+          if (await workspaces.exact(workspace) === undefined) {
+            throw new WebError(403, "workspace_refused", "此工作目录未获授权或已不可用。");
+          }
+        } else {
+          workspace = await terminals.downloadWorkspace(rawId);
+        }
+        return await downloadWorkspaceFile(workspace, path, request.headers);
+      }
       const route = /^\/api\/sessions\/([a-z0-9-]+)(?:\/(options|model-preview|details|queue|tree|branch-runtime|instructions|capabilities|activity|native-runtime(?:\/dag-history)?|todo-history|workbench-status|actions|branch-options|branches|handoff|last-assistant|transcript(?:\/content)?))?$/i.exec(pathname);
       if (route) {
         const id = sessionKey.parse(route[1]);
@@ -736,6 +765,7 @@ export async function startApp(settings: AppSettings) {
 
   let server: Bun.Server<undefined>;
   try {
+    access.persist(settings.dataDir);
     server = Bun.serve({
       hostname: access.hostname,
       port: settings.port,
@@ -745,6 +775,7 @@ export async function startApp(settings: AppSettings) {
       fetch,
     });
   } catch (error) {
+    access.close();
     workbenchState.close();
     await sendFile?.stop();
     throw error;
@@ -767,6 +798,7 @@ export async function startApp(settings: AppSettings) {
         overview.stop();
         workbenchState.close();
         for (const client of clients.keys()) disconnect(client);
+        access.close();
         await Promise.all([server.stop(true), engine.stop(), sendFile?.stop()]);
       })();
       return closing;

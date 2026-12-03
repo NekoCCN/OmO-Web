@@ -40,6 +40,7 @@ const savedSession = z.strictObject({
   /** Web session whose journal lives in the shared native profile bucket (native-placed).
    * Legacy rows without this flag keep their private dataDir journal. */
   shared: z.boolean().optional(),
+  autoTitle: z.literal(true).optional(),
 });
 type SavedSession = Readonly<z.infer<typeof savedSession>>;
 const INSTRUCTIONS_FILE = "AGENTS.md";
@@ -56,7 +57,7 @@ const instructionsReply = z.discriminatedUnion("exists", [
 type InstructionsResult =
   | { readonly status: "ok"; readonly file: typeof INSTRUCTIONS_FILE; readonly content: string }
   | { readonly status: "missing" | "unsupported" | "unavailable" | "refused" | "too_large" };
-export type SessionView = Omit<SavedSession, "nativeId" | "cliBookmark" | "workspaceKey"> & { readonly active: boolean; readonly running: boolean };
+export type SessionView = Omit<SavedSession, "nativeId" | "cliBookmark" | "workspaceKey" | "autoTitle"> & { readonly active: boolean; readonly running: boolean };
 export type CliResumeSource = { readonly cwd: string; readonly nativeSessionId: string; readonly sourcePath: string; readonly workspaceKey?: string };
 
 const shellQuote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
@@ -187,6 +188,20 @@ export class Sessions {
     }
   }
 
+  /** Verified workspace directory for a direct file download. Same exact
+   * workspace gate as authorizeAttachment, returning the session cwd. */
+  async downloadWorkspace(id: SessionKey): Promise<string> {
+    const row = this.#row(id);
+    try { await this.#requireRowWorkspace(row); }
+    catch (error) {
+      if (error instanceof WebError && error.code === "workspace_refused") {
+        throw new WebError(404, "session_not_found", "找不到这个会话。");
+      }
+      throw error;
+    }
+    return row.cwd;
+  }
+
   #route(id: SessionKey): string {
     return this.#binding(id).route;
   }
@@ -264,10 +279,11 @@ export class Sessions {
    * available, the native runtime places the new journal itself (pathless open)
    * under the shared profile bucket and binds the durable id. Otherwise the
    * legacy private dataDir journal is used, never a silent half-shared mix. */
-  async create(cwd: string, name = "新会话"): Promise<SessionView> {
+  async create(cwd: string, name?: string): Promise<SessionView> {
     const key = await this.#requireWorkspace(cwd);
     const id = sessionKey.parse(crypto.randomUUID());
-    const base = { id, cwd, name, updatedAt: Date.now(), archived: false, settled: false,
+    const base = { id, cwd, name: name ?? "新会话", updatedAt: Date.now(), archived: false, settled: false,
+      ...(name === undefined ? { autoTitle: true as const } : {}),
       ...(key === undefined ? {} : { workspaceKey: key }) };
     const sharedDir = await this.#sharedProfileDir().catch(() => undefined);
     if (sharedDir !== undefined) {
@@ -322,7 +338,7 @@ export class Sessions {
       ...(sessionPath === undefined ? {} : { sessionPath }),
       kind: "interactive",
       retain_on_disconnect: true,
-      auto_title: false,
+      auto_title: row.autoTitle === true,
     };
     if (opts.durableId !== undefined) fields.durableSessionId = opts.durableId;
     const result = await this.engine.request("open_session", fields, 60_000).catch(error => {
@@ -368,7 +384,7 @@ export class Sessions {
           // OmO buffers an untouched journal (including its name) until a
           // conversation starts. Native quiet release can persist it without
           // a fake prompt; reopen the exact verified journal before publishing.
-          if (opts.publishName && initial.sessionName !== row.name) {
+          if (opts.publishName && !row.autoTitle && initial.sessionName !== row.name) {
             await this.engine.requestExisting("set_session_name", { sessionId: route, name: row.name });
           }
           await this.#releaseNative(route, row.cwd, durable, generated);
@@ -392,7 +408,7 @@ export class Sessions {
     this.#transcripts.invalidate(row.id);
     this.#live.set(row.id, { route, host, runtime, speed: new StreamSpeed(initial.isCompacting === true),
       running: initial.isStreaming === true });
-    if (opts.publishName && initial.sessionName !== row.name) {
+    if (opts.publishName && !row.autoTitle && initial.sessionName !== row.name) {
       try { await this.engine.requestExisting("set_session_name", { sessionId: route, name: row.name }); }
       catch (error) {
         this.#live.delete(row.id);
@@ -514,7 +530,7 @@ export class Sessions {
   #adoptedRow(row: SavedSession, initial: WireObject): SavedSession {
     let next = row;
     const name = typeof initial.sessionName === "string" ? initial.sessionName.trim().slice(0, 120) : "";
-    if (name && name !== row.name) next = { ...next, name };
+    if (name && (name !== row.name || row.autoTitle)) next = { ...next, name, autoTitle: undefined };
     if (typeof initial.archived === "boolean" && initial.archived !== row.archived) {
       next = { ...next, archived: initial.archived };
     }
@@ -574,13 +590,15 @@ export class Sessions {
    * Covers retained routes even if an earlier open's response was lost. */
   async cliHistoryOwners(): Promise<readonly HistoryOwner[] | undefined> {
     if (!this.engine.status.online) return [];
-    try {
-      const reply = ownerRows.safeParse(await this.engine.requestExisting("list_sessions", {}, 5_000));
-      if (!reply.success || reply.data.sessions.some(row => !row.durableSessionId && !row.sessionPath)) return;
-      return reply.data.sessions.map(row => ({ nativeId: row.durableSessionId, path: row.sessionPath }));
-    } catch (error) {
-      if (!(error instanceof WebError)) throw error;
-      return undefined;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const reply = ownerRows.safeParse(await this.engine.requestExisting("list_sessions", {}, 5_000));
+        if (!reply.success || reply.data.sessions.some(row => !row.durableSessionId && !row.sessionPath)) return;
+        return reply.data.sessions.map(row => ({ nativeId: row.durableSessionId, path: row.sessionPath }));
+      } catch (error) {
+        if (!(error instanceof WebError)) throw error;
+        if (error.code !== "engine_timeout") return;
+      }
     }
   }
 
@@ -634,6 +652,16 @@ export class Sessions {
     const target = [...this.#live.entries()].find(([, live]) => frame.sessionId === live.route);
     if (!target) return;
     const [sessionId, live] = target;
+    if (frame.type === "session_info_changed" && this.#rows.get(sessionId)?.autoTitle) {
+      const name = typeof frame.name === "string" ? frame.name.trim().slice(0, 120) : "";
+      if (name && !/[\p{Cc}\p{Cf}]/u.test(name)) {
+        void this.#persist(sessionId, previous => {
+          const current = previous ?? this.#row(sessionId);
+          return this.#live.get(sessionId) === live && current.autoTitle
+            ? { ...current, name, autoTitle: undefined } : current;
+        }).catch(error => console.error("OmO Web could not save the Native session title", error));
+      }
+    }
     if (frame.type === "agent_start" || frame.type === "agent_settled") {
       live.running = frame.type === "agent_start";
       this.fanout({ type: "sessions" });
@@ -1590,7 +1618,7 @@ export class Sessions {
       case "abort": await request("abort"); break;
       case "rename":
         await request("set_session_name", { name: action.name });
-        await this.#persist(id, previous => ({ ...(previous ?? row), name: action.name }));
+        await this.#persist(id, previous => ({ ...(previous ?? row), name: action.name, autoTitle: undefined }));
         break;
       case "archive":
         await request("set_session_archived", { archived: action.enabled });

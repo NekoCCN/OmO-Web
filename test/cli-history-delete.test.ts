@@ -5,7 +5,7 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CLI_HISTORY_LIMITS, sessionDirName } from "../src/cli-history.ts";
 import { startApp } from "../src/server.ts";
-import { terminalFixture } from "./terminal-socket-fixture.ts";
+import { addRpcHostRegistration, terminalFixture } from "./terminal-socket-fixture.ts";
 
 const route = "/api/cli-history/delete";
 const engine = fileURLToPath(new URL("./session-handoff-engine-fixture.ts", import.meta.url));
@@ -312,6 +312,37 @@ linux("leaves the journal alone if a registry writer cannot be verified", async 
   expect(await readFile(source.path)).toEqual(source.bytes);
 });
 
+linux("deletes the batch after the terminal registry settles during the owner probe", async () => {
+  const terminal = await terminalFixture();
+  onTestFinished(() => terminal.close());
+  const f = await fixture(terminal);
+  // Transient registry after startup: an rpc_host registration lands while
+  // the owner probe is running. The batch must settle on the stable
+  // registry instead of reporting every row unverified; live-owner
+  // (in_use) treatment is unchanged (see the lease test above).
+  let added = false;
+  terminal.state.beforeListSessions = async () => {
+    if (added) return;
+    added = true;
+    await addRpcHostRegistration(terminal.agentDir);
+  };
+  const first = await f.seed("settled-one");
+  const second = await f.seed("settled-two");
+  const [firstId, secondId] = await Promise.all([f.pick("settled-one"), f.pick("settled-two")]);
+  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [firstId, secondId] }))).toEqual([
+    { id: firstId, status: "deleted" }, { id: secondId, status: "deleted" },
+  ]);
+  expect(added).toBe(true);
+  const trash = join(f.bucket(), ".omo-web-trash");
+  const recovered = new Set<string>();
+  for (const receipt of await readdir(trash)) {
+    for (const name of await readdir(join(trash, receipt))) {
+      recovered.add(await readFile(join(trash, receipt, name), "utf8"));
+    }
+  }
+  expect(recovered.has(first.bytes.toString())).toBe(true);
+  expect(recovered.has(second.bytes.toString())).toBe(true);
+});
 linux("does not treat an endpoint-shaped symlink in the Native registry as proof of no writer", async () => {
   const terminal = await terminalFixture();
   onTestFinished(() => terminal.close());

@@ -47,7 +47,7 @@ const inp = (id: string) => byId(id, HTMLInputElement);
 const form = (id: string) => byId(id, HTMLFormElement);
 const dialog = (id: string) => byId(id, HTMLDialogElement);
 const api = new Api(requireSignIn);
-const stream = new Transcript(box("messages"), box("transcript"), box("no-messages"));
+const stream = new Transcript(box("messages"), box("transcript"), box("no-messages"), true, "web");
 const transcriptNotice = el("p", "notice small");
 transcriptNotice.id = "transcript-status";
 transcriptNotice.setAttribute("role", "status");
@@ -149,6 +149,8 @@ const selectedSessionKey = "omo-web-selected-session";
 let archived = false;
 let source: EventSource | undefined;
 let selectionRestored = false;
+let archivedRestored = false;
+let lastArchivedWrite: boolean | undefined;
 let viewBeforeStreamOpen: View | undefined;
 let bootstrapRetryTimer = 0;
 let streamWatchdog = 0;
@@ -201,6 +203,10 @@ const rail = sessionRail(box("session-list"), {
   },
 });
 const workbenchState = createWorkbenchState(api, [...rail.entries()].map(([id]) => id), state => {
+  if (!archivedRestored) {
+    archived = state.navigation.archived;
+    archivedRestored = true;
+  }
   rail.replace(state.sessions);
   for (const key of ["theme", "palette"] as const) {
     const select = sel(key);
@@ -506,6 +512,15 @@ function rememberSelectedSession(id?: string): void {
     else sessionStorage.removeItem(selectedSessionKey);
   } catch (error) {
     if (!(error instanceof DOMException)) throw error;
+  }
+}
+
+function rememberArchivedView(): void {
+  if (lastArchivedWrite !== archived) {
+    const requested = lastArchivedWrite = archived;
+    void workbenchState.mutate({ type: "navigation", archived }).catch(() => {
+      if (lastArchivedWrite === requested) lastArchivedWrite = undefined;
+    });
   }
 }
 
@@ -3585,8 +3600,8 @@ function listen(): void {
   });
   inp("search").addEventListener("input", renderSessions);
   sel("workspace-select").addEventListener("change", () => filterDirectory(sel("workspace-select").value));
-  btn("recent").addEventListener("click", () => { archived = false; renderSessions(); });
-  btn("archived").addEventListener("click", () => { archived = true; renderSessions(); });
+  btn("recent").addEventListener("click", () => { archived = false; rememberArchivedView(); renderSessions(); });
+  btn("archived").addEventListener("click", () => { archived = true; rememberArchivedView(); renderSessions(); });
   document.addEventListener("visibilitychange", () => {
     // A suspended tab may come back with a socket that still looks open.
     if (source) watchStream(source, false);

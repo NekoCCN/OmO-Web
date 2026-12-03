@@ -154,8 +154,8 @@ export class ToolDisplay {
     const attributed = Boolean(callId && result?.role === "toolResult" && result.toolCallId === callId && result.toolName === name);
     const reported = toolState(call, trace, result);
     const state = kind === "modify" && reported === "success" && (!attributed || result?.isError !== false) ? "unknown" : reported;
-    const attachment = name === "send_file" && state === "success" && result?.role === "toolResult" &&
-      result.toolName === name && result.isError === false ? attachmentLink(sessionId, result.content) : undefined;
+    const attachment = name === "send_file" && state === "success" && attributed && result?.isError === false
+      ? attachmentLink(sessionId, result.content) : undefined;
     if (attachment?.href !== this.attachment?.href || attachment?.textContent !== this.attachment?.textContent) {
       this.attachment?.remove();
       this.attachment = attachment;
@@ -240,7 +240,8 @@ export class ToolDisplay {
       this.renderFileBody();
     } else {
       this.renderFileBody = undefined;
-      this.showOutput(output, state, result);
+      this.outputSection.hidden = Boolean(attachment);
+      this.showOutput(attachment ? undefined : output, state, result);
     }
   }
 

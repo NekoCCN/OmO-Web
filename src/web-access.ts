@@ -8,6 +8,7 @@ import { interfaceAddresses, isRemoteAddress, loopbackAddress, wildcardAddress }
 import { cliTr } from "../packaging/npm/locale.js";
 import { readWindowsPasswordFile } from "../packaging/npm/windows-password.js";
 import { WebError } from "./protocol.ts";
+import { AuthPersistence, hashSessionToken } from "./auth-persistence.ts";
 
 export const headers = {
   "Cache-Control": "no-store",
@@ -34,6 +35,7 @@ const SESSION_SECONDS = 12 * 60 * 60;
 const REMEMBER_SECONDS = 7 * 24 * 60 * 60;
 const MAX_SESSIONS = 1024;
 const MAX_LOGIN_BYTES = 512;
+export const AUTH_PRUNE_INTERVAL_MS = 1_000;
 type CookieSession = {
   readonly origin: string;
   readonly expires: number;
@@ -172,7 +174,7 @@ function validateCertificate(cert: Buffer, key: Buffer, origin: URL): void {
   }
 }
 
-export async function loadWebAccess(env: Readonly<NodeJS.ProcessEnv>, port: number) {
+export async function loadWebAccess(env: Readonly<NodeJS.ProcessEnv>, port: number, dataDir?: string) {
   const host = env.OMO_WEB_HOST ?? loopbackAddress;
   if (host !== loopbackAddress && host !== wildcardAddress && !interfaceAddresses().some(entry => entry.address === host)) {
     throw new WebAccessConfigError("OMO_WEB_HOST", cliTr(
@@ -219,9 +221,11 @@ export async function loadWebAccess(env: Readonly<NodeJS.ProcessEnv>, port: numb
 
   let digest: Buffer | undefined;
   let weakPassword = false;
+  let passwordForBinding: string | undefined;
   if (passwordFile !== undefined) {
     const bytes = await fileBytes(passwordFile, "OMO_WEB_PASSWORD_FILE");
     const password = bytes.toString("latin1").replace(/(?:\r\n|\n|\r)$/, "");
+    passwordForBinding = password;
     if (!passwordPattern.test(password)) {
       throw new WebAccessConfigError("OMO_WEB_PASSWORD_FILE", cliTr(
         "密码必须是 1–128 个可打印 ASCII 字符，只允许单个末尾换行。",
@@ -233,9 +237,46 @@ export async function loadWebAccess(env: Readonly<NodeJS.ProcessEnv>, port: numb
   }
   const limiter = authFailureLimiter();
   const cookies = new Map<string, CookieSession>();
+  let store: AuthPersistence | undefined;
   function revoke(key: string, session: CookieSession): void {
     cookies.delete(key);
+    store?.remove(key);
     for (const disconnect of session.disconnects) disconnect();
+  }
+  function pruneExpired(now: number): void {
+    for (const [key, session] of cookies) {
+      if (session.expires <= now) revoke(key, session);
+    }
+    store?.pruneExpired(now);
+  }
+  let pruneTimer: ReturnType<typeof setInterval> | undefined;
+  function persist(directory: string): void {
+    if (passwordForBinding === undefined) {
+      if (!store) AuthPersistence.revokeDisabled(directory);
+      return;
+    }
+    store = new AuthPersistence(directory, passwordForBinding);
+    passwordForBinding = undefined;
+    try {
+      for (const row of store.list()) {
+        cookies.set(row.tokenHash, { origin: row.origin, expires: row.expires, disconnects: new Set() });
+      }
+    } catch (error) {
+      store.close();
+      throw error;
+    }
+    pruneTimer = setInterval(() => {
+      try { pruneExpired(Date.now()); } catch (error) { console.error("OmO Web login cleanup failed", error); }
+    }, AUTH_PRUNE_INTERVAL_MS);
+    pruneTimer.unref();
+  }
+  if (dataDir !== undefined) persist(dataDir);
+  let closed = false;
+  function close(): void {
+    if (closed) return;
+    closed = true;
+    if (pruneTimer !== undefined) clearInterval(pruneTimer);
+    store?.close();
   }
   function requestAuthority(request: Request, expected: URL): URL {
     const authority = request.headers.get("Host");
@@ -253,8 +294,9 @@ export async function loadWebAccess(env: Readonly<NodeJS.ProcessEnv>, port: numb
     const [match, duplicate] = (request.headers.get("Cookie") ?? "").split(";")
       .map(part => part.trim()).filter(part => part.startsWith(prefix));
     if (!match || duplicate) return;
-    const key = match.slice(prefix.length);
-    if (!/^[A-Za-z0-9_-]{43}$/.test(key)) return;
+    const token = match.slice(prefix.length);
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return;
+    const key = hashSessionToken(token);
     const session = cookies.get(key);
     if (!session || session.origin !== authority.origin) return;
     if (session.expires <= Date.now()) { revoke(key, session); return; }
@@ -274,7 +316,7 @@ export async function loadWebAccess(env: Readonly<NodeJS.ProcessEnv>, port: numb
   return {
     hostname: host, origin, tls, remotePlaintext: publicBinding && !tls,
     unprotected, weakPassword, proxyOrigin, protected: digest !== undefined,
-    requestAuthority,
+    requestAuthority, persist, close,
     async login(request: Request, authority: URL, address: string) {
       const form = await loginFields(request);
       const retryAfter = limiter.check(address);
@@ -292,8 +334,11 @@ export async function loadWebAccess(env: Readonly<NodeJS.ProcessEnv>, port: numb
       if (previous) revoke(previous.key, previous.session);
       if (cookies.size >= MAX_SESSIONS) return { status: 503 } as const;
       const key = randomBytes(32).toString("base64url");
+      const tokenHash = hashSessionToken(key);
       const lifetime = form.remember ? REMEMBER_SECONDS : SESSION_SECONDS;
-      cookies.set(key, { origin: authority.origin, expires: now + lifetime * 1000, disconnects: new Set() });
+      const expires = now + lifetime * 1000;
+      if (form.remember) store?.insert({ tokenHash, origin: authority.origin, expires });
+      cookies.set(tokenHash, { origin: authority.origin, expires, disconnects: new Set() });
       return { status: 303, cookie: sessionCookie(authority, key, form.remember ? lifetime : undefined) } as const;
     },
     logout(request: Request, authority: URL, token: Buffer): string {

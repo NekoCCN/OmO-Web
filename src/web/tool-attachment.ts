@@ -19,7 +19,7 @@ export function attachmentLink(sessionId: string | undefined, output: unknown): 
   }
   const { omoWebAttachment, id, name, size } = receipt;
   if (Object.keys(receipt).length !== 4 || omoWebAttachment !== 1 || typeof id !== "string" || !idPattern.test(id) ||
-    typeof name !== "string" || !name || name.length > 255 || /[\\/\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name) ||
+    typeof name !== "string" || !name || name.length > 255 || /[:\\/\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(name) ||
     typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) return;
   let value = size;
   let unit: (typeof units)[number] | undefined;
@@ -32,6 +32,8 @@ export function attachmentLink(sessionId: string | undefined, output: unknown): 
   const anchor = el("a", "tool-attachment");
   anchor.href = `/api/sessions/${sessionId}/attachments/${id}`;
   anchor.download = name;
-  anchor.append(`${tr("下载", "Download")} `, el("bdi", "tool-attachment-name", name), ` · ${suffix}`);
+  anchor.append(el("bdi", "tool-attachment-name", name), " ",
+    el("span", "tool-attachment-size numerical", suffix), " ",
+    el("span", "tool-attachment-action", tr("下载", "Download")));
   return anchor;
 }

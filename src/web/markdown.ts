@@ -23,6 +23,7 @@ import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
 import { el } from "./dom.ts";
 import { tr } from "./locale.ts";
+import { linkPlainFilePaths, markdownFilePath } from "./path-download.ts";
 
 const languages = { bash, c, cpp, css, diff, go, java, javascript, json, markdown, python, rust, sql, typescript, xml, yaml };
 for (const [name, grammar] of Object.entries(languages)) hljs.registerLanguage(name, grammar);
@@ -36,7 +37,7 @@ const maxDecorated = 64 * 1024;
 const markdownIt = new MarkdownIt({ html: false, linkify: true, maxNesting: 24 });
 const escape = markdownIt.utils.escapeHtml;
 let nextDocument = 0;
-type MarkdownState = { readonly id: string; readonly text: string };
+type MarkdownState = { readonly id: string; readonly text: string; readonly downloadBase?: string };
 const state = new WeakMap<HTMLElement, MarkdownState>();
 const markup = new WeakMap<Element, string>();
 
@@ -59,7 +60,7 @@ function slug(value: string): string {
     .replace(/[^\p{L}\p{N}\p{M}_\s-]/gu, "").replace(/\s+/g, "-");
 }
 
-markdownIt.validateLink = value => value.startsWith("#") || externalLink(value) !== undefined;
+markdownIt.validateLink = value => value.startsWith("#") || externalLink(value) !== undefined || markdownFilePath(value) !== undefined;
 function mathBody(formula: string, displayMode: boolean, env: Env | undefined): string {
   if (formula.length <= maxFormula && spend(env, formula.length + 64)) {
     try {
@@ -101,15 +102,23 @@ markdownIt.inline.ruler.before("escape", "web_display_math", (state, silent) => 
 markdownIt.renderer.rules.web_display_math = (tokens, index, _options, env) =>
   `<span class="markdown-math markdown-math-in-prose">${mathBody(tokens[index].content, true, env)}</span>`;
 
-markdownIt.renderer.rules.link_open = (tokens, index, options, _env, renderer) => {
+markdownIt.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
   const token = tokens[index];
   const href = String(token.attrGet("href") ?? "");
   if (href.startsWith("#")) {
     token.attrSet("data-markdown-fragment", href.slice(1));
     token.attrSet("href", "#");
-  } else if (externalLink(href)?.protocol !== "mailto:") {
-    token.attrSet("target", "_blank");
-    token.attrSet("rel", "noopener noreferrer");
+  } else {
+    const external = externalLink(href);
+    if (!external) {
+      const path = !token.markup && markdownFilePath(href);
+      if (!path || typeof env?.downloadBase !== "string") return "<a>";
+      token.attrSet("href", `${env.downloadBase}?path=${encodeURIComponent(path)}`);
+      token.attrSet("download", "");
+    } else if (external.protocol !== "mailto:") {
+      token.attrSet("target", "_blank");
+      token.attrSet("rel", "noopener noreferrer");
+    }
   }
   return renderer.renderToken(tokens, index, options);
 };
@@ -214,9 +223,9 @@ function updateBlock(node: HTMLElement, child: Element, index: number): void {
     .find(link => link.getAttribute("href") === href)?.focus({ preventScroll: true });
 }
 
-export function prose(text: string, node: HTMLElement = el("div", "prose")): HTMLElement {
+export function prose(text: string, node: HTMLElement = el("div", "prose"), downloadBase?: string): HTMLElement {
   const before = state.get(node);
-  if (before?.text === text) return node;
+  if (before?.text === text && before.downloadBase === downloadBase) return node;
   const id = before?.id ?? `omo-markdown-${++nextDocument}`;
   if (!before) addCopyHandler(node);
   const fragment = document.createDocumentFragment();
@@ -227,8 +236,9 @@ export function prose(text: string, node: HTMLElement = el("div", "prose")): HTM
     const template = el("template");
     // Raw HTML is disabled. Only Markdown-it's escaped output and the
     // fixed, bounded highlighter/MathML renderers enter the template.
-    template.innerHTML = markdownIt.render(text, { docId: id, remaining: maxDecorated });
+    template.innerHTML = markdownIt.render(text, { docId: id, remaining: maxDecorated, downloadBase });
     scopeHeadings(template.content, id);
+    if (downloadBase) linkPlainFilePaths(template.content, downloadBase);
     fragment.append(template.content);
   }
   // Compare top-level blocks (ignoring parser-inserted whitespace). Unchanged
@@ -236,6 +246,6 @@ export function prose(text: string, node: HTMLElement = el("div", "prose")): HTM
   const children = [...fragment.children];
   for (const [index, child] of children.entries()) updateBlock(node, child, index);
   while (node.childElementCount > children.length) node.lastElementChild?.remove();
-  state.set(node, { id, text });
+  state.set(node, { id, text, downloadBase });
   return node;
 }

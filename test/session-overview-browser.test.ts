@@ -104,11 +104,29 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
         document.querySelector("#session-overview-preview").clientWidth`)).toBe(true);
       await browser.press("Escape");
       await wait('document.activeElement.classList.contains("session-overview-preview-button")');
-      await browser.click(row);
-      await browser.click('#session-overview-tree input[aria-label="Held conversation"]');
-      await browser.click("#session-overview-delete");
-      await browser.click("#session-overview-apply");
-      await wait('document.querySelector("#session-overview-results").textContent.includes("In use")');
+      const invalidRegistry = join(profile, "rpc-host-daemon", "0000000000000000");
+      await mkdir(invalidRegistry, { recursive: true, mode: 0o700 });
+      await click(row);
+      await click("#session-overview-delete");
+      await click("#session-overview-apply");
+      await wait(`document.querySelector(${JSON.stringify(row)})?.closest("[data-delete-failed]")
+        ?.querySelector(".session-overview-failure")?.textContent.includes("CLI registration failed validation")`);
+      expect(await readFile(source, "utf8")).toBe(journal);
+      await rm(invalidRegistry, { recursive: true });
+      await click(row);
+      await click('#session-overview-tree input[aria-label="Held conversation"]');
+      await click("#session-overview-delete");
+      await click("#session-overview-apply");
+      const heldRow = '#session-overview-tree .cli-history-row:has(input[aria-label="Held conversation"])';
+      await wait(`document.querySelector(${JSON.stringify(heldRow)})?.querySelector(".session-overview-failure")?.textContent.includes("In use")`);
+      expect(await browser.evaluate(`(() => {
+        const row = document.querySelector(${JSON.stringify(heldRow)});
+        const reason = row.querySelector(".session-overview-failure");
+        return row.hasAttribute("data-delete-failed") && reason.checkVisibility() &&
+          row.querySelector("input").getAttribute("aria-describedby") === reason.id &&
+          getComputedStyle(row.querySelector(".session-overview-name")).color === getComputedStyle(reason).color &&
+          getComputedStyle(row).borderInlineStartColor === getComputedStyle(reason).color;
+      })()`)).toBe(true);
       if (evidence) await Bun.write(join(evidence, "deletion-mobile.png"), await browser.screenshot());
       expect(await browser.evaluate('document.querySelector("#session-overview-status").textContent')).toContain("Deleted 1");
       expect(await browser.evaluate('document.querySelector(".session-overview-folder").textContent.endsWith(" · 1")')).toBe(true);

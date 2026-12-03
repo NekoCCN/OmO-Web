@@ -1092,9 +1092,18 @@ button.workspace-entry { color: var(--accent); }
 #session-overview-tree { user-select: none; }
 .session-overview-folder { overflow-wrap: anywhere; padding: var(--s3); background: var(--inset); border-radius: var(--r2); }
 .session-overview-branch > ul { padding-inline-start: var(--s3); }
-.session-overview-name { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
-#session-overview-tree .cli-history-row { display: flex; align-items: center; gap: var(--s2); }
-.session-overview-preview-button { flex: none; }
+.session-overview-name { min-inline-size: 0; overflow-wrap: anywhere; }
+#session-overview-tree .cli-history-row {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center; gap: 0 var(--s2); padding-inline-start: var(--s1);
+  border-inline-start: 2px solid transparent;
+}
+#session-overview-tree .cli-history-row[data-delete-failed] {
+  border-inline-start-color: var(--error); background: var(--error-tint);
+}
+#session-overview-tree [data-delete-failed] .session-overview-name,
+.session-overview-failure { color: var(--error); }
+.session-overview-failure { grid-column: 2 / -1; overflow-wrap: anywhere; }
 #session-overview-preview {
   inline-size: min(54rem, calc(100% - 2 * var(--s4)));
   max-block-size: calc(100dvh - 2 * var(--s4));
@@ -1112,7 +1121,7 @@ button.workspace-entry { color: var(--accent); }
 #session-overview-preview-messages { min-inline-size: 0; }
 @media (max-width: 540px) {
   #session-overview-tree .cli-history-row {
-    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 0;
+    grid-template-columns: auto minmax(0, 1fr) auto;
   }
   #session-overview-tree .cli-history-checkbox { grid-row: 1 / span 2; }
   .session-overview-date { grid-column: 2; grid-row: 2; }

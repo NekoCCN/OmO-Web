@@ -16,7 +16,7 @@ export function cliLive(api: Api, onClose: () => void, openBranch: (source: Bran
   const modal = byId("cli-live-dialog", HTMLDialogElement);
   const select = byId("cli-live-session", HTMLSelectElement);
   const input = byId("cli-live-input", HTMLTextAreaElement);
-  const transcript = new Transcript(box("cli-live-messages"), box("cli-live-transcript"), box("cli-live-empty"));
+  const transcript = new Transcript(box("cli-live-messages"), box("cli-live-transcript"), box("cli-live-empty"), true, "live");
   const tools = new Map<string, ToolTrace>();
   const drafts = new Map<string, string>();
   const uncertain = new Map<string, string>();
@@ -143,7 +143,7 @@ export function cliLive(api: Api, onClose: () => void, openBranch: (source: Bran
     }));
     const last = entries.at(-1);
     if (!last && history) transcript.reset();
-    else transcript.render(entries, last?.message.streaming === true ? last.key : "", tools, shown !== id);
+    else transcript.render(entries, last?.message.streaming === true ? last.key : "", tools, shown !== id, undefined, undefined, id);
     box("cli-live-empty").hidden = Boolean(history) || entries.length > 0;
     shown = id;
     fresh = true;

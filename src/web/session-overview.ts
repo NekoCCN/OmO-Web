@@ -14,15 +14,65 @@ const limit = 32;
 const box = (id: string) => byId(id, HTMLElement);
 const btn = (id: string) => byId(id, HTMLButtonElement);
 
-function deletionReason(status?: string) {
+function deletionReason(status?: string, reason?: string) {
   switch (status) {
     case "in_use": return tr("使用中，未删除", "In use — not deleted");
     case "stale": return tr("记录已变，请刷新", "Record changed. Refresh.");
     case "unsafe": return tr("记录未通过校验，未删除", "Record failed validation — not deleted");
-    case "unverified": return tr("无法校验删除条件，未删除", "Could not verify deletion conditions — not deleted");
+    case "unverified": {
+      switch (reason) {
+        case "terminal-unreachable": case "probe-expired":
+          return tr("CLI 未响应，未删除", "CLI did not respond — not deleted");
+        case "registry-changed":
+          return tr("CLI 注册正在变化，未删除", "CLI registrations changed — not deleted");
+        case "bucket-changed":
+          return tr("会话目录正在变化，未删除", "Session folder changed — not deleted");
+        case "registry-unreadable":
+          return tr("无法读取 CLI 注册表，未删除", "Could not read CLI registry — not deleted");
+        case "registry-unverified": case "registration-unverified":
+          return tr("CLI 注册未通过校验，未删除", "CLI registration failed validation — not deleted");
+        case "terminal-protocol":
+          return tr("CLI 状态回复无效，未删除", "Invalid CLI status response — not deleted");
+        case "terminal-mismatch":
+          return tr("CLI 会话身份不一致，未删除", "CLI session identity did not match — not deleted");
+        case "web-owners-unverified":
+          return tr("无法核对 Web 占用状态，未删除", "Could not check Web usage — not deleted");
+        case "scan-budget":
+          return tr("目录记录过多，未删除", "Too many records to check — not deleted");
+        case "request-ended":
+          return tr("请求已中止，未删除", "Request stopped — not deleted");
+        case "unsupported":
+          return tr("此主机不支持删除", "Deletion is not supported on this host");
+        case "mover-unverified":
+          return tr("无法核对移动进程，未删除", "Could not verify the move process — not deleted");
+        case "journal-unverified":
+          return tr("无法核对日志状态，未删除", "Could not verify journal state — not deleted");
+        case "no-profile": case "stopped":
+          return tr("CLI 记录服务不可用，未删除", "CLI history service unavailable — not deleted");
+        default: return tr("无法校验删除条件，未删除", "Could not verify deletion conditions — not deleted");
+      }
+    }
     case "failed": return tr("移除失败，未删除", "Could not move the record — not deleted");
     default: return tr("删除结果未知，请刷新", "Deletion outcome unknown. Refresh.");
   }
+}
+
+function requestFailure(error: unknown) {
+  if (error instanceof RequestError) {
+    switch (error.code) {
+      case "history_delete_busy":
+        return tr("另一批正在删除，本次未执行", "Another batch is deleting — not executed");
+      case "authentication_required":
+        return tr("登录已失效，未删除", "Sign-in expired — not deleted");
+      case "token_refused":
+        return tr("页面已失效，刷新后重试", "Page expired. Refresh to try again.");
+      case "origin_refused":
+        return tr("请求来源不匹配，未删除", "Request origin did not match — not deleted");
+      case "invalid_request":
+        return tr("删除请求无效，未删除", "Invalid deletion request — not deleted");
+    }
+  }
+  return deletionReason();
 }
 
 export function bindSessionOverview(api: Api) {
@@ -34,13 +84,12 @@ export function bindSessionOverview(api: Api) {
   const previewClose = btn("session-overview-preview-close");
   const previewRetry = btn("session-overview-preview-retry");
   const previewEmpty = box("session-overview-preview-empty");
-  const transcript = new Transcript(box("session-overview-preview-messages"), preview, previewEmpty, false);
+  const transcript = new Transcript(box("session-overview-preview-messages"), preview, previewEmpty, false, "overview");
   const launcher = btn("session-overview-button");
   const dismiss = btn("session-overview-close");
   const tree = box("session-overview-tree");
   const toolbar = box("session-overview-toolbar");
   const status = box("session-overview-status");
-  const results = box("session-overview-results");
   const more = btn("session-overview-more");
   const remove = btn("session-overview-delete");
   const clear = btn("session-overview-clear");
@@ -54,7 +103,7 @@ export function bindSessionOverview(api: Api) {
   let writing = false;
   let selected = new Set<string>();
   let requested: string[] = [];
-  const rows = new Map<string, { check: HTMLInputElement; open: HTMLButtonElement; node: HTMLElement; name: string; removed: () => void }>();
+  const rows = new Map<string, { check: HTMLInputElement; open: HTMLButtonElement; node: HTMLElement; failure: HTMLElement; removed: () => void }>();
   const deleted = new Set<string>();
   let reading: AbortController | undefined;
   let history: TranscriptHistory | undefined;
@@ -97,7 +146,7 @@ export function bindSessionOverview(api: Api) {
         }
         notice(previewStatus, history.status === "truncated"
           ? tr("部分内容超出预览上限。", "Some content exceeds the preview limit.") : "");
-        transcript.render([...history.entries, ...tail], "", new Map(), false, history.render(), added);
+        transcript.render([...history.entries, ...tail], "", new Map(), false, history.render(), added, row.id);
       };
       history = new TranscriptHistory(page, api, row.id, current, current, () => tail, changed, () => {
         previewClose.focus();
@@ -139,6 +188,15 @@ export function bindSessionOverview(api: Api) {
     read: () => selected, write: select, enabled: () => supported && !writing,
   });
   const query = (cursor?: string) => cursor ? `?${new URLSearchParams({ cursor })}` : "";
+
+  function markFailure(id: string, message: string) {
+    const row = rows.get(id);
+    if (!row) return;
+    row.node.toggleAttribute("data-delete-failed", Boolean(message));
+    if (message) row.check.setAttribute("aria-describedby", row.failure.id);
+    else row.check.removeAttribute("aria-describedby");
+    notice(row.failure, message);
+  }
 
   function addGroup(id: string, cwd: string, count: number) {
     const group = el("li", "session-overview-group");
@@ -187,9 +245,12 @@ export function bindSessionOverview(api: Api) {
           }, "button--quiet session-overview-preview-button");
           open.setAttribute("aria-label", tr(`预览：${name}`, `Preview: ${name}`));
           open.setAttribute("aria-haspopup", "dialog");
+          const failure = el("span", "session-overview-failure small");
+          failure.id = `session-overview-failure-${key}`;
+          failure.hidden = true;
           node.append(label, el("span", "session-overview-name", name),
-            el("span", "session-overview-date small muted", updated), open);
-          rows.set(key, { node, check, open, name, removed });
+            el("span", "session-overview-date small muted", updated), open, failure);
+          rows.set(key, { node, check, open, failure, removed });
           children.append(node);
         }
         cursor = idPattern.test(str(data.nextCursor)) ? str(data.nextCursor) : undefined;
@@ -239,8 +300,6 @@ export function bindSessionOverview(api: Api) {
     rows.clear();
     deleted.clear();
     tree.replaceChildren();
-    results.replaceChildren();
-    results.hidden = true;
     more.hidden = true;
     next = undefined;
     supported = false;
@@ -272,26 +331,30 @@ export function bindSessionOverview(api: Api) {
     writing = true;
     confirmation.close();
     select(selected);
-    results.replaceChildren();
-    results.hidden = true;
+    for (const id of ids) markFailure(id, "");
     notice(status, tr("正在删除…", "Deleting…"));
     void api.request(`${base}/delete`, { ids, confirm: true }).then(data => {
       let removed = 0;
-      const receipts = new Map(list(data.results).map(object).map(entry => [str(entry.id), str(entry.status)]));
-      for (const id of ids) {
+      const receipts = list(data.results).map(object);
+      for (const [index, id] of ids.entries()) {
         const row = rows.get(id);
         if (!row) continue;
-        if (receipts.get(id) === "deleted") {
+        const receipt = receipts.length === ids.length && receipts[index]?.id === id ? receipts[index] : undefined;
+        if (receipt?.status === "deleted") {
           deleted.add(id);
           row.node.remove(); rows.delete(id); row.removed(); removed++;
         } else {
-          results.append(el("li", "", `${row.name} · ${deletionReason(receipts.get(id))}`));
+          markFailure(id, deletionReason(str(receipt?.status), str(receipt?.reason)));
         }
       }
-      results.hidden = !results.childElementCount;
-      notice(status, tr(`已删除 ${removed} 项`, `Deleted ${removed}`));
-    }).catch(error => notice(status, error instanceof RequestError && error.code === "history_delete_busy"
-      ? tr("另一批正在删除，本次未执行。", "Another batch is deleting. This batch did not run.") : deletionReason()))
+      const remaining = ids.length - removed;
+      const count = tr(`已删除 ${removed} 项`, `Deleted ${removed}`);
+      notice(status, remaining ? tr(`${count} · ${remaining} 项未确认删除`, `${count} · ${remaining} not confirmed deleted`) : count);
+    }).catch(error => {
+      const message = requestFailure(error);
+      for (const id of ids) markFailure(id, message);
+      notice(status, message);
+    })
       .finally(() => { writing = false; select(new Set()); refresh.focus(); });
   });
 }

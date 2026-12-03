@@ -128,6 +128,25 @@ async function registryFile<T>(path: string, schema: z.ZodType<T>) {
   }
 }
 
+async function absent(path: string): Promise<boolean> {
+  try { await lstat(path); return false; }
+  catch (error) {
+    return error instanceof Error && "code" in error && error.code === "ENOENT";
+  }
+}
+
+async function emptyPrivateDirectory(path: string): Promise<boolean> {
+  const identity = await directoryChain(path, true);
+  if (!identity) return false;
+  const directory = await fileOperation(opendir(path));
+  if (!directory) return false;
+  try {
+    return await fileOperation(directory.read()) === null && await directoryChain(path, true) === identity;
+  } finally {
+    await fileOperation(directory.close());
+  }
+}
+
 export async function discoverTerminalRegistry(agentDir: string | undefined): Promise<TerminalRegistry | undefined> {
   if (!agentDir || uid === undefined || process.platform === "win32") return;
   const profile = resolve(agentDir);
@@ -219,7 +238,8 @@ export async function registeredTerminal(registry: TerminalRegistry, name: strin
  */
 export async function verifiedRpcHostRegistration(registry: TerminalRegistry, name: string): Promise<boolean> {
   const dir = join(registry.directory, name);
-  if (!(await directoryChain(dir, true)) || !(await directoryChain(registry.directory, true))) return false;
+  const directoryId = await directoryChain(dir, true);
+  if (!directoryId || !(await directoryChain(registry.directory, true))) return false;
   const endpointFile = await registryFile(join(dir, "endpoint.json"), manifestRpcHost);
   if (!endpointFile) return false;
   const socket = endpointFile.value.socket;
@@ -240,11 +260,22 @@ export async function verifiedRpcHostRegistration(registry: TerminalRegistry, na
   const socketDirectoryId = await directoryChain(dirname(socket), true);
   if (!socketDirectoryId) return false;
 
-  const owner = await registryFile(join(dir, "host.pid"), pointer);
-  if (!owner) return false;
+  const pointerPath = join(dir, "host.pid");
+  const generations = join(dir, "generations");
+  const owner = await registryFile(pointerPath, pointer);
+  if (!owner) {
+    // Native prunes the pointer and generations after an exit, but retains the manifest.
+    // Treat that exact dormant shard as non-TUI; an incomplete/live registration is not proof.
+    return await absent(pointerPath) && await absent(socket) &&
+      await emptyPrivateDirectory(generations) &&
+      await emptyPrivateDirectory(join(dir, "reservations")) &&
+      await emptyPrivateDirectory(join(dir, "handover-parked")) &&
+      (await registryFile(join(dir, "endpoint.json"), manifestRpcHost))?.stamp === endpointFile.stamp &&
+      await directoryChain(dir, true) === directoryId &&
+      await absent(pointerPath) && await absent(socket);
+  }
   const instance = owner.value.instance_id;
   if (owner.value.generation_dir !== `generations/${instance}`) return false;
-  const generations = join(dir, "generations");
   const generationDir = join(generations, instance);
   const generationDirectoryId = await directoryChain(generationDir, true);
   if (!generationDirectoryId || !(await directoryChain(generations, true))) return false;

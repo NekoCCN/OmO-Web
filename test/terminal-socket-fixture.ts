@@ -99,6 +99,8 @@ export async function terminalFixture(options: { readonly fallback?: boolean } =
     unstableLeaf: false,
     messages: [] as unknown[],
     beforeMessagesReply: undefined as (() => Promise<void>) | undefined,
+    beforeProtocolReply: undefined as (() => Promise<void>) | undefined,
+    beforeListSessions: undefined as (() => Promise<void>) | undefined,
     messagesReply: undefined as ((peer: Socket, id: unknown) => Promise<void>) | undefined,
     acceptedSecrets: 0,
     interrupted: 0,
@@ -118,7 +120,7 @@ export async function terminalFixture(options: { readonly fallback?: boolean } =
     });
     let buf = Buffer.alloc(0);
     let authenticated = false;
-    peer.on("data", chunk => {
+    peer.on("data", async chunk => {
       buf = Buffer.concat([buf, Buffer.from(chunk)]);
       if (!authenticated) {
         if (buf.length < secret.length) return;
@@ -140,11 +142,13 @@ export async function terminalFixture(options: { readonly fallback?: boolean } =
         });
         switch (type) {
           case "get_protocol_info":
+            try { if (state.beforeProtocolReply) await state.beforeProtocolReply(); } catch { return peer.destroy(); }
             ok({ protocolVersion: 1, mode: "tui", endpoint_kind: "tui", generation: 0,
               instanceId: state.wrongInstance ? randomUUID() : instance,
               capabilities: ["tui_control", "tui_observer", "observe_reads", "session_status", "entries_tail"], commands });
             break;
           case "list_sessions": {
+            try { if (state.beforeListSessions) await state.beforeListSessions(); } catch { return peer.destroy(); }
             const row = { sessionId: state.rowDurable ?? state.durable, name: "Fixture TUI", cwd: state.cwd,
               kind: "interactive", surface: "tui", attachments: 1, activity: state.running ? "running" : "idle",
               sessionPath: "/fixture-private", retain_on_disconnect: true };

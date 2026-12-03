@@ -50,7 +50,7 @@ export function cliFollow(api: Api, authorized: (cwd: string) => boolean, onChan
   const view = byId("cli-follow-view", HTMLElement);
   const status = byId("cli-follow-status", HTMLElement);
   const empty = byId("cli-follow-empty", HTMLElement);
-  const transcript = new Transcript(byId("cli-follow-messages", HTMLElement), view, empty);
+  const transcript = new Transcript(byId("cli-follow-messages", HTMLElement), view, empty, true, "live");
   const tools = new Map<string, ToolTrace>();
   let enabled = false;
   let target: Target | undefined;
@@ -104,7 +104,7 @@ export function cliFollow(api: Api, authorized: (cwd: string) => boolean, onChan
     } else if (switched || entries.length !== next.length || next.some((entry, index) => entry !== entries[index])) {
       entries = next;
       const last = entries.at(-1);
-      transcript.render(entries, last?.message.streaming === true ? last.key : "", tools, switched);
+      transcript.render(entries, last?.message.streaming === true ? last.key : "", tools, switched, undefined, undefined, target.id);
     }
     empty.hidden = Boolean(snapshot.history) || entries.length > 0;
     if (switched || before?.name !== target.name) onChange();
