@@ -47,7 +47,7 @@ export function verifyWindowsTerminalAcl(paths: readonly PathCheck[], signal: Ab
   return new Promise(resolve => {
     const child = execFile(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
       { signal, timeout: 5000, windowsHide: true, maxBuffer: 4096 },
-      (error, output, stderr) => { console.error("ACL-DEBUG", JSON.stringify({ error: error?.message ?? null, output, stderr: String(stderr).slice(0, 800), count: paths.length, kinds: paths.map(entry => entry.kind) })); resolve(!error && output === "verified"); });
+      (error, output, stderr) => { console.error("ACL-DEBUG", JSON.stringify({ error: error?.message ?? null, output, stderr: String(stderr).slice(-4000), count: paths.length, kinds: paths.map(entry => entry.kind) })); resolve(!error && output === "verified"); });
     child.stdin?.on("error", () => resolve(false));
     child.stdin?.end(JSON.stringify(paths));
   });
