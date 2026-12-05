@@ -64,7 +64,7 @@ test("listing stops at the entry budget and reports truncation", async () => {
   expect(result.entries).toHaveLength(256);
 });
 
-test("strict one-shot confirmation grants only on allow, refreshes history and expires on restart", async () => {
+test("strict one-shot confirmation grants only on allow, refreshes history and persists across restarts", async () => {
   const { post, get, base, root, child, outside, profile, start, app } = await launch();
   const bucket = join(profile, "sessions", `--${outside.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
   await mkdir(bucket);
@@ -98,12 +98,21 @@ test("strict one-shot confirmation grants only on allow, refreshes history and e
   expect(sessions).toMatchObject([{ cwd: outside }]);
   await app.stop();
   const restarted = await start();
-  expect(restarted.bootstrap.workspaces).toEqual([root]);
-  expect(restarted.bootstrap.sessions).toEqual([]);
-  expect(await (await restarted.get("sessions")).json()).toEqual({ sessions: [] });
+  // The approved folder persists like the opened session: after a restart
+  // with only the original config root, the folder and its session return.
+  expect(restarted.bootstrap.workspaces).toEqual([root, outside]);
+  expect(restarted.bootstrap.sessions).toMatchObject([{ id: session.id, cwd: outside }]);
+  expect((await restarted.post("workspaces/browse", { path: outside })).status).toBe(200);
+  expect((await restarted.post(`sessions/${session.id}/actions`, { action: "resume" })).status).toBe(200);
   expect((await lstat(join(base, "data", "sessions", `${session.id}.json`))).isFile()).toBe(true);
-  expect((await restarted.post("workspaces/browse", { path: outside })).status).toBe(403);
-  expect((await restarted.post(`sessions/${session.id}/actions`, { action: "resume" })).status).toBe(403);
+  // A folder whose directory is really deleted is genuinely unavailable:
+  // it is not restored again, and its session cannot resume.
+  await restarted.app.stop();
+  await rm(outside, { recursive: true, force: true });
+  const afterDelete = await start();
+  expect(afterDelete.bootstrap.workspaces).toEqual([root]);
+  expect((await afterDelete.post("workspaces/browse", { path: outside })).status).toBe(403);
+  expect((await afterDelete.post(`sessions/${session.id}/actions`, { action: "resume" })).status).toBe(403);
 });
 
 test("legacy Web rows require the original startup root, not approval of a replacement", async () => {

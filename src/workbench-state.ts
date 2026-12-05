@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { chmodSync } from "node:fs";
+import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { WebError } from "./protocol.ts";
@@ -72,6 +72,7 @@ export class WorkbenchState {
     this.#fenceCapacity = options.fenceCapacity ?? WORKBENCH_FENCE_CAPACITY;
     this.#now = options.now ?? (() => Date.now());
     const path = join(dataDir, "workbench.sqlite");
+    mkdirSync(dataDir, { recursive: true });
     const db = new Database(path, { create: true, strict: true });
     try {
       chmodSync(path, 0o600);
@@ -115,6 +116,7 @@ export class WorkbenchState {
         } else {
           throw new WebError(500, "unsupported_workbench_schema", "不支持此工作台数据库版本。");
         }
+        db.exec(`CREATE TABLE IF NOT EXISTS workspaces (path TEXT PRIMARY KEY NOT NULL, directory_key TEXT NOT NULL, updated_at INTEGER NOT NULL);`);
         if (!columnsOf(db, "meta").has("forgotten_revision")) {
           db.exec("ALTER TABLE meta ADD COLUMN forgotten_revision INTEGER NOT NULL DEFAULT 0");
         }
@@ -202,6 +204,26 @@ export class WorkbenchState {
         theme: parsed.theme ?? "system", palette: parsed.palette ?? "default", language: parsed.language ?? "zh-CN",
       }, navigation: { archived } };
     })();
+  }
+
+  workspaceRoots(): readonly { path: string; key: string }[] {
+    return this.#db.query<{ path: string; directory_key: string }, []>(
+      "SELECT path, directory_key FROM workspaces ORDER BY path").all()
+      .map(row => ({ path: row.path, key: row.directory_key }));
+  }
+
+  setWorkspaceRoots(entries: readonly { path: string; key: string }[]): void {
+    const now = this.#now();
+    this.#db.transaction(() => {
+      this.#db.query("DELETE FROM workspaces").run();
+      const insert = this.#db.query("INSERT INTO workspaces (path, directory_key, updated_at) VALUES (?, ?, ?)");
+      for (const { path, key } of entries) insert.run(path, key, now);
+    }).immediate();
+  }
+
+  static loadWorkspaceRoots(dataDir: string): readonly { path: string; key: string }[] {
+    const state = new WorkbenchState(dataDir, { gcIntervalMs: 0 });
+    try { return state.workspaceRoots(); } finally { state.close(); }
   }
 
   mutate(input: Mutation): void {

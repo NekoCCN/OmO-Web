@@ -96,6 +96,7 @@ type Pending = { readonly directory: Directory; readonly expiresAt: number; read
  * directory. Browse roots only authorize listing that directory's subtree; they
  * never appear in paths() and never satisfy exact() for inspection or launch. */
 export class WorkspaceAccess {
+  onRootsChanged: ((entries: readonly { path: string; key: string }[]) => void) | undefined;
   readonly #roots = new Map<string, string>();
   readonly #browseRoots = new Map<string, string>();
   readonly #launchRoots: ReadonlyMap<string, string>;
@@ -106,7 +107,7 @@ export class WorkspaceAccess {
     this.#launchRoots = new Map(this.#roots);
   }
 
-  static async fromConfig(roots: readonly string[]) {
+  static async fromConfig(roots: readonly string[], restored: readonly { path: string; key: string }[] = []) {
     const directories = await Promise.all(roots.map(async root => {
       if (displayControls.test(root)) throw invalidPath();
       const input = nativePath(resolve(root));
@@ -117,7 +118,24 @@ export class WorkspaceAccess {
       if (!directory) throw invalidPath();
       return directory;
     }));
+    // A persisted folder returns only while the directory at that path is
+    // still the same directory (same identity key). A deleted folder, or a
+    // new folder created at the same path, is genuinely unavailable and is
+    // not restored.
+    for (const entry of restored) {
+      if (displayControls.test(entry.path) || directories.some(directory => directory.path === entry.path)) continue;
+      const directory = await canonicalDirectory(entry.path).catch(() => undefined);
+      if (directory && directory.key === entry.key) directories.push(directory);
+    }
     return new WorkspaceAccess(directories);
+  }
+
+  rootEntries(): readonly { path: string; key: string }[] {
+    return [...this.#roots].map(([path, key]) => ({ path, key }));
+  }
+
+  #persistRoots(): void {
+    this.onRootsChanged?.(this.rootEntries());
   }
 
   launchKey(path: string): string | undefined {
@@ -131,6 +149,7 @@ export class WorkspaceAccess {
     if (this.#roots.get(path) !== key) return undefined;
     if (current?.key === key) return key;
     this.#roots.delete(path);
+    this.#persistRoots();
     return undefined;
   }
 
@@ -197,6 +216,7 @@ export class WorkspaceAccess {
       return { path, workspaces: [...this.#roots.keys()], purpose: "browse" as const };
     }
     this.#roots.set(path, key);
+    this.#persistRoots();
     return { path, workspaces: [...this.#roots.keys()] };
   }
 

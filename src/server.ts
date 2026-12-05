@@ -167,7 +167,8 @@ async function payload(request: Request, maxBytes?: number): Promise<unknown> {
 
 export async function startApp(settings: AppSettings) {
   const access = await loadWebAccess(settings.webEnv ?? {}, settings.port);
-  const workspaces = await WorkspaceAccess.fromConfig(settings.workspaces);
+  const workspaces = await WorkspaceAccess.fromConfig(settings.workspaces,
+    WorkbenchState.loadWorkspaceRoots(settings.dataDir));
   const [root] = await workspaces.paths();
   if (!root) throw new WebError(400, "invalid_workspace", "至少需要一个允许的工作目录。");
   const secret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
@@ -276,6 +277,15 @@ export async function startApp(settings: AppSettings) {
       ...(cliProfileDir === undefined ? {} : { profileDir: cliProfileDir }) });
   try { await sessions.load(); } catch (error) { await sendFile?.stop(); throw error; }
   const workbenchState = new WorkbenchState(settings.dataDir);
+  // Folders persist like opened sessions: every workspace root is stored
+  // with its directory identity and restored on the next start. A folder
+  // whose directory was deleted or replaced drops out through exact() and
+  // is removed from the persisted set at the same moment.
+  workbenchState.setWorkspaceRoots(workspaces.rootEntries());
+  workspaces.onRootsChanged = entries => {
+    try { workbenchState.setWorkspaceRoots(entries); }
+    catch (error) { console.error("OmO Web workspace persistence failed", error); }
+  };
   async function selectedHistory(id: string | undefined) {
     let selected = id === undefined ? undefined : legacyHistorySessions.get(id);
     if (id !== undefined) {
