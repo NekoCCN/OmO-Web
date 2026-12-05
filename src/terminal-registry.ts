@@ -59,6 +59,7 @@ type WindowsOwnerEndpoint = { readonly endpoint: TerminalEndpoint; readonly secr
  * the filesystem identities and effective ACLs of the snapshot are checked. */
 export async function captureWindowsTerminalOwners(agentDir: string, signal: AbortSignal) {
   const profile = resolve(agentDir);
+  const gate = (tag: string): undefined => { console.error("OWNER-GATE", tag); return undefined; };
   const directory = join(profile, "rpc-host-daemon");
   const paths = new Map<string, { kind: "ancestor" | "directory" | "file" | "secret"; stamp: string }>();
   const absentNames = new Set<string>();
@@ -68,29 +69,29 @@ export async function captureWindowsTerminalOwners(agentDir: string, signal: Abo
     return true;
   };
   const remember = async (path: string, kind: "ancestor" | "directory" | "file" | "secret") => {
-    if (signal.aborted || paths.size >= 512) return;
+    if (signal.aborted || paths.size >= 512) return gate("r1");
     const info = await stat(path);
     const canonical = await fileOperation(realpath(path));
     const isDirectory = kind === "directory" || kind === "ancestor";
     if (!info || info.ino === 0n || !canonical ||
         canonical.toLowerCase() !== path.toLowerCase() ||
-        (isDirectory ? !info.isDirectory() : !info.isFile() || info.nlink !== 1n)) return;
+        (isDirectory ? !info.isDirectory() : !info.isFile() || info.nlink !== 1n)) return gate("r2");
     paths.set(path, { kind, stamp: version(info) });
     return info;
   };
   const contents = async (path: string, cap: number, kind: "file" | "secret") => {
     const info = await remember(path, kind);
-    if (!info || info.size > BigInt(cap)) return;
+    if (!info || info.size > BigInt(cap)) return gate("r3");
     const opened = await fileOperation(open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)));
-    if (!opened) return;
+    if (!opened) return gate("r4");
     try {
       const fileInfo = await fileOperation(opened.stat({ bigint: true }));
-      if (!fileInfo || version(fileInfo) !== version(info)) return;
+      if (!fileInfo || version(fileInfo) !== version(info)) return gate("r5");
       const bytes = Buffer.alloc(Number(info.size) + 1);
       let offset = 0;
       while (offset < bytes.length) {
         const read = await fileOperation(opened.read(bytes, offset, bytes.length - offset, offset));
-        if (!read) return;
+        if (!read) return gate("r6");
         if (!read.bytesRead) break;
         offset += read.bytesRead;
       }
@@ -99,49 +100,49 @@ export async function captureWindowsTerminalOwners(agentDir: string, signal: Abo
   };
   const json = async <T>(path: string, schema: z.ZodType<T>) => {
     const bytes = await contents(path, MAX_REGISTRY_BYTES, "file");
-    if (!bytes) return;
+    if (!bytes) return gate("r7");
     try {
       const data = schema.safeParse(JSON.parse(bytes.toString("utf8")));
       return data.success ? data.data : undefined;
     } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
   };
   const names = async (path: string, limit: number) => {
-    if (!await remember(path, "directory")) return;
+    if (!await remember(path, "directory")) return gate("r8");
     const dir = await fileOperation(opendir(path));
-    if (!dir) return;
+    if (!dir) return gate("r9");
     const entries = [];
     try {
       for (let i = 0; i <= limit; i++) {
-        if (signal.aborted) return;
+        if (signal.aborted) return gate("r10");
         const entry = await fileOperation(dir.read());
         if (entry === null) return entries;
-        if (!entry || i === limit) return;
+        if (!entry || i === limit) return gate("r11");
         entries.push(entry);
       }
     } finally { await fileOperation(dir.close()); }
   };
-  if (!windowsTerminalPath(profile)) return;
+  if (!windowsTerminalPath(profile)) return gate("r12");
   for (let parent = dirname(profile); ; parent = dirname(parent)) {
-    if (!await remember(parent, "ancestor")) return;
+    if (!await remember(parent, "ancestor")) return gate("r13");
     if (parent === dirname(parent)) break;
   }
-  if (!await remember(profile, "directory")) return;
+  if (!await remember(profile, "directory")) return gate("r14");
   const entries = await names(directory, MAX_REGISTRY_ENTRIES);
-  if (!entries) return;
+  if (!entries) return gate("r15");
   const terminals: WindowsOwnerEndpoint[] = [];
   for (const entry of entries) {
     if (entry.name === "layout.json" && entry.isFile()) {
-      if (!await json(join(directory, entry.name), z.strictObject({ layout: z.literal(2), dir: z.string().regex(registryName) }))) return;
+      if (!await json(join(directory, entry.name), z.strictObject({ layout: z.literal(2), dir: z.string().regex(registryName) }))) return gate("r16");
       continue;
     }
-    if (!registryName.test(entry.name) || !entry.isDirectory()) return;
+    if (!registryName.test(entry.name) || !entry.isDirectory()) return gate("r17");
     const dir = join(directory, entry.name);
-    if (!await remember(dir, "directory")) return;
+    if (!await remember(dir, "directory")) return gate("r18");
     const record = await json(join(dir, "endpoint.json"), z.union([
       manifest.extend({ socket: z.string().max(4096) }),
       manifestRpcHost.extend({ socket: z.string().max(4096) }),
     ]));
-    if (!record) return;
+    if (!record) return gate("r19");
     if (record.endpoint_kind === "rpc_host") {
       const logical = windowsTerminalPath(record.socket);
       const filename = basename(record.socket);
@@ -152,15 +153,15 @@ export async function captureWindowsTerminalOwners(agentDir: string, signal: Abo
           !await proveAbsent(join(dir, "host.pid")) || !await proveAbsent(`${socket}.secret`) || !await proveAbsent(socket) ||
           (await names(join(dir, "generations"), 0))?.length !== 0 ||
           (await names(join(dir, "reservations"), 0))?.length !== 0 ||
-          (await names(join(dir, "handover-parked"), 0))?.length !== 0) return;
+          (await names(join(dir, "handover-parked"), 0))?.length !== 0) return gate("r20");
       continue;
     }
     const owner = await json(join(dir, "host.pid"), pointer);
-    if (!owner || owner.generation_dir !== `generations/${owner.instance_id}`) return;
+    if (!owner || owner.generation_dir !== `generations/${owner.instance_id}`) return gate("r21");
     const generationDir = join(dir, "generations", owner.instance_id);
     const generations = await names(dirname(generationDir), 1);
     if (generations?.length !== 1 || generations[0]?.name !== owner.instance_id ||
-        !generations[0].isDirectory() || !await remember(generationDir, "directory")) return;
+        !generations[0].isDirectory() || !await remember(generationDir, "directory")) return gate("r22");
     const current = await json(join(generationDir, "host.pid"), generation);
     const filename = `t-${hash(owner.instance_id).slice(0, 16)}.sock`;
     const socket = join(profile, "rpc", "tui", filename);
@@ -168,13 +169,13 @@ export async function captureWindowsTerminalOwners(agentDir: string, signal: Abo
         current?.instance_id !== owner.instance_id || current.socket !== record.socket ||
         current.pid !== owner.writer.pid || current.writer.pid !== owner.writer.pid ||
         current.processStartTime !== owner.writer.startTime || current.writer.startTime !== owner.writer.startTime ||
-        !await remember(dirname(dirname(socket)), "directory") || !await remember(dirname(socket), "directory")) return;
+        !await remember(dirname(dirname(socket)), "directory") || !await remember(dirname(socket), "directory")) return gate("r23");
     const secret = await contents(`${socket}.secret`, SECRET_BYTES, "secret");
     const pipe = secret && windowsTerminalEndpoint(socket, secret);
-    if (!secret || !pipe || pipe.name !== entry.name) return;
+    if (!secret || !pipe || pipe.name !== entry.name) return gate("r24");
     terminals.push({ endpoint: { name: pipe.name, instance: owner.instance_id, socket: pipe.address, stamp: pipe.address }, secret });
   }
-  if (!await verifyWindowsTerminalAcl([...paths].map(([path, { kind }]) => ({ path, kind })), signal)) return;
+  if (!await verifyWindowsTerminalAcl([...paths].map(([path, { kind }]) => ({ path, kind })), signal)) return gate("r25");
   const unchanged = async () => {
     for (const [path, { stamp }] of paths) {
       if (signal.aborted) return false;
@@ -184,7 +185,7 @@ export async function captureWindowsTerminalOwners(agentDir: string, signal: Abo
     for (const path of absentNames) if (signal.aborted || !await absent(path)) return false;
     return !signal.aborted;
   };
-  if (!await unchanged()) return;
+  if (!await unchanged()) return gate("r26");
   return { terminals, unchanged };
 }
 
