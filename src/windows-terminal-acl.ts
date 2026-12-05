@@ -20,7 +20,13 @@ foreach ($entry in $paths) {
   if (($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Reparse point' }
   $directory = $entry.kind -eq 'directory' -or $entry.kind -eq 'ancestor'
   if ($directory -ne $item.PSIsContainer) { throw 'Unexpected item type' }
-  $acl = Get-Acl -LiteralPath $entry.path
+  # Get-Acl lives in Microsoft.PowerShell.Security, whose autoload can fail
+  # on a stock host; the .NET security classes need no module at all.
+  $acl = if ($item.PSIsContainer) {
+    [System.IO.DirectoryInfo]::new($entry.path).GetAccessControl()
+  } else {
+    [System.IO.FileInfo]::new($entry.path).GetAccessControl()
+  }
   $raw = [System.Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
   if ($null -eq $raw.DiscretionaryAcl -or $trusted -notcontains $acl.GetOwner($type).Value) { throw 'Unexpected owner' }
   $mask = switch ($entry.kind) {
