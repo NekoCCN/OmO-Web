@@ -177,12 +177,19 @@ export async function captureWindowsTerminalOwners(agentDir: string, signal: Abo
   }
   if (!await verifyWindowsTerminalAcl([...paths].map(([path, { kind }]) => ({ path, kind })), signal)) return gate("r25");
   const unchanged = async () => {
-    for (const [path, { stamp }] of paths) {
-      if (signal.aborted) return false;
+    for (const [path, { stamp, kind }] of paths) {
+      if (signal.aborted) { console.error("OWNER-RECHECK", "deadline"); return false; }
       const info = await stat(path);
-      if (!info || version(info) !== stamp) return false;
+      if (!info || version(info) !== stamp) {
+        console.error("OWNER-RECHECK", kind, !info ? "absent" :
+          version(info).split(":").map((value, i) => value === stamp.split(":")[i] ? "" : i).filter(value => value !== ""));
+        return false;
+      }
     }
-    for (const path of absentNames) if (signal.aborted || !await absent(path)) return false;
+    for (const path of absentNames) if (signal.aborted || !await absent(path)) {
+      console.error("OWNER-RECHECK", signal.aborted ? "deadline" : "absence changed");
+      return false;
+    }
     return !signal.aborted;
   };
   if (!await unchanged()) return gate("r26");
