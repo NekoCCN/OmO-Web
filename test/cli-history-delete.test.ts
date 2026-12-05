@@ -16,9 +16,21 @@ const linux = test.skipIf(process.platform !== "linux");
 const windows = test.skipIf(process.platform !== "win32");
 const line = (value: unknown) => `${JSON.stringify(value)}\n`;
 
+// Windows refuses to remove directories the app or engine still holds open;
+// stop first, then retry briefly instead of failing the test on EBUSY.
+async function removeTree(path: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try { await rm(path, { recursive: true, force: true }); return; }
+    catch (error) {
+      const code = error instanceof Error && "code" in error ? String(error.code) : "";
+      if (attempt >= 20 || !["EBUSY", "EPERM", "ENOTEMPTY"].includes(code)) throw error;
+      await Bun.sleep(100);
+    }
+  }
+}
+
 async function fixture(terminal?: Awaited<ReturnType<typeof terminalFixture>>) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "omo-history-delete-")));
-  onTestFinished(() => rm(root, { recursive: true, force: true }));
   const profile = terminal?.agentDir ?? join(root, "profile");
   const cwd = terminal?.cwd ?? join(root, "work");
   const other = join(root, "other");
@@ -29,7 +41,7 @@ async function fixture(terminal?: Awaited<ReturnType<typeof terminalFixture>>) {
     dataDir, workspaces: [cwd, other], cliAgentDir: profile, engineCommand: [process.execPath, engine],
     port: 0, terminalObserver: false,
   });
-  onTestFinished(() => app.stop());
+  onTestFinished(async () => { await app.stop(); await removeTree(root); });
   const origin = app.url.origin;
   const get = (path: string) => fetch(origin + path);
   const token: string = (await (await get("/api/bootstrap")).json()).token;

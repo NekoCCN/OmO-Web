@@ -269,8 +269,19 @@ export async function terminalFixture(options: { readonly fallback?: boolean } =
     async close() {
       for (const peer of peers) peer.destroy();
       await new Promise<void>(resolve => server.close(() => resolve()));
-      await rm(root, { force: true, recursive: true });
-      if (options.fallback) await rm(fallback, { force: true, recursive: true });
+      // A just-closed Windows pipe can keep its directory busy for a moment.
+      const removeTree = async (path: string): Promise<void> => {
+        for (let attempt = 0; ; attempt++) {
+          try { await rm(path, { force: true, recursive: true }); return; }
+          catch (error) {
+            const code = error instanceof Error && "code" in error ? String(error.code) : "";
+            if (attempt >= 20 || !["EBUSY", "EPERM", "ENOTEMPTY"].includes(code)) throw error;
+            await Bun.sleep(100);
+          }
+        }
+      };
+      await removeTree(root);
+      if (options.fallback) await removeTree(fallback);
     },
   };
 }
