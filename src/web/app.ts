@@ -644,7 +644,7 @@ async function fetchSessions(): Promise<void> {
   const ticket = ++listSeq;
   const version = mutation;
   try {
-    const data = await api.request("/api/sessions");
+    const data = await api.request("/api/sessions", undefined, AbortSignal.timeout(10_000));
     if (ticket !== listSeq || version !== mutation) return;
     listError = "";
     applySessions(parseSessions(data));
@@ -1639,7 +1639,8 @@ async function loadOptions(view: View): Promise<void> {
   if (view !== current) return;
   const ticket = ++view.optionSync;
   try {
-    const data = await api.request(`${sessionPath(view.session.id)}/options`, undefined, view.reads.signal);
+    const data = await api.request(`${sessionPath(view.session.id)}/options`, undefined,
+      AbortSignal.any([view.reads.signal, AbortSignal.timeout(15_000)]));
     if (current !== view || ticket !== view.optionSync) return;
     view.options = data;
     view.optionsError = "";

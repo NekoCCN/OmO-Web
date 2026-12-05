@@ -200,13 +200,16 @@ export async function startApp(settings: AppSettings) {
     return clients.delete(client);
   };
   const disconnect = (client: ReadableStreamDefaultController<Uint8Array>) => {
-    if (forget(client)) client.close();
+    if (!forget(client)) return;
+    // The stream may already be closed or cancelled by the peer; that must
+    // never throw into the heartbeat or event fanout path.
+    try { client.close(); } catch { /* already closed */ }
   };
   const publish = (chunk: Uint8Array) => {
     const now = Date.now();
     for (const [client, { expires }] of clients) {
-      if (expires <= now || (client.desiredSize ?? 0) <= 0) disconnect(client);
-      else client.enqueue(chunk);
+      if (expires <= now || (client.desiredSize ?? 0) <= 0) { disconnect(client); continue; }
+      try { client.enqueue(chunk); } catch { disconnect(client); }
     }
   };
   const fanout = (event: WireObject) => {

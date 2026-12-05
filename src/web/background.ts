@@ -248,8 +248,13 @@ export function createBackground(host: HTMLElement, api: Api) {
       loaded = true;
       sync();
       // Private stdio may not deliver Native extension events. Refresh only
-      // the visible panel and never overlap a read.
-      refreshTimer = setTimeout(() => { if (visible) load(path, true); }, 4000);
+      // the visible panel in a visible tab, and never overlap a read.
+      const poll = (): void => {
+        if (!visible) return;
+        if (document.hidden) { refreshTimer = setTimeout(poll, 4000); return; }
+        load(path, true);
+      };
+      refreshTimer = setTimeout(poll, 4000);
     });
   }
   return {
