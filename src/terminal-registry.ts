@@ -182,23 +182,27 @@ export async function captureWindowsTerminalOwners(agentDir: string, signal: Abo
     const checked = new Map<string, string>();
     for (;;) {
       const changed: { path: string; kind: "ancestor" }[] = [];
+      let index = 0;
       for (const [path, saved] of paths) {
-        if (signal.aborted) return false;
+        index++;
+        if (signal.aborted) { console.error("OWNER-CHECK", "expired"); return false; }
         const info = await stat(path);
-        if (!info || identity(info) !== saved.identity) return false;
+        if (!info || identity(info) !== saved.identity) { console.error("OWNER-CHECK", "identity", index, saved.kind); return false; }
         const stamp = version(info);
         if (stamp === (checked.get(path) ?? saved.stamp)) continue;
-        if (saved.kind !== "ancestor" || !info.isDirectory() || checked.has(path)) return false;
+        if (saved.kind !== "ancestor" || !info.isDirectory() || checked.has(path)) { console.error("OWNER-CHECK", "changed", index, saved.kind, checked.has(path)); return false; }
+        console.error("OWNER-CHECK", "recheck", index, saved.kind);
         checked.set(path, stamp);
         changed.push({ path, kind: "ancestor" });
       }
       if (!changed.length) break;
-      if (!await verifyWindowsTerminalAcl(changed, signal)) return false;
+      if (!await verifyWindowsTerminalAcl(changed, signal)) { console.error("OWNER-CHECK", "acl", signal.aborted); return false; }
     }
     for (const path of absentNames) if (signal.aborted || !await absent(path)) return false;
     return !signal.aborted;
   };
   if (!await unchanged()) return;
+  console.error("OWNER-CHECK", "capture passed");
   return { terminals, unchanged };
 }
 

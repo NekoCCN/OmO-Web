@@ -204,7 +204,7 @@ export class TerminalSessions {
           return "ok" as const;
         }));
         const failure = proofs.find(proof => proof !== "ok");
-        if (failure) return failed(failure);
+        if (failure) { console.error("OWNER-CHECK", "peer", failure); return failed(failure); }
         if (this.#stopped) return failed("stopped");
         return await snapshot.unchanged() ? { owners, cause: "ok" } : failed("registry-changed");
       }
