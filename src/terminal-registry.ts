@@ -60,7 +60,8 @@ type WindowsOwnerEndpoint = { readonly endpoint: TerminalEndpoint; readonly secr
 export async function captureWindowsTerminalOwners(agentDir: string, signal: AbortSignal) {
   const profile = resolve(agentDir);
   const directory = join(profile, "rpc-host-daemon");
-  const paths = new Map<string, { kind: "ancestor" | "directory" | "file" | "secret"; stamp: string }>();
+  const paths = new Map<string, { kind: "ancestor" | "directory" | "file" | "secret"; stamp: string; identity: string }>();
+  const identity = (info: BigIntStats) => `${inode(info)}:${info.birthtimeNs}`;
   const absentNames = new Set<string>();
   const proveAbsent = async (path: string) => {
     if (!await absent(path)) return false;
@@ -75,7 +76,7 @@ export async function captureWindowsTerminalOwners(agentDir: string, signal: Abo
     if (!info || info.ino === 0n || !canonical ||
         canonical.toLowerCase() !== path.toLowerCase() ||
         (isDirectory ? !info.isDirectory() : !info.isFile() || info.nlink !== 1n)) return;
-    paths.set(path, { kind, stamp: version(info) });
+    paths.set(path, { kind, stamp: version(info), identity: identity(info) });
     return info;
   };
   const contents = async (path: string, cap: number, kind: "file" | "secret") => {
@@ -176,10 +177,23 @@ export async function captureWindowsTerminalOwners(agentDir: string, signal: Abo
   }
   if (!await verifyWindowsTerminalAcl([...paths].map(([path, { kind }]) => ({ path, kind })), signal)) return;
   const unchanged = async () => {
-    for (const [path, { stamp }] of paths) {
-      if (signal.aborted) return false;
-      const info = await stat(path);
-      if (!info || version(info) !== stamp) return false;
+    // Windows updates ancestor timestamps when unrelated siblings change.
+    // Keep checking identity, and re-read ACLs if the ancestor stamp moves.
+    const checked = new Map<string, string>();
+    for (;;) {
+      const changed: { path: string; kind: "ancestor" }[] = [];
+      for (const [path, saved] of paths) {
+        if (signal.aborted) return false;
+        const info = await stat(path);
+        if (!info || identity(info) !== saved.identity) return false;
+        const stamp = version(info);
+        if (stamp === (checked.get(path) ?? saved.stamp)) continue;
+        if (saved.kind !== "ancestor" || !info.isDirectory() || checked.has(path)) return false;
+        checked.set(path, stamp);
+        changed.push({ path, kind: "ancestor" });
+      }
+      if (!changed.length) break;
+      if (!await verifyWindowsTerminalAcl(changed, signal)) return false;
     }
     for (const path of absentNames) if (signal.aborted || !await absent(path)) return false;
     return !signal.aborted;

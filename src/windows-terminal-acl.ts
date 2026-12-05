@@ -29,13 +29,10 @@ foreach ($entry in $paths) {
   }
   $raw = [System.Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
   $owner = $acl.GetOwner($type).Value
-  # Ancestors above the profile are system territory: the drive root is owned
-  # by TrustedInstaller and other system folders by service accounts. Those
-  # SIDs (S-1-5-80-*) belong to Windows services, never to a regular user, so
-  # they are at least as trusted as this account for an ancestor. The profile's
-  # own directories, files and the secret stay restricted to the list above.
+  # Windows may assign the drive root to TrustedInstaller. This exception is
+  # for that principal alone, and only for ownership of ancestors.
   $trustedOwner = $trusted -contains $owner -or
-    ($entry.kind -eq 'ancestor' -and $owner.StartsWith('S-1-5-80-'))
+    ($entry.kind -eq 'ancestor' -and $owner -eq 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
   if ($null -eq $raw.DiscretionaryAcl -or -not $trustedOwner) { throw 'Unexpected owner' }
   $mask = switch ($entry.kind) {
     'ancestor' { 0xD0040 } # Delete, DeleteChild, ChangePermissions, TakeOwnership
