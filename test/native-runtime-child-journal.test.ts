@@ -499,7 +499,7 @@ test("child journal proves isolated checkout cwd via spawn_spec, not parent cwd"
   expect(forged).toEqual({ status: "ownership_changed" });
 });
 
-test("child journal rejects hostile, relative, traversal, foreign-platform paths and mid-read replacement", async () => {
+test("child journal rejects hostile, relative, traversal, foreign-platform paths and mid-read mutation", async () => {
   const root = await scratch("omo-cj-");
   const { agentDir, cwd, journalPath } = await fixture(root);
   const foreignPath = process.platform === "win32" ? "/home/user/OmO-Web" : "C:\\Users\\Alice\\OmO-Web";
@@ -530,7 +530,8 @@ test("child journal rejects hostile, relative, traversal, foreign-platform paths
     }), badSpawn).toEqual({ status: "malformed" });
   }
 
-  // Mid-read replacement (after openOwned, before reading finishes) invalidates with stale.
+  // Replace the open file on POSIX. Windows denies that rename, so truncate
+  // the same open file to exercise the post-read invalidation there.
   let calls = 0;
   const original = await readFile(journalPath, "utf8");
   const raced = await readChildTranscriptPage({
@@ -538,9 +539,13 @@ test("child journal rejects hostile, relative, traversal, foreign-platform paths
     verifyWorkspace: async () => {
       calls += 1;
       if (calls === 3) {
-        const replacement = join(dirname(journalPath), "mid-read-swap.jsonl");
-        await writeFile(replacement, original);
-        await rename(replacement, journalPath);
+        if (process.platform === "win32") {
+          await writeFile(journalPath, original.slice(0, original.indexOf("\n") + 1));
+        } else {
+          const replacement = join(dirname(journalPath), "mid-read-swap.jsonl");
+          await writeFile(replacement, original);
+          await rename(replacement, journalPath);
+        }
       }
     },
   });
