@@ -98,6 +98,19 @@ function webRow(value: WireObject): { row: WireObject; omitted: boolean } | unde
   return { row, omitted };
 }
 
+// Keep enough of a large call's arguments for the formatted tool card
+// (kind, target, preview) without shipping the full payload in a preview.
+function boundedArgs(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") return short(value, 512);
+  if (Array.isArray(value)) return depth >= 3 ? [] : value.slice(0, 16).map(item => boundedArgs(item, depth + 1));
+  if (value && typeof value === "object") {
+    if (depth >= 3) return {};
+    return Object.fromEntries(Object.entries(value).slice(0, 16)
+      .map(([key, item]) => [short(key, 64), boundedArgs(item, depth + 1)]));
+  }
+  return value;
+}
+
 function preview(row: WireObject): WireObject {
   const small = pick(row, ["role", "timestamp", "toolName", "toolCallId", "isError", "stopReason",
     "errorMessage", "customType", "command", "output", "exitCode", "cancelled", "truncated"]);
@@ -111,7 +124,8 @@ function preview(row: WireObject): WireObject {
     if (typeof block.text === "string") return [{ type: "text", text: short(block.text, Math.floor(PREVIEW_UNITS / 4)) }];
     if (typeof block.thinking === "string") return [{ type: "thinking", thinking: short(block.thinking, 256) }];
     if (block.type === "toolCall" && typeof block.id === "string" && typeof block.name === "string") {
-      return [{ type: "toolCall", id: short(block.id, 256), name: short(block.name, 256) }];
+      return [{ type: "toolCall", id: short(block.id, 256), name: short(block.name, 256),
+        ...(block.arguments === undefined ? {} : { arguments: boundedArgs(block.arguments) }) }];
     }
     return [];
   });

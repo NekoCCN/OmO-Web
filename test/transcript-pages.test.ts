@@ -69,6 +69,19 @@ test("shared projection returns the capture row and the same content chunks", ()
   });
 });
 
+test("large-row previews keep bounded tool call arguments for the formatted card", () => {
+  const cursor = "A".repeat(55);
+  const big = "x".repeat(200_000);
+  const projected = projectTranscriptRow({ role: "assistant", timestamp: 3, content: [
+    { type: "toolCall", id: "big-call", name: "bash", arguments: { command: `printf ${big}`, nested: { path: "/tmp/fixture" } } },
+  ] }, cursor);
+  const [block] = projected!.row.content as { arguments?: { command?: string; nested?: { path?: string } } }[];
+  expect(block?.arguments?.command).toStartWith("printf ");
+  expect(block!.arguments!.command!.length).toBeLessThanOrEqual(512);
+  expect(block?.arguments?.nested?.path).toBe("/tmp/fixture");
+  expect(JSON.stringify(projected!.row).length).toBeLessThan(4096);
+});
+
 test("caps the small-row index independently of the disk cap", () => {
   withCache(cache => {
     const capture = begin(cache, "owner");

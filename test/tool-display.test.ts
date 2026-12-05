@@ -126,6 +126,43 @@ browserTest("a first-seen tool completion during settlement is rendered before t
   });
 });
 
+browserTest("a journal receipt below the final reply is rendered before it after reload", async () => {
+  await withWorkbench(1440, [
+    { id: "input", role: "user", content: "Run the check." },
+    { ...assistant(text("Final result.")), id: "final-fixture", stopReason: "stop" },
+    result("journal-tool", "bash", false, "Journal receipt."),
+  ], async browser => {
+    await waitFor(browser, `!!document.querySelector(".tool-details")`);
+    expect(await browser.evaluate(`(() => {
+      const card = document.querySelector(".tool-details");
+      const final = [...document.querySelectorAll("#messages article")].find(el => el.innerText.includes("Final result."));
+      return !!(card.compareDocumentPosition(final) & Node.DOCUMENT_POSITION_FOLLOWING);
+    })()`)).toBe(true);
+  });
+});
+
+browserTest("a journal receipt recovers its formatted card from a call above the window", async () => {
+  const filler = Array.from({ length: 84 }, (_, index) => ({
+    ...assistant(text(`Filler ${index}.`)), id: `filler-${index}`,
+  }));
+  await withWorkbench(1440, [
+    { id: "input", role: "user", content: "Run the check." },
+    { ...assistant(call("window-tool", "bash", { command: "printf fixture" })), id: "call-fixture" },
+    ...filler,
+    { ...assistant(text("Final result.")), id: "final-fixture", stopReason: "stop" },
+    result("window-tool", "bash", false, "Window receipt."),
+  ], async browser => {
+    await waitFor(browser, `!!document.querySelector(".tool-details")`);
+    const card = await browser.evaluate(`(() => {
+      const node = document.querySelector(".tool-details");
+      const final = [...document.querySelectorAll("#messages article")].find(el => el.innerText.includes("Final result."));
+      return { kind: node.dataset.toolKind, beforeFinal: !!(node.compareDocumentPosition(final) & Node.DOCUMENT_POSITION_FOLLOWING),
+        body: node.textContent };
+    })()`);
+    expect(card).toMatchObject({ kind: "terminal", beforeFinal: true, body: expect.stringContaining("printf fixture") });
+  });
+});
+
 for (const width of [390, 1440]) browserTest(`File change evidence is lazy, exact and local at ${width}px`, async () => {
   const patch = "--- shown.txt\n+++ shown.txt\n@@ -1,2 +1,2 @@\n context\n-actual old\n+<img src=x onerror=alert(1)>\n";
   const submittedPatch = [

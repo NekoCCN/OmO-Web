@@ -250,6 +250,7 @@ export class Transcript {
   private readonly toolViews = new Map<string, ToolDisplay>();
   private readonly openTools = new Set<string>();
   private readonly results = new Map<string, number>();
+  private readonly callParts = new Map<string, Wire>();
   private readonly contentViews = new WeakMap<HTMLElement, ContentView>();
   private readonly older = button(loadOlderLabel, () => {
     if (this.start) this.flush(true);
@@ -288,6 +289,7 @@ export class Transcript {
     this.toolViews.clear();
     this.openTools.clear();
     this.results.clear();
+    this.callParts.clear();
     this.root.replaceChildren();
     this.status.textContent = "";
     this.empty.hidden = false;
@@ -311,11 +313,20 @@ export class Transcript {
       this.indexed = entries;
       this.indexedLength = 0;
       this.results.clear();
+      this.callParts.clear();
     }
     for (; this.indexedLength < entries.length; this.indexedLength++) {
       const message = entries[this.indexedLength]?.message;
       const id = str(message?.toolCallId);
       if (message?.role === "toolResult" && id) this.results.set(id, this.indexedLength);
+      if (message?.role === "assistant") {
+        for (const value of parts(message.content)) {
+          const part = object(value);
+          if (part.type !== "toolCall") continue;
+          const callId = str(part.id);
+          if (callId && !this.callParts.has(callId)) this.callParts.set(callId, part);
+        }
+      }
     }
   }
 
@@ -371,6 +382,10 @@ export class Transcript {
     this.first = entries[this.start]?.key;
     const rows: Row[] = [];
     const visibleCalls = new Map<string, number>();
+    // Calls above the displayed window still carry the arguments a journal
+    // receipt needs for its formatted card; indexResults maintains them
+    // incrementally instead of rescanning every entry on each frame.
+    const callParts = this.callParts;
     for (let index = this.start; index < entries.length; index++) {
       const entry = entries[index];
       if (!entry) continue;
@@ -385,7 +400,10 @@ export class Transcript {
           if (part.type !== "toolCall") continue;
           hasCalls = true;
           const id = str(part.id);
-          if (id) visibleCalls.set(id, (visibleCalls.get(id) ?? 0) + 1);
+          if (id) {
+            visibleCalls.set(id, (visibleCalls.get(id) ?? 0) + 1);
+            if (!callParts.has(id)) callParts.set(id, part);
+          }
         }
         rows.push({ ...entry, live: entry.key === liveKey, hasCalls });
       }
@@ -411,6 +429,28 @@ export class Transcript {
       else after.set(anchor, [rows[index]]);
       placed.add(index);
     }
+    // A journal receipt has no live anchor: its call may sit above the
+    // displayed window or have been evicted before the result landed. When
+    // such a receipt sits below the reply that closed its turn, move it back
+    // above that reply instead of leaving it under the final output. A user
+    // message in between starts a new turn and keeps the journal order.
+    rows.forEach((row, index) => {
+      if (placed.has(index) || !row.message || row.message.role !== "toolResult") return;
+      const id = str(row.message.toolCallId);
+      if (id && visibleCalls.has(id)) return;
+      let anchor = -1;
+      for (let back = index - 1; back >= 0; back--) {
+        const prior = rows[back]?.message;
+        if (!prior) continue;
+        if (prior.role === "user") break;
+        if (prior.role === "assistant" && prior.stopReason === "stop") { anchor = back; break; }
+      }
+      if (anchor < 0) return;
+      const bucket = after.get(anchor - 1);
+      if (bucket) bucket.push(row);
+      else after.set(anchor - 1, [row]);
+      placed.add(index);
+    });
     const groups = groupToolCalls({ entries, start: this.start, liveKey, tools, calls: visibleCalls, results: this.results });
     const keys = new Set(rows.filter(row => row.message && row.message.role !== "toolResult").map(row => row.key));
     for (const [key, entry] of this.cache) if (!keys.has(key)) {
@@ -457,7 +497,7 @@ export class Transcript {
       if (!message || message.role === "toolResult") {
         const id = str(message?.toolCallId) || row.tool?.id;
         if (id && visibleCalls.has(id)) continue;
-        node = renderTool(id ? `id:${id}` : `row:${row.key}`, undefined, row.tool, message);
+        node = renderTool(id ? `id:${id}` : `row:${row.key}`, id ? callParts.get(id) : undefined, row.tool, message);
       } else {
         let groupedElsewhere = false;
         node = this.updateMessage(row, message, (part, index) => {
