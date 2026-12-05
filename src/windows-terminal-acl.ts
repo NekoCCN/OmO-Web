@@ -28,7 +28,7 @@ foreach ($entry in $paths) {
     [System.IO.FileInfo]::new($entry.path).GetAccessControl()
   }
   $raw = [System.Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
-  if ($null -eq $raw.DiscretionaryAcl -or $trusted -notcontains $acl.GetOwner($type).Value) { throw 'Unexpected owner' }
+  if ($null -eq $raw.DiscretionaryAcl -or $trusted -notcontains $acl.GetOwner($type).Value) { throw "Unexpected owner $($entry.path) $($acl.GetOwner($type).Value)" }
   $mask = switch ($entry.kind) {
     'ancestor' { 0xD0040 } # Delete, DeleteChild, ChangePermissions, TakeOwnership
     'secret'   { 0xD019F } # also content/read permissions; never disclose a shared pipe secret
