@@ -167,6 +167,7 @@ export class TerminalSessions {
         if (vacant) return { owners, cause: "ok" };
         const deadline = AbortSignal.timeout(PROBE_MS);
         const snapshot = await captureWindowsTerminalOwners(this.#agentDir, deadline);
+        console.error(`OWNER-DEBUG snapshot=${Boolean(snapshot)} terminals=${snapshot?.terminals.length ?? 0}`);
         if (!snapshot) return failed(deadline.aborted ? "probe-expired" : "registration-unverified");
         const readOwner = async ({ endpoint, secret }: (typeof snapshot.terminals)[number]): Promise<HistoryOwnersCause> => {
           if (this.#stopped || deadline.aborted) return "probe-expired";
@@ -204,6 +205,7 @@ export class TerminalSessions {
           return "ok" as const;
         }));
         const failure = proofs.find(proof => proof !== "ok");
+        console.error(`OWNER-DEBUG proofs=${JSON.stringify(proofs)}`);
         if (failure) return failed(failure);
         if (this.#stopped) return failed("stopped");
         return await snapshot.unchanged() ? { owners, cause: "ok" } : failed("registry-changed");
