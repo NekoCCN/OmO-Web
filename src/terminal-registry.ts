@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import type { BigIntStats } from "node:fs";
-import { lstat, open, opendir } from "node:fs/promises";
+import { lstat, open, opendir, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { z } from "zod";
+import { verifyWindowsTerminalAcl } from "./windows-terminal-acl.ts";
+import { windowsTerminalEndpoint, windowsTerminalPath } from "./windows-terminal-endpoint.ts";
 
 const registryName = /^[0-9a-f]{16}$/;
 const socketName = /^t-[0-9a-f]{16}\.sock$/;
@@ -51,6 +53,140 @@ export type TerminalEndpoint = {
   readonly stamp: string;
   readonly name: string;
 };
+type WindowsOwnerEndpoint = { readonly endpoint: TerminalEndpoint; readonly secret: Buffer };
+
+/** A bounded two-phase registry snapshot. No secret is put on the wire until
+ * the filesystem identities and effective ACLs of the snapshot are checked. */
+export async function captureWindowsTerminalOwners(agentDir: string, signal: AbortSignal) {
+  const profile = resolve(agentDir);
+  const directory = join(profile, "rpc-host-daemon");
+  const paths = new Map<string, { kind: "ancestor" | "directory" | "file" | "secret"; stamp: string }>();
+  const absentNames = new Set<string>();
+  const proveAbsent = async (path: string) => {
+    if (!await absent(path)) return false;
+    absentNames.add(path);
+    return true;
+  };
+  const remember = async (path: string, kind: "ancestor" | "directory" | "file" | "secret") => {
+    if (signal.aborted || paths.size >= 512) return;
+    const info = await stat(path);
+    const canonical = await fileOperation(realpath(path));
+    const isDirectory = kind === "directory" || kind === "ancestor";
+    if (!info || info.ino === 0n || !canonical ||
+        canonical.toLowerCase() !== path.toLowerCase() ||
+        (isDirectory ? !info.isDirectory() : !info.isFile() || info.nlink !== 1n)) return;
+    paths.set(path, { kind, stamp: version(info) });
+    return info;
+  };
+  const contents = async (path: string, cap: number, kind: "file" | "secret") => {
+    const info = await remember(path, kind);
+    if (!info || info.size > BigInt(cap)) return;
+    const opened = await fileOperation(open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)));
+    if (!opened) return;
+    try {
+      const fileInfo = await fileOperation(opened.stat({ bigint: true }));
+      if (!fileInfo || version(fileInfo) !== version(info)) return;
+      const bytes = Buffer.alloc(Number(info.size) + 1);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const read = await fileOperation(opened.read(bytes, offset, bytes.length - offset, offset));
+        if (!read) return;
+        if (!read.bytesRead) break;
+        offset += read.bytesRead;
+      }
+      if (offset === Number(info.size)) return bytes.subarray(0, offset);
+    } finally { await fileOperation(opened.close()); }
+  };
+  const json = async <T>(path: string, schema: z.ZodType<T>) => {
+    const bytes = await contents(path, MAX_REGISTRY_BYTES, "file");
+    if (!bytes) return;
+    try {
+      const data = schema.safeParse(JSON.parse(bytes.toString("utf8")));
+      return data.success ? data.data : undefined;
+    } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+  };
+  const names = async (path: string, limit: number) => {
+    if (!await remember(path, "directory")) return;
+    const dir = await fileOperation(opendir(path));
+    if (!dir) return;
+    const entries = [];
+    try {
+      for (let i = 0; i <= limit; i++) {
+        if (signal.aborted) return;
+        const entry = await fileOperation(dir.read());
+        if (entry === null) return entries;
+        if (!entry || i === limit) return;
+        entries.push(entry);
+      }
+    } finally { await fileOperation(dir.close()); }
+  };
+  if (!windowsTerminalPath(profile)) return;
+  for (let parent = dirname(profile); ; parent = dirname(parent)) {
+    if (!await remember(parent, "ancestor")) return;
+    if (parent === dirname(parent)) break;
+  }
+  if (!await remember(profile, "directory")) return;
+  const entries = await names(directory, MAX_REGISTRY_ENTRIES);
+  if (!entries) return;
+  const terminals: WindowsOwnerEndpoint[] = [];
+  for (const entry of entries) {
+    if (entry.name === "layout.json" && entry.isFile()) {
+      if (!await json(join(directory, entry.name), z.strictObject({ layout: z.literal(2), dir: z.string().regex(registryName) }))) return;
+      continue;
+    }
+    if (!registryName.test(entry.name) || !entry.isDirectory()) return;
+    const dir = join(directory, entry.name);
+    if (!await remember(dir, "directory")) return;
+    const record = await json(join(dir, "endpoint.json"), z.union([
+      manifest.extend({ socket: z.string().max(4096) }),
+      manifestRpcHost.extend({ socket: z.string().max(4096) }),
+    ]));
+    if (!record) return;
+    if (record.endpoint_kind === "rpc_host") {
+      const logical = windowsTerminalPath(record.socket);
+      const filename = basename(record.socket);
+      const socket = join(profile, "rpc", "shards", filename);
+      if (!logical || !rpcHostSocketName.test(filename) || logical !== windowsTerminalPath(socket) ||
+          hash(logical).slice(0, 16) !== entry.name ||
+          !await remember(dirname(dirname(socket)), "directory") || !await remember(dirname(socket), "directory") ||
+          !await proveAbsent(join(dir, "host.pid")) || !await proveAbsent(`${socket}.secret`) || !await proveAbsent(socket) ||
+          (await names(join(dir, "generations"), 0))?.length !== 0 ||
+          (await names(join(dir, "reservations"), 0))?.length !== 0 ||
+          (await names(join(dir, "handover-parked"), 0))?.length !== 0) return;
+      continue;
+    }
+    const owner = await json(join(dir, "host.pid"), pointer);
+    if (!owner || owner.generation_dir !== `generations/${owner.instance_id}`) return;
+    const generationDir = join(dir, "generations", owner.instance_id);
+    const generations = await names(dirname(generationDir), 1);
+    if (generations?.length !== 1 || generations[0]?.name !== owner.instance_id ||
+        !generations[0].isDirectory() || !await remember(generationDir, "directory")) return;
+    const current = await json(join(generationDir, "host.pid"), generation);
+    const filename = `t-${hash(owner.instance_id).slice(0, 16)}.sock`;
+    const socket = join(profile, "rpc", "tui", filename);
+    if (windowsTerminalPath(record.socket) !== windowsTerminalPath(socket) ||
+        current?.instance_id !== owner.instance_id || current.socket !== record.socket ||
+        current.pid !== owner.writer.pid || current.writer.pid !== owner.writer.pid ||
+        current.processStartTime !== owner.writer.startTime || current.writer.startTime !== owner.writer.startTime ||
+        !await remember(dirname(dirname(socket)), "directory") || !await remember(dirname(socket), "directory")) return;
+    const secret = await contents(`${socket}.secret`, SECRET_BYTES, "secret");
+    const pipe = secret && windowsTerminalEndpoint(socket, secret);
+    if (!secret || !pipe || pipe.name !== entry.name) return;
+    terminals.push({ endpoint: { name: pipe.name, instance: owner.instance_id, socket: pipe.address, stamp: pipe.address }, secret });
+  }
+  if (!await verifyWindowsTerminalAcl([...paths].map(([path, { kind }]) => ({ path, kind })), signal)) return;
+  const unchanged = async () => {
+    for (const [path, { stamp }] of paths) {
+      if (signal.aborted) return false;
+      const info = await stat(path);
+      if (!info || version(info) !== stamp) return false;
+    }
+    for (const path of absentNames) if (signal.aborted || !await absent(path)) return false;
+    return !signal.aborted;
+  };
+  if (!await unchanged()) return;
+  return { terminals, unchanged };
+}
 
 async function fileOperation<T>(operation: Promise<T>): Promise<T | undefined> {
   try { return await operation; }
@@ -133,6 +269,47 @@ async function absent(path: string): Promise<boolean> {
   catch (error) {
     return error instanceof Error && "code" in error && error.code === "ENOENT";
   }
+}
+
+export async function verifyVacantTerminalRegistry(profile: string): Promise<boolean> {
+  const directory = join(resolve(profile), "rpc-host-daemon");
+  const before = await stat(directory);
+  if (before === undefined) return absent(directory);
+  if (!before.isDirectory() || before.ino === 0n || await fileOperation(realpath(directory)) !== directory) return false;
+  const entries = await fileOperation(opendir(directory));
+  if (!entries) return false;
+  let marker: string | undefined;
+  try {
+    const first = await fileOperation(entries.read());
+    if (first !== null) {
+      if (!first?.isFile() || first.name !== "layout.json" || await fileOperation(entries.read()) !== null) return false;
+      marker = join(directory, first.name);
+    }
+  } finally { await fileOperation(entries.close()); }
+  if (marker) {
+    const info = await stat(marker);
+    if (!info?.isFile() || info.nlink !== 1n || info.size > 512n) return false;
+    const handle = await fileOperation(open(marker, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK));
+    if (!handle) return false;
+    try {
+      const opened = await fileOperation(handle.stat({ bigint: true }));
+      if (!opened || version(opened) !== version(info)) return false;
+      const bytes = Buffer.alloc(Number(info.size) + 1);
+      const read = await fileOperation(handle.read(bytes, 0, bytes.length, 0));
+      if (read?.bytesRead !== Number(info.size)) return false;
+      const after = await stat(marker);
+      if (!after || version(after) !== version(info)) return false;
+      try {
+        if (!z.strictObject({ layout: z.literal(2), dir: z.string().regex(registryName) })
+          .safeParse(JSON.parse(bytes.subarray(0, read.bytesRead).toString("utf8"))).success) return false;
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        return false;
+      }
+    } finally { await fileOperation(handle.close()); }
+  }
+  const after = await stat(directory);
+  return after !== undefined && version(after) === version(before) && await fileOperation(realpath(directory)) === directory;
 }
 
 async function emptyPrivateDirectory(path: string): Promise<boolean> {

@@ -94,7 +94,8 @@ async function workbench(width: number, height: number, theme: string, check: (
   shellEvent: (data: object, owner?: string) => void,
   endedEvent: (data: object, owner?: string) => void,
   shellRosterEvent: (data: object, owner?: string) => void,
-) => Promise<void>, output?: (query: string) => Response | Promise<Response> | undefined, language = "en") {
+) => Promise<void>, output?: (query: string) => Response | Promise<Response> | undefined, language = "en",
+  readBackground?: () => Promise<Response>) {
   const bundle = Bun.file(process.env.OMO_EXECUTION_UI_BUNDLE ?? "dist/app.js");
   if (!(await bundle.exists())) throw new Error("Run bun run build before the execution UI gate.");
   const requests: string[] = [];
@@ -132,7 +133,7 @@ async function workbench(width: number, height: number, theme: string, check: (
       const { pathname, search } = new URL(request.url);
       requests.push(`${request.method} ${pathname}${search}`);
       switch (`${request.method} ${pathname}`) {
-        case `GET ${base}/background`: return Response.json({ tasks: roster(),
+        case `GET ${base}/background`: return readBackground ? readBackground() : Response.json({ tasks: roster(),
           monitors: monitorSnapshot ? { status: "ok", ...monitorSnapshot } : { status: "unavailable", reason: "no_snapshot" },
           ended: endedSnapshot ? { status: "ok", ended: [endedSnapshot] } : { status: "unavailable", reason: "no_snapshot" },
           shell: shellRoster ? { status: "ok", ...shellRoster, age: shellSnapshot ? [shellSnapshot] : [] }
@@ -205,6 +206,31 @@ async function capture(browser: Bun.WebView, pane: string, width: number, theme:
   await frames(browser);
   await Bun.write(`${destination}/${pane}-${width}-${theme}.png`, await browser.screenshot());
 }
+
+browserTest("background loads independent rosters when a monitor ends during the snapshot read", async () => {
+  const requested = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<Response>();
+  await workbench(1440, 900, "light", async (browser, requests, _writes, _monitor, _shell, ended) => {
+    try {
+      await clickInPane(browser, "#runtime-open-background");
+      await requested.promise;
+      ended({ id: "watch-one", description: "Watch finished while loading", startedAtMs: createdAt,
+        endedAtMs: updatedAt, reason: "exit", exitCode: 0, fireCount: 1 });
+      await wait(browser, text("#runtime-background", "Watch finished while loading"));
+      response.resolve(Response.json({
+        monitors: { status: "ok", ...monitors },
+        ended: { status: "ok", ended: [] },
+        shell: { status: "ok", activeCount: 1, truncated: false, age: [],
+          sessions: [{ id: "bash_8", description: "Shell from snapshot", startedAtMs: createdAt }] },
+      }));
+      await wait(browser, ["Watch finished while loading", "Release readiness", "Shell from snapshot"]
+        .map(line => text("#runtime-background", line)).join(" && "));
+      expect(requests.filter(line => line === `GET ${base}/background`)).toHaveLength(1);
+    } finally {
+      response.resolve(new Response(null, { status: 500 }));
+    }
+  }, undefined, "en", () => { requested.resolve(); return response.promise; });
+});
 
 for (const [width, height] of [[390, 844], [1440, 900]] as const) {
   for (const theme of evidence ? ["light", "dark"] : ["light"]) {

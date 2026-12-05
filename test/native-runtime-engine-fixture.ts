@@ -129,6 +129,16 @@ for await (const line of createInterface({ input: process.stdin })) {
           sessionId: route,
           data: { id: "bash_1", description: "watch checks", startedAtMs: 1_710_000_000_000,
             endedAtMs: 1_710_000_060_000, reason: "disposed", exitCode: null, fireCount: 0 } }));
+      } else if (mode === "select-shell-native-replay" && !monitorsSent) {
+        monitorsSent = true;
+        for (const [source, id, description] of [
+          ["terminal-background-sessions", "bash_7", "Recovered Shell"],
+          ["senpi-codemode", "bash_8", "PRIVATE-WAKE-SOURCE"],
+        ]) {
+          console.log(JSON.stringify({ type: "extension_event", name: "wake_source_state", sessionId: route,
+            data: { source, activeCount: 1, items: [{ id, description, command: secret,
+              startedAtMs: 1_710_000_000_000 }] } }));
+        }
       } else if (mode === "select-background-age" && !monitorsSent) {
         monitorsSent = true;
         console.log(JSON.stringify({ type: "extension_event", name: "terminal_background_age",

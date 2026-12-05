@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { BoundedMessagesFrame, MESSAGE_PREFIX_LIMIT, MessagesFrameError, isMessagesResponsePrefix } from "./bounded-messages.ts";
 import type { HistoryRowSink } from "./bounded-messages.ts";
@@ -11,6 +12,8 @@ import type { WireObject } from "./protocol.ts";
 const MAX_FRAME = 48 * 1024 * 1024;
 const MAX_PENDING = 128;
 const ENVELOPE_PROBE = 256;
+const STOP_GRACE_MS = 3_000;
+const STOP_HARD_MS = 2_000;
 // Native writes id/type first; older peers may write type/id. No search inside payloads.
 const RESPONSE_ENVELOPE = /^[ \t\r]*\{[ \t\r]*(?:"id"[ \t\r]*:[ \t\r]*"(web-[1-9][0-9]{0,15})"[ \t\r]*,[ \t\r]*"type"[ \t\r]*:[ \t\r]*"response"|"type"[ \t\r]*:[ \t\r]*"response"[ \t\r]*,[ \t\r]*"id"[ \t\r]*:[ \t\r]*"(web-[1-9][0-9]{0,15})")[ \t\r]*,[ \t\r]*"(?:command|success|data|error|errorCode|sessionId)"[ \t\r]*:/;
 
@@ -28,9 +31,36 @@ function offline(message = "OmO 连接已断开。请重试；不会自动重发
   return new WebError(503, "engine_unavailable", message);
 }
 
+function killOwnedPosixGroup(pid: number): void {
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && (error.code === "ESRCH" || error.code === "EPERM"))) throw error;
+  }
+}
+
+function killOwnedWindowsTree(proc: ChildProcessWithoutNullStreams): void {
+  // Only target a still-live owned child; never sweep by PID after exit (PID reuse risk).
+  if (proc.pid === undefined || proc.exitCode !== null || proc.signalCode !== null) return;
+  const taskkill = join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
+  const killer = spawn(taskkill, ["/PID", String(proc.pid), "/T", "/F"], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  killer.unref();
+  const fallback = () => {
+    if (proc.exitCode === null && proc.signalCode === null) {
+      try { proc.kill("SIGKILL"); } catch { return; }
+    }
+  };
+  killer.once("error", fallback);
+  killer.once("exit", code => { if (code !== 0) fallback(); });
+}
+
 class Peer {
   readonly #pending = new Map<string, Pending>();
   readonly #proc: ChildProcessWithoutNullStreams;
+  readonly #onExit: (error: WebError) => void;
   #counter = 0;
   #parts: string[] = [];
   #length = 0;
@@ -40,17 +70,29 @@ class Peer {
   #transcript: BoundedMessagesFrame | undefined;
   #framing: "read" | "discard" | "fatal" = "read";
   #failure: WebError | undefined;
+  #terminated = false;
+  #groupReaped = false;
+  #stopPromise: Promise<void> | undefined;
   readonly #exit: Promise<void>;
 
   constructor(command: readonly [string, ...string[]], cwd: string,
     onEvent: (frame: WireObject) => void, onExit: (error: WebError) => void, env?: NodeJS.ProcessEnv) {
     const [program, ...args] = command;
-    this.#proc = spawn(program, args, { cwd, env: env ?? process.env, stdio: ["pipe", "pipe", "pipe"] });
+    this.#onExit = onExit;
+    this.#proc = spawn(program, args, {
+      cwd,
+      env: env ?? process.env,
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+      windowsHide: true,
+    });
     // The engine can print local paths and provider diagnostics to stderr. Drain it without forwarding it to the browser.
     this.#proc.stderr.resume();
+    this.#proc.stdout.on("error", () => undefined);
+    this.#proc.stderr.on("error", () => undefined);
     this.#proc.stdout.on("data", (chunk: Buffer) => {
       for (let start = 0; start < chunk.length;) {
-        if (this.#framing === "fatal") return;
+        if (this.#framing === "fatal" || this.#failure) return;
         const newline = chunk.indexOf(0x0a, start);
         const end = newline === -1 ? chunk.length : newline;
         const part = chunk.subarray(start, end);
@@ -64,24 +106,48 @@ class Peer {
         if (newline !== -1) this.#resetFrame();
       }
     });
-    const invalidate = (error: WebError) => {
-      if (this.#failure) return;
-      this.#failure = error;
-      for (const request of this.#pending.values()) {
-        clearTimeout(request.timer);
-        request.reject(error);
-      }
-      this.#pending.clear();
-      onExit(error);
-    };
     this.#proc.stdin.on("error", () => {
-      invalidate(offline());
-      this.#proc.kill();
+      this.#failTransport(offline());
     });
-    this.#proc.once("error", error => invalidate(offline(
+    let resolveExit!: () => void;
+    this.#exit = new Promise<void>(resolve => { resolveExit = resolve; });
+    const settle = (error: WebError, reapGroup: boolean) => {
+      if (this.#terminated) return;
+      this.#terminated = true;
+      this.#framing = "fatal";
+      if (reapGroup) this.#reapOwnedGroup();
+      this.#destroyStreams();
+      resolveExit();
+      this.#invalidate(error);
+    };
+    this.#proc.once("error", error => settle(offline(
       "code" in error && error.code === "ENOENT" ? "找不到 omo 命令。请安装 OmO Native 或设置 OMO_WEB_BIN。" : "OmO 进程无法启动。",
-    )));
-    this.#exit = new Promise(resolve => this.#proc.once("close", () => { invalidate(offline()); resolve(); }));
+    ), false));
+    this.#proc.once("exit", () => settle(offline(), true));
+    this.#proc.once("close", () => settle(offline(), true));
+  }
+
+  #invalidate(error: WebError): void {
+    if (this.#failure) return;
+    this.#failure = error;
+    for (const request of this.#pending.values()) {
+      clearTimeout(request.timer);
+      request.reject(error);
+    }
+    this.#pending.clear();
+    this.#onExit(error);
+  }
+
+  #failTransport(error: WebError): void {
+    this.#framing = "fatal";
+    this.#invalidate(error);
+    if (!this.#terminated && this.#proc.exitCode === null && this.#proc.signalCode === null) {
+      if (process.platform === "win32") killOwnedWindowsTree(this.#proc);
+      else {
+        try { this.#proc.kill(); } catch { /* already exited */ }
+      }
+    }
+    void this.stop();
   }
 
   #resetFrame(): void {
@@ -164,8 +230,7 @@ class Peer {
   }
 
   #failFraming(): void {
-    this.#framing = "fatal";
-    this.#proc.kill();
+    this.#failTransport(offline());
   }
 
   #takePending(id: string): Pending | undefined {
@@ -223,14 +288,73 @@ class Peer {
         type, route: typeof fields.sessionId === "string" ? fields.sessionId : undefined, resolve, reject, timer,
         onHistoryRow: type === "get_messages" ? onHistoryRow : undefined,
       });
-      this.#proc.stdin.write(JSON.stringify({ ...fields, id, type }) + "\n");
+      try {
+        this.#proc.stdin.write(JSON.stringify({ ...fields, id, type }) + "\n");
+      } catch {
+        this.#failTransport(offline());
+      }
     });
   }
 
-  async stop(): Promise<void> {
-    this.#proc.stdin.end();
-    const kill = setTimeout(() => this.#proc.kill("SIGKILL"), 5000);
-    try { await this.#exit; } finally { clearTimeout(kill); }
+  stop(): Promise<void> {
+    return (this.#stopPromise ??= this.#stop());
+  }
+
+  async #stop(): Promise<void> {
+    this.#framing = "fatal";
+    this.#invalidate(offline());
+    if (!this.#terminated) {
+      try {
+        if (!this.#proc.stdin.destroyed) this.#proc.stdin.end();
+      } catch { /* ignore broken stdin during stop */ }
+      if (!(await this.#waitExit(STOP_GRACE_MS)) && !this.#terminated) {
+        this.#forceKill();
+        await this.#waitExit(STOP_HARD_MS);
+        if (!this.#terminated && this.#proc.exitCode === null && this.#proc.signalCode === null) {
+          try { this.#proc.kill("SIGKILL"); } catch { /* already gone */ }
+        }
+      }
+    }
+    this.#destroyStreams();
+  }
+
+  #waitExit(ms: number): Promise<boolean> {
+    if (this.#terminated) return Promise.resolve(true);
+    return new Promise<boolean>(resolve => {
+      let settled = false;
+      const done = (exited: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(exited);
+      };
+      const timer = setTimeout(() => done(false), ms);
+      void this.#exit.then(() => done(true));
+    });
+  }
+
+  #reapOwnedGroup(): void {
+    if (process.platform === "win32" || this.#groupReaped || this.#proc.pid === undefined) return;
+    this.#groupReaped = true;
+    killOwnedPosixGroup(this.#proc.pid);
+  }
+
+  #forceKill(): void {
+    if (this.#terminated) return;
+    if (process.platform === "win32") {
+      killOwnedWindowsTree(this.#proc);
+      return;
+    }
+    this.#reapOwnedGroup();
+    if (this.#proc.exitCode === null && this.#proc.signalCode === null) {
+      try { this.#proc.kill("SIGKILL"); } catch { /* already gone */ }
+    }
+  }
+
+  #destroyStreams(): void {
+    for (const stream of [this.#proc.stdin, this.#proc.stdout, this.#proc.stderr]) {
+      if (!stream.destroyed) stream.destroy();
+    }
   }
 }
 
@@ -242,6 +366,7 @@ type Connection = {
 export class Engine {
   #peer: Connection | undefined;
   #boot: Promise<Connection> | undefined;
+  #stopping = new Set<Promise<void>>();
   #stopped = false;
   status: EngineStatus = { online: false };
   capabilities: ReadonlySet<unknown> = new Set();
@@ -281,11 +406,18 @@ export class Engine {
     await this.#connect();
   }
 
+  #trackStop(peer: Connection): Promise<void> {
+    const stopping = peer.stop().finally(() => { this.#stopping.delete(stopping); });
+    this.#stopping.add(stopping);
+    return stopping;
+  }
+
   async #connect(): Promise<Connection> {
     if (this.#stopped) throw offline();
     if (this.#boot) return this.#boot;
     if (this.#peer && this.status.online) return this.#peer;
     const onExit = (error: WebError) => {
+      if (peer instanceof Peer) void this.#trackStop(peer);
       if (this.#peer !== peer) return;
       this.#peer = undefined;
       this.capabilities = new Set();
@@ -315,18 +447,25 @@ export class Engine {
       try {
         peer = await launchSocket();
         this.#peer = peer;
+        if (this.#stopped) throw offline();
         const info = await peer.request("get_protocol_info", {}, 12_000);
+        if (this.#stopped) throw offline();
         if (info.mode !== "multi" || info.protocolVersion !== 1) {
           throw new WebError(503, "incompatible_engine", "需要支持多会话 RPC v1 的 OmO Native。");
         }
         await peer.request("set_client_info", { width: 96, capabilities: ["interactive_user", "question", "extension_events"] });
+        if (this.#stopped) throw offline();
         this.capabilities = new Set(array(info.capabilities));
         this.status = { online: true, version: typeof info.serverVersion === "string" ? info.serverVersion : undefined };
         this.onStatus(this.status);
         return peer;
       } catch (error) {
+        if (this.#peer === peer) {
+          this.#peer = undefined;
+          this.capabilities = new Set();
+        }
+        if (peer) await this.#trackStop(peer);
         if (!(error instanceof WebError)) throw error;
-        if (peer) await peer.stop();
         this.status = { online: false, error: error.message };
         this.onStatus(this.status);
         throw error;
@@ -339,8 +478,11 @@ export class Engine {
 
   async stop(): Promise<void> {
     this.#stopped = true;
+    const current = this.#peer;
+    if (current) await this.#trackStop(current);
     const boot = this.#boot;
     if (boot) await boot.then(() => undefined, () => undefined);
-    await this.#peer?.stop();
+    if (this.#peer && this.#peer !== current) await this.#trackStop(this.#peer);
+    if (this.#stopping.size) await Promise.allSettled(this.#stopping);
   }
 }

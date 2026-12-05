@@ -88,6 +88,44 @@ async function capture(browser: Bun.WebView, name: string): Promise<void> {
   if (evidence) await Bun.write(join(evidence, `${name}.png`), await browser.screenshot());
 }
 
+browserTest("late partial tool execution events cannot replace a settled card below a later reply", async () => {
+  await withWorkbench(1440, [{ id: "input", role: "user", content: "Run the check." }], async (browser, emit) => {
+    const tool = { toolCallId: "late-tool", toolName: "bash" };
+    emit({ type: "tool_execution_start", ...tool, args: { command: "printf fixture" } });
+    emit({ type: "tool_execution_end", ...tool, isError: false, result: { content: [text("Completed receipt")] } });
+    await waitFor(browser, `document.querySelector(".tool-details")?.dataset.state === "success"`);
+    emit({ type: "message_end", message: assistant(text("Final reply after the check.")) });
+    await waitFor(browser, `document.querySelector("#messages")?.innerText.includes("Final reply after the check.")`);
+    emit({ type: "tool_execution_update", ...tool, partialResult: { content: [text("Stale partial receipt")] } });
+    emit({ type: "tool_execution_update", ...tool, partialResult: { content: [] } });
+    emit({ type: "message_end", message: { id: "fence", role: "assistant", content: [text("Event delivery barrier.")] } });
+    await waitFor(browser, `document.querySelector("#messages")?.innerText.includes("Event delivery barrier.")`);
+    const card = await browser.evaluate(`(() => {
+      const node = document.querySelector(".tool-details");
+      const reply = [...document.querySelectorAll("#messages article")].find(el => el.innerText.includes("Final reply after the check."));
+      const follows = !!(node.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING);
+      return { state: node.dataset.state, beforeReply: follows, body: node.textContent };
+    })()`);
+    expect(card).toMatchObject({ state: "success", beforeReply: true, body: expect.stringContaining("Completed receipt") });
+  });
+});
+
+browserTest("a first-seen tool completion during settlement is rendered before the final reply", async () => {
+  await withWorkbench(1440, [{ id: "input", role: "user", content: "Run the check." }], async (browser, emit) => {
+    emit({ type: "agent_start" });
+    emit({ type: "message_end", message: { ...assistant(text("Final result.")), stopReason: "stop" } });
+    await waitFor(browser, `document.querySelector("#messages")?.innerText.includes("Final result.")`);
+    emit({ type: "tool_execution_end", toolCallId: "missing-start", toolName: "bash", isError: false,
+      result: { content: [text("Late completion.")] } });
+    await waitFor(browser, `!!document.querySelector(".tool-details")`);
+    expect(await browser.evaluate(`(() => {
+      const card = document.querySelector(".tool-details");
+      const final = [...document.querySelectorAll("#messages article")].find(el => el.innerText.includes("Final result."));
+      return !!(card.compareDocumentPosition(final) & Node.DOCUMENT_POSITION_FOLLOWING);
+    })()`)).toBe(true);
+  });
+});
+
 for (const width of [390, 1440]) browserTest(`File change evidence is lazy, exact and local at ${width}px`, async () => {
   const patch = "--- shown.txt\n+++ shown.txt\n@@ -1,2 +1,2 @@\n context\n-actual old\n+<img src=x onerror=alert(1)>\n";
   const submittedPatch = [

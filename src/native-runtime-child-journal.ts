@@ -1,9 +1,9 @@
 import { constants } from "node:fs";
-import type { Dirent } from "node:fs";
+import type { BigIntStats, Dirent } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { basename, dirname, join, resolve } from "node:path";
+import { posix, win32 } from "node:path";
 import { z } from "zod";
 import { clean, redactInline } from "./native-runtime-task-output.ts";
 import { pick, record, transcriptMessage } from "./protocol.ts";
@@ -53,9 +53,72 @@ const malformed = { status: "malformed" } as const;
 const stale = { status: "stale" } as const;
 const notFound = { status: "not_found" } as const;
 
-export function childProjectKey(cwd: string): string {
-  const hash = createHash("sha256").update(cwd).digest("hex").slice(0, 12);
-  const key = `${basename(cwd).replace(/[^\p{L}\p{N}._-]/gu, "_") || "root"}-${hash}`;
+export type ChildJournalPlatform = "win32" | "posix";
+
+const defaultPlatform: ChildJournalPlatform = process.platform === "win32" ? "win32" : "posix";
+const MAX_PATH_LENGTH = 4096;
+const displayControls = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+const deviceName = /^(?:CON|PRN|AUX|NUL|CLOCK\$|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])$/iu;
+const readOpenFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+
+function platformPath(platform: ChildJournalPlatform): typeof posix {
+  return platform === "win32" ? win32 : posix;
+}
+
+function validWindowsPart(part: string): boolean {
+  return !/[<>:"|?*]/u.test(part) && !/[. ]$/u.test(part) &&
+    !deviceName.test(part.split(".", 1)[0]?.trimEnd() ?? "");
+}
+
+function samePath(a: string, b: string, platform: ChildJournalPlatform = defaultPlatform): boolean {
+  if (platform === "win32") {
+    return a.length > 0 && b.length > 0 && a[0]?.toUpperCase() === b[0]?.toUpperCase() && a.slice(1) === b.slice(1);
+  }
+  return a === b;
+}
+
+export function resolveNativeAbsolutePath(input: string,
+  platform: ChildJournalPlatform = defaultPlatform): string | undefined {
+  if (input.length < 1 || input.length > MAX_PATH_LENGTH || displayControls.test(input)) return undefined;
+  if (input.startsWith("//") || input.startsWith("\\\\")) return undefined;
+  const p = platformPath(platform);
+  if (platform === "win32") {
+    if (!/^[A-Za-z]:[\\/]/u.test(input)) return undefined;
+    if (input.slice(2).includes(":")) return undefined;
+    for (const part of input.slice(3).split(/[\\/]/u)) {
+      if (!part) continue;
+      if (part === "." || part === ".." || !validWindowsPart(part)) return undefined;
+    }
+  } else {
+    if (!p.isAbsolute(input)) return undefined;
+    for (const part of input.split("/")) {
+      if (part === "." || part === "..") return undefined;
+    }
+  }
+  return p.resolve(input);
+}
+
+export function resolveContainedSessionPath(sessionsDir: string, declaredPath: string,
+  platform: ChildJournalPlatform = defaultPlatform): string | undefined {
+  const dir = resolveNativeAbsolutePath(sessionsDir, platform);
+  const candidate = resolveNativeAbsolutePath(declaredPath, platform);
+  if (!dir || !candidate) return undefined;
+  const p = platformPath(platform);
+  const candidateDir = p.dirname(candidate);
+  const candidateBase = p.basename(candidate);
+  if (!samePath(candidateDir, dir, platform)) return undefined;
+  if (!candidateBase.endsWith(".jsonl") || candidateBase === ".jsonl" ||
+      candidateBase.includes("/") || candidateBase.includes("\\")) {
+    return undefined;
+  }
+  return p.join(dir, candidateBase);
+}
+
+export function childProjectKey(cwd: string, platform: ChildJournalPlatform = defaultPlatform): string {
+  const p = platformPath(platform);
+  const normalized = p.isAbsolute(cwd) ? p.resolve(cwd) : cwd;
+  const hash = createHash("sha256").update(normalized).digest("hex").slice(0, 12);
+  const key = `${p.basename(normalized).replace(/[^\p{L}\p{N}._-]/gu, "_") || "root"}-${hash}`;
   return key;
 }
 
@@ -220,32 +283,75 @@ export function projectChildMessage(value: unknown): { row?: WireObject; filtere
   return { row, filtered };
 }
 
-async function isSafeDir(path: string): Promise<boolean> {
+type NodeIdentity = Pick<BigIntStats, "dev" | "ino" | "birthtimeNs" | "uid" | "mode">;
+type OpenedOwned = NodeIdentity & { readonly handle: FileHandle; readonly size: number };
+
+function sameNode(a: NodeIdentity, b: NodeIdentity): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs &&
+    a.uid === b.uid && a.mode === b.mode;
+}
+
+function ownedRegularFile(info: BigIntStats, cap: number): boolean {
+  if (!info.isFile() || info.isSymbolicLink() || info.ino === 0n || info.nlink !== 1n) return false;
+  if (process.getuid && info.uid !== BigInt(process.getuid())) return false;
+  if (info.size < 0n || info.size > BigInt(cap)) return false;
+  return true;
+}
+
+async function isSafeDir(path: string, platform: ChildJournalPlatform = defaultPlatform): Promise<boolean> {
   try {
-    const info = await lstat(path);
-    return info.isDirectory() && !info.isSymbolicLink();
+    const before = await lstat(path, { bigint: true });
+    if (!before.isDirectory() || before.isSymbolicLink() || before.ino === 0n) return false;
+    const canonical = await realpath(path);
+    if (!samePath(canonical, path, platform)) return false;
+    const after = await lstat(path, { bigint: true });
+    return after.isDirectory() && !after.isSymbolicLink() && sameNode(before, after);
   } catch { return false; }
 }
 
-async function openOwned(path: string, cap: number): Promise<{ handle: FileHandle; size: number; dev: number; ino: number } | { missing: true } | { unsafe: true }> {
+async function openOwned(path: string, cap: number,
+  platform: ChildJournalPlatform = defaultPlatform): Promise<OpenedOwned | { missing: true } | { unsafe: true }> {
   let handle: FileHandle | undefined;
   try {
-    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const info = await handle.stat();
-    if (!info.isFile() || info.nlink !== 1 || (process.getuid && info.uid !== process.getuid())) {
+    const before = await lstat(path, { bigint: true });
+    if (!ownedRegularFile(before, cap)) return { unsafe: true };
+    const canonicalBefore = await realpath(path);
+    if (!samePath(canonicalBefore, path, platform)) return { unsafe: true };
+    handle = await open(path, readOpenFlags);
+    const info = await handle.stat({ bigint: true });
+    if (!ownedRegularFile(info, cap) || !sameNode(before, info) || info.size < before.size) {
       await handle.close().catch(() => undefined);
       return { unsafe: true };
     }
-    if (info.size > cap) { await handle.close().catch(() => undefined); return { unsafe: true }; }
     if (process.platform === "linux") {
       const target = await realpath(`/proc/self/fd/${handle.fd}`).catch(() => undefined);
       if (target !== path) { await handle.close().catch(() => undefined); return { unsafe: true }; }
     }
-    return { handle, size: info.size, dev: info.dev, ino: info.ino };
+    const [after, canonicalAfter] = await Promise.all([
+      lstat(path, { bigint: true }).catch(() => undefined),
+      realpath(path).catch(() => undefined),
+    ]);
+    if (!after || !canonicalAfter || !ownedRegularFile(after, cap) || !sameNode(info, after) ||
+        !samePath(canonicalAfter, path, platform)) {
+      await handle.close().catch(() => undefined);
+      return { unsafe: true };
+    }
+    return {
+      handle,
+      size: Number(info.size),
+      dev: info.dev,
+      ino: info.ino,
+      birthtimeNs: info.birthtimeNs,
+      uid: info.uid,
+      mode: info.mode,
+    };
   } catch (error: unknown) {
     await handle?.close().catch(() => undefined);
-    if (error instanceof Error && (error as NodeJS.ErrnoException).code === "ENOENT") return { missing: true };
-    if (error instanceof Error && (error as NodeJS.ErrnoException).code === "ELOOP") return { unsafe: true };
+    if (error instanceof Error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return { missing: true };
+      if (code === "ELOOP" || code === "ENOTDIR" || code === "EISDIR") return { unsafe: true };
+    }
     throw error;
   }
 }
@@ -282,35 +388,37 @@ type Input = {
 
 export async function readChildTranscriptPage(input: Input): Promise<ChildTranscriptPage | ChildTranscriptFailure> {
   const { cwd, parentSessionId, taskId, taskStatus, sign } = input;
+  const platform = defaultPlatform;
+  const p = platformPath(platform);
+  const normalizedCwd = resolveNativeAbsolutePath(cwd, platform);
   // cwd is the parent session cwd: it keys the project bucket only. The
   // child header cwd is proved via spawn_spec (see task record read).
   if (!TASK_ID.test(taskId) || !parentSessionId || parentSessionId.length > 256 || parentSessionId.includes("/") ||
-    parentSessionId.includes("\\") || !cwd || !resolve(cwd).startsWith("/") ) {
+    parentSessionId.includes("\\") || !normalizedCwd) {
     return malformed;
   }
   if (input.agentDir === undefined) return structuredAbsent;
-  const agentDirRaw = input.agentDir;
-  if (!resolve(agentDirRaw).startsWith("/")) return structuredAbsent;
-  const agentDir = resolve(agentDirRaw);
+  const agentDir = resolveNativeAbsolutePath(input.agentDir, platform);
+  if (!agentDir) return structuredAbsent;
   if (input.verifyWorkspace) await input.verifyWorkspace();
 
   let agentCanonical: string;
   try {
     agentCanonical = await realpath(agentDir);
   } catch { return structuredAbsent; }
-  if (agentCanonical !== agentDir) return structuredAbsent;
-  if (!await isSafeDir(agentCanonical)) return structuredAbsent;
+  if (!samePath(agentCanonical, agentDir, platform)) return structuredAbsent;
+  if (!await isSafeDir(agentCanonical, platform)) return structuredAbsent;
 
-  const bucket = childProjectKey(cwd);
-  const store = join(agentCanonical, "projects", bucket, "senpi-task");
-  if (!await isSafeDir(join(agentCanonical, "projects"))) return structuredAbsent;
-  if (!await isSafeDir(join(agentCanonical, "projects", bucket))) return structuredAbsent;
-  if (!await isSafeDir(store)) return structuredAbsent;
-  const tasksDir = join(store, "tasks");
-  if (!await isSafeDir(tasksDir)) return structuredAbsent;
+  const bucket = childProjectKey(normalizedCwd, platform);
+  const store = p.join(agentCanonical, "projects", bucket, "senpi-task");
+  if (!await isSafeDir(p.join(agentCanonical, "projects"), platform)) return structuredAbsent;
+  if (!await isSafeDir(p.join(agentCanonical, "projects", bucket), platform)) return structuredAbsent;
+  if (!await isSafeDir(store, platform)) return structuredAbsent;
+  const tasksDir = p.join(store, "tasks");
+  if (!await isSafeDir(tasksDir, platform)) return structuredAbsent;
 
-  const taskPath = join(tasksDir, `${taskId}.json`);
-  const taskOpened = await openOwned(taskPath, TASK_FILE_CAP);
+  const taskPath = p.join(tasksDir, `${taskId}.json`);
+  const taskOpened = await openOwned(taskPath, TASK_FILE_CAP, platform);
   if ("missing" in taskOpened) return structuredAbsent;
   if ("unsafe" in taskOpened) return ownershipChanged;
   let childSessionId: string;
@@ -336,8 +444,9 @@ export async function readChildTranscriptPage(input: Input): Promise<ChildTransc
     // record only; never the spawn prompt or other task fields.
     const spawnSpec = record(row.spawn_spec);
     if (typeof spawnSpec.cwd === "string" && spawnSpec.cwd) {
-      if (!resolve(spawnSpec.cwd).startsWith("/")) return malformed;
-      expectedChildCwd = spawnSpec.cwd;
+      const normalizedSpawnCwd = resolveNativeAbsolutePath(spawnSpec.cwd, platform);
+      if (!normalizedSpawnCwd) return malformed;
+      expectedChildCwd = normalizedSpawnCwd;
     } else if (row.spawn_spec !== undefined) {
       return malformed;
     }
@@ -351,11 +460,11 @@ export async function readChildTranscriptPage(input: Input): Promise<ChildTransc
     await taskOpened.handle.close().catch(() => undefined);
   }
 
-  const sessionsDir = join(store, "children", taskId, "sessions", taskId);
-  if (!await isSafeDir(join(store, "children")) ||
-    !await isSafeDir(join(store, "children", taskId)) ||
-    !await isSafeDir(join(store, "children", taskId, "sessions")) ||
-    !await isSafeDir(sessionsDir)) {
+  const sessionsDir = p.join(store, "children", taskId, "sessions", taskId);
+  if (!await isSafeDir(p.join(store, "children"), platform) ||
+    !await isSafeDir(p.join(store, "children", taskId), platform) ||
+    !await isSafeDir(p.join(store, "children", taskId, "sessions"), platform) ||
+    !await isSafeDir(sessionsDir, platform)) {
     try { await lstat(sessionsDir); } catch { return structuredAbsent; }
     return ownershipChanged;
   }
@@ -367,8 +476,9 @@ export async function readChildTranscriptPage(input: Input): Promise<ChildTransc
   const immediateJsonl: string[] = [];
   for (const entry of dirents) {
     if (!entry.isFile() || entry.isSymbolicLink()) continue;
-    if (!entry.name.endsWith(".jsonl")) continue;
+    if (!entry.name.endsWith(".jsonl") || entry.name === ".jsonl") continue;
     if (/[/\\]/.test(entry.name)) continue;
+    if (platform === "win32" && !validWindowsPart(entry.name)) continue;
     immediateJsonl.push(entry.name);
     if (!entry.name.endsWith(`_${childSessionId}.jsonl`)) continue;
     const stem = entry.name.slice(0, -`_${childSessionId}.jsonl`.length);
@@ -376,10 +486,11 @@ export async function readChildTranscriptPage(input: Input): Promise<ChildTransc
     suffixEntries.push(entry.name);
   }
   let journalPath: string | undefined;
-  const expectedCwdForSelect = expectedChildCwd ?? cwd;
+  const expectedCwdForSelect = expectedChildCwd ?? normalizedCwd;
   const headerMatches = (headerRow: WireObject): boolean => {
     if (headerRow.type !== "session" || headerRow.version !== 3) return false;
-    if (headerRow.id !== childSessionId || headerRow.cwd !== expectedCwdForSelect) return false;
+    if (headerRow.id !== childSessionId) return false;
+    if (typeof headerRow.cwd !== "string" || !samePath(headerRow.cwd, expectedCwdForSelect, platform)) return false;
     const spawnedBy = record(headerRow.spawnedBy);
     if (spawnedBy.parentSessionId !== parentSessionId || spawnedBy.taskId !== taskId) return false;
     if (typeof spawnedBy.rootSessionId !== "string" || !spawnedBy.rootSessionId) return false;
@@ -387,18 +498,11 @@ export async function readChildTranscriptPage(input: Input): Promise<ChildTransc
     return true;
   };
   if (suffixEntries.length === 1) {
-    journalPath = join(sessionsDir, suffixEntries[0] as string);
+    journalPath = p.join(sessionsDir, suffixEntries[0] as string);
   } else if (suffixEntries.length > 1) {
     return malformed;
   } else if (declaredSessionPath !== undefined) {
-    const candidate = resolve(declaredSessionPath);
-    const candidateDir = dirname(candidate);
-    const candidateBase = basename(candidate);
-    const contained = candidate.startsWith("/") && candidateDir === resolve(sessionsDir) &&
-      candidateBase.endsWith(".jsonl") && !candidateBase.includes("/") && !candidateBase.includes("\\");
-    if (contained) {
-      journalPath = candidate;
-    }
+    journalPath = resolveContainedSessionPath(sessionsDir, declaredSessionPath, platform);
   }
   if (journalPath === undefined) {
     // Filename suffix is not reliable (observed). Scan headers boundedly.
@@ -406,8 +510,8 @@ export async function readChildTranscriptPage(input: Input): Promise<ChildTransc
     if (immediateJsonl.length > 32) return malformed;
     const matches: string[] = [];
     for (const name of immediateJsonl) {
-      const path = join(sessionsDir, name);
-      const opened = await openOwned(path, MAX_FILE_BYTES);
+      const path = p.join(sessionsDir, name);
+      const opened = await openOwned(path, MAX_FILE_BYTES, platform);
       if ("handle" in opened) {
         try {
           if (opened.size > 0) {
@@ -433,7 +537,7 @@ export async function readChildTranscriptPage(input: Input): Promise<ChildTransc
 
   if (input.verifyWorkspace) await input.verifyWorkspace();
 
-  const journalOpened = await openOwned(journalPath, MAX_FILE_BYTES);
+  const journalOpened = await openOwned(journalPath, MAX_FILE_BYTES, platform);
   if ("missing" in journalOpened) return structuredAbsent;
   if ("unsafe" in journalOpened) return ownershipChanged;
   const { handle } = journalOpened;
@@ -450,8 +554,8 @@ export async function readChildTranscriptPage(input: Input): Promise<ChildTransc
     const headerRow = record(header);
     if (headerRow.type !== "session" || headerRow.version !== 3) return malformed;
     if (headerRow.id !== childSessionId) return ownershipChanged;
-    const expectedCwd = expectedChildCwd ?? cwd;
-    if (headerRow.cwd !== expectedCwd) return ownershipChanged;
+    const expectedCwd = expectedChildCwd ?? normalizedCwd;
+    if (typeof headerRow.cwd !== "string" || !samePath(headerRow.cwd, expectedCwd, platform)) return ownershipChanged;
     const spawnedBy = record(headerRow.spawnedBy);
     if (spawnedBy.parentSessionId !== parentSessionId || spawnedBy.taskId !== taskId) return ownershipChanged;
     if (expectedRootSessionId !== undefined && spawnedBy.rootSessionId !== expectedRootSessionId) return ownershipChanged;
@@ -582,12 +686,24 @@ export async function readChildTranscriptPage(input: Input): Promise<ChildTransc
       }
     }
 
-    // Re-verify generation after reading: replacement/truncation invalidates.
-    const after = await handle.stat();
-    if (after.dev !== journalOpened.dev || after.ino !== journalOpened.ino || after.size < snapshotSize) return stale;
+    // Re-verify generation after reading: replacement/truncation/relink invalidates.
+    const after = await handle.stat({ bigint: true });
+    if (!after.isFile() || after.nlink !== 1n || !sameNode(journalOpened, after) ||
+        after.size < BigInt(snapshotSize)) {
+      return stale;
+    }
     if (process.platform === "linux") {
       const target = await realpath(`/proc/self/fd/${handle.fd}`).catch(() => undefined);
       if (target !== journalPath) return stale;
+    }
+    const [pathAfter, canonicalAfter] = await Promise.all([
+      lstat(journalPath, { bigint: true }).catch(() => undefined),
+      realpath(journalPath).catch(() => undefined),
+    ]);
+    if (!pathAfter || !canonicalAfter || !pathAfter.isFile() || pathAfter.isSymbolicLink() ||
+        pathAfter.nlink !== 1n || !sameNode(journalOpened, pathAfter) ||
+        !samePath(canonicalAfter, journalPath, platform)) {
+      return stale;
     }
 
     let next: string | undefined;

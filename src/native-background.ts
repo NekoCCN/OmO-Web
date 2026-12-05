@@ -5,7 +5,7 @@ import type { RuntimeInactiveReason, RuntimeReadScope } from "./native-runtime.t
 import { WebError } from "./protocol.ts";
 import { TERMINAL_LOG_LIMIT } from "./protocol.ts";
 import type { BackgroundAge, MonitorEnded, MonitorSnapshot, ShellSnapshot, WireObject } from "./protocol.ts";
-import { shellSnapshot } from "./protocol.ts";
+import { monitorEnded, monitorState, shellSnapshot } from "./protocol.ts";
 
 /**
  * Bounded, session-owned background backend.
@@ -16,7 +16,7 @@ import { shellSnapshot } from "./protocol.ts";
  * `withinBinding` re-checks `get_state` (session id, cwd, session file,
  * archived) before and after the extension request.
  *
- * Shell roster is the bundled observer's fixed read
+ * Shell and monitor rosters use the bundled observer's fixed read
  * `omo.terminal.background.get` (contract §8.4): the terminal builtin emits
  * `wake_source_state` only in-process, the read-only observer forwards it
  * and serves the cached roster on demand. The read is own-binding
@@ -76,10 +76,8 @@ export type BackgroundCaches = {
   readonly shellRoster?: () => ShellSnapshot | undefined;
 };
 
-// Monitor roster is a change-only extension-event snapshot, not an RPC: the
-// terminal builtin emits `terminal_monitor_state` on every set change but no
-// current snapshot on subscribe. `undefined` (no snapshot received on this
-// live binding) is therefore distinct from a confirmed empty roster.
+// A routed event or the local observer can prove a snapshot. No snapshot
+// received on this binding is distinct from a confirmed empty roster.
 const MONITORS_NO_SNAPSHOT = { status: "unavailable", reason: "no_snapshot" } as const;
 const ENDED_NO_SNAPSHOT = { status: "unavailable", reason: "no_snapshot" } as const;
 const SHELL_NO_SNAPSHOT = { status: "unavailable", reason: "no_snapshot" } as const;
@@ -96,11 +94,20 @@ function readShell(caches: BackgroundCaches | undefined,
     truncated: roster.truncated, age: (caches?.shell?.() ?? []).slice(-TERMINAL_LOG_LIMIT) };
 }
 
-function projectRoster(raw: WireObject): { readonly roster: ShellSnapshot | undefined } | BackgroundFailure {
+type ObserverView = {
+  readonly roster?: ShellSnapshot;
+  readonly monitor?: MonitorSnapshot;
+  readonly ended?: readonly MonitorEnded[];
+};
+
+function projectRoster(raw: WireObject): ObserverView | BackgroundFailure {
   if (raw.status === "no_snapshot") return { roster: undefined };
   if (raw.status === "ok") {
     const roster = shellSnapshot(raw);
-    return roster === undefined ? { status: "malformed" } : { roster };
+    const monitor = monitorState(raw.monitor, true);
+    const ended = Array.isArray(raw.ended) && raw.ended.length <= TERMINAL_LOG_LIMIT ? raw.ended.map(monitorEnded) : undefined;
+    const provedEnded = ended?.every(row => row !== undefined) ? ended : undefined;
+    return roster || monitor || provedEnded ? { roster, monitor, ended: provedEnded } : { status: "malformed" };
   }
   return { status: "malformed" };
 }
@@ -125,15 +132,17 @@ export async function readBackground(scope: RuntimeReadScope | RuntimeInactiveRe
   if ("status" in result || tasks.status === "ownership_changed") {
     return { tasks, monitors: MONITORS_NO_SNAPSHOT, ended: ENDED_NO_SNAPSHOT, shell: SHELL_NO_SNAPSHOT };
   }
-  const snapshot = caches?.monitors?.();
+  const roster = result.shell;
+  const observed = "status" in roster ? undefined : roster;
+  const snapshot = observed?.monitor ?? caches?.monitors?.();
   const view: MonitorView = snapshot === undefined ? MONITORS_NO_SNAPSHOT : {
     status: "ok", activeCount: snapshot.activeCount, monitors: snapshot.monitors,
     truncated: snapshot.truncated,
   };
-  const roster = result.shell;
   const shell = "status" in roster && roster.status !== "unavailable" ? SHELL_NO_SNAPSHOT
-    : readShell(caches, ("roster" in roster ? roster.roster : undefined) ?? caches?.shellRoster?.());
-  return { tasks, monitors: view, ended: readEnded(caches), shell };
+    : readShell(caches, observed?.roster ?? caches?.shellRoster?.());
+  return { tasks, monitors: view,
+    ended: observed?.ended === undefined ? readEnded(caches) : { status: "ok", ended: observed.ended }, shell };
 }
 
 const sessionChanged = () => new WebError(409, "session_changed", "会话连接已切换，请重新读取。");

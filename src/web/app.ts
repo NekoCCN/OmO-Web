@@ -15,6 +15,7 @@ import { renderCapabilities, renderLocalCompatibility } from "./capabilities.ts"
 import { canShowSnapshot, renderJournal, renderRuntimePane, runtimeTaskIndex } from "./runtime-summary.ts";
 import type { DagRuntimeOptions } from "./runtime-summary.ts";
 import { createTaskOutput } from "./task-output.ts";
+import { forgetComposerDraft, restoreComposerDraft, saveComposerDraft } from "./composer-drafts.ts";
 import { floatingTaskReader } from "./task-reader.ts";
 import { createTaskControls } from "./task-controls.ts";
 import { focusExecution, revealDagNode } from "./dag-readout.ts";
@@ -381,7 +382,7 @@ function enterBranch(session: Session, editorText: string, source: BranchSource)
 function draftFor(id: string): Draft {
   let draft = drafts.get(id);
   if (!draft) {
-    draft = { text: "", mode: "prompt", images: [], reading: 0, error: "", commandMode: false, commandText: "", commandError: "" };
+    draft = { text: restoreComposerDraft(id), mode: "prompt", images: [], reading: 0, error: "", commandMode: false, commandText: "", commandError: "" };
     drafts.set(id, draft);
   }
   return draft;
@@ -1450,7 +1451,7 @@ function updateHistory(view: View, page: ReturnType<typeof readPage>): void {
   view.history = history;
 }
 
-async function snapshot(view: View, bottom = false, reconnect = false): Promise<number | undefined> {
+async function snapshot(view: View, bottom = false, reconnect = false, retryRefresh = false): Promise<number | undefined> {
   if (view !== current) return;
   const release = releases.get(view.session.id);
   const requiresManualResume = release?.status === "released" || release?.status === "uncertain";
@@ -1589,6 +1590,10 @@ async function snapshot(view: View, bottom = false, reconnect = false): Promise<
     if (current !== view || ticket !== view.sync || releases.get(view.session.id) !== release) return;
     if (sessionTransitionPending(view.session.id)) return;
     if (reconnect) throw error;
+    if (retryRefresh && !view.running && view.status === "ready" && view.session.active && retryableRead(error)) {
+      scheduleSnapshot(view, true);
+      return;
+    }
     if (view.status !== "ready" || !view.session.active) {
       view.status = "failed";
       view.error = errorText(error);
@@ -1752,7 +1757,7 @@ function updateMessage(view: View, event: Wire, type: string): void {
   }
 }
 
-function scheduleSnapshot(view: View): void {
+function scheduleSnapshot(view: View, retry = false): void {
   if (current !== view) return;
   clearTimeout(refreshTimer);
   refreshTimer = window.setTimeout(() => {
@@ -1760,8 +1765,8 @@ function scheduleSnapshot(view: View): void {
         sessionTransitionPending(view.session.id)) return;
     if (view.transcriptRefresh && view.running && !view.stateRefresh) return;
     if (view.pendingSnapshot) { view.refreshScheduled = true; return; }
-    void snapshot(view);
-  }, 120);
+    void snapshot(view, false, false, !retry);
+  }, retry ? 500 : 120);
 }
 
 function applyRequestChange(requests: Map<string, Wire>, change: RequestChange): void {
@@ -1910,10 +1915,22 @@ function onEvent(event: Wire): void {
       const id = str(event.toolCallId);
       if (!id) break;
       const old = view.tools.get(id);
+      if (old && old.stage !== "running" && type !== "tool_execution_end") return;
       const result = object(event.result ?? event.partialResult);
+      let afterMessage = old?.afterMessage ?? null;
+      if (!old) {
+        const latest = view.messages.findLastIndex(({ message }) => message.role !== "toolResult");
+        const tail = view.messages[latest];
+        // With no earlier start or visible call, a late completion belongs
+        // before the just-finished reply, not at the end of the next turn.
+        afterMessage = type === "tool_execution_end" && tail?.message.role === "assistant" &&
+          tail.message.stopReason === "stop" && view.liveMessageKeys.has(tail.key)
+          ? view.messages.findLast(({ message }, index) => index < latest && message.role !== "toolResult")?.key ?? null
+          : tail?.key ?? null;
+      }
       view.tools.set(id, {
         id, name: str(event.toolName) || old?.name || "", args: event.args ?? old?.args, output: result.content ?? old?.output,
-        afterMessage: old ? old.afterMessage : view.messages.findLast(({ message }) => message.role !== "toolResult")?.key ?? null,
+        afterMessage,
         stage: event.isError === true ? "error" : type === "tool_execution_end" ? "done" : "running",
       });
       if (type === "tool_execution_end" && event.isError !== true && /^(?:todo|todowrite)$/u.test(str(event.toolName) || old?.name || "")) {
@@ -2144,6 +2161,8 @@ async function sendPrompt(): Promise<void> {
   const clientMessageId = old && old.text === text && old.mode === selectedMode && old.turn === turn && old.imageList === images
     ? old.id : newClientMessageId();
   draft.admission = { id: clientMessageId, text, mode: selectedMode, turn, imageList: images };
+  // Keep uncertain submissions in memory only; a reload is not a send retry.
+  forgetComposerDraft(id, text);
   draft.error = "";
   sending.add(id);
   renderView();
@@ -3764,6 +3783,7 @@ function listen(): void {
       draft.commandError = "";
     } else {
       draft.text = prompt.value;
+      saveComposerDraft(current.session.id, draft.text);
       draft.error = "";
     }
     renderView();

@@ -9,6 +9,7 @@ import type { WireObject } from "./protocol.ts";
 import type { BranchSource } from "./session-branches.ts";
 import { WorkspaceAccess } from "./workspace-access.ts";
 import { moveWindowsJournal, windowsJournalMoveSupported } from "./windows-journal-move.ts";
+import { historyProfileStore } from "./cli-history-profile.ts";
 import { fileStamp, hasFsCode, historyStoreKey, nodeKey, owned, ownedDirectory,
   sessionDirName, validHistoryId as validId } from "./cli-history-identity.ts";
 
@@ -60,7 +61,7 @@ export type CliSessionDetail = {
 };
 
 type HistoryDirectory = { readonly root: string; readonly workspaceKey?: string };
-type FileRef = HistoryDirectory & { readonly path: string; readonly bucketKey?: string };
+type FileRef = HistoryDirectory & { readonly path: string; readonly bucketKey?: string; readonly profileKey?: string };
 export type ScopedBranchSource = BranchSource & { readonly workspaceKey?: string };
 type JournalSelection = { readonly path: string; readonly stamp: string; readonly bucketKey: string;
   readonly profileKey?: string };
@@ -205,14 +206,26 @@ export class CliHistory {
         const name = "entries" in summary ? nameOf(summary.entries, cwd) : summary.name;
         const path = candidate.file.path;
         const stamp = candidate.stamp;
-        const { bucketKey } = candidate.file;
-        const journal = stamp !== undefined && bucketKey !== undefined && fileStamp(await lstat(path, { bigint: true })) === stamp
-          ? { path, stamp, bucketKey } : undefined;
+        const { bucketKey, profileKey } = candidate.file;
+        const journal = stamp !== undefined && bucketKey !== undefined && profileKey !== undefined &&
+          fileStamp(await lstat(path, { bigint: true })) === stamp
+          ? { path, stamp, bucketKey, profileKey } : undefined;
         sessions.push({ id: sessionId, name, cwd, updatedAt, nativeSessionId: sessionId,
           ...(journal === undefined ? {} : { journal }),
           ...(candidate.file.workspaceKey === undefined ? {} : { workspaceKey: candidate.file.workspaceKey }) });
       } catch {
         continue;
+      }
+    }
+    if (scope !== undefined && scanned.profileKey !== undefined && scanned.bucket !== undefined) {
+      const currentProfile = (await historyProfileStore(this.#agentDir))?.profileKey;
+      const currentBucket = await lstat(scanned.bucket.path, { bigint: true }).then(info =>
+        info.isDirectory() ? nodeKey(info) : undefined, () => undefined);
+      if (currentProfile !== scanned.profileKey || currentBucket !== scanned.bucket.key) {
+        for (let i = 0; i < sessions.length; i++) {
+          const { journal: _dropped, ...rest } = sessions[i]!;
+          sessions[i] = rest;
+        }
       }
     }
     sessions.sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -339,7 +352,8 @@ export class CliHistory {
       (file.workspaceKey !== undefined && await this.#workspaces.exact(file.root) === file.workspaceKey);
   }
 
-  async #scan(scope?: HistoryDirectory): Promise<{ available: boolean; files: FileRef[] }> {
+  async #scan(scope?: HistoryDirectory): Promise<{ available: boolean; files: FileRef[]; profileKey?: string;
+    bucket?: { readonly path: string; readonly key: string } }> {
     if (this.#agentDir === undefined) return { available: false, files: [] };
     const base = join(this.#agentDir, "sessions");
     try {
@@ -347,7 +361,10 @@ export class CliHistory {
     } catch {
       return { available: false, files: [] };
     }
+    const store = scope === undefined ? undefined : await historyProfileStore(this.#agentDir);
     const files: FileRef[] = [];
+    let verifiedProfileKey: string | undefined;
+    let verifiedBucket: { readonly path: string; readonly key: string } | undefined;
     const roots = await (scope === undefined || !(this.#workspaces instanceof WorkspaceAccess) ? this.#rootsList() : [scope.root]);
     for (const root of roots) {
       if (scope !== undefined && root !== scope.root) continue;
@@ -360,17 +377,29 @@ export class CliHistory {
         if (!bucket.isDirectory()) continue;
         const bucketKey = scope === undefined ? undefined : nodeKey(bucket);
         const dirents = await readdir(dir, { withFileTypes: true });
+        const profileKey = store !== undefined && bucket.ino !== 0n && bucket.dev === store.base.info.dev &&
+          (process.platform !== "linux" || ownedDirectory(bucket)) &&
+          (await historyProfileStore(this.#agentDir))?.profileKey === store.profileKey &&
+          nodeKey(await lstat(dir, { bigint: true })) === bucketKey
+          ? store.profileKey : undefined;
+        if (profileKey !== undefined && bucketKey !== undefined) {
+          verifiedProfileKey = profileKey;
+          verifiedBucket = { path: dir, key: bucketKey };
+        }
         const names = dirents.filter(entry => entry.isFile() && entry.name.endsWith(".jsonl")).map(entry => entry.name);
         names.sort();
         for (const name of names.slice(0, CLI_HISTORY_LIMITS.maxFilesPerDir)) {
           files.push({ root, path: join(dir, name), ...(workspaceKey === undefined ? {} : { workspaceKey }),
-            ...(bucketKey === undefined ? {} : { bucketKey }) });
+            ...(bucketKey === undefined ? {} : { bucketKey }),
+            ...(profileKey === undefined ? {} : { profileKey }) });
         }
       } catch {
         continue;
       }
     }
-    return { available: true, files };
+    return { available: true, files,
+      ...(verifiedProfileKey === undefined ? {} : { profileKey: verifiedProfileKey }),
+      ...(verifiedBucket === undefined ? {} : { bucket: verifiedBucket }) };
   }
 
   async #headerOf(path: string): Promise<{ sessionId: string; cwd: string } | undefined> {

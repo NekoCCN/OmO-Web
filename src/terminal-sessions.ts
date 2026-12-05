@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { HistoryOwner } from "./cli-history.ts";
 import { WebError } from "./protocol.ts";
 import type { WireObject } from "./protocol.ts";
-import { discoverTerminalRegistry, registeredTerminal, verifiedRpcHostRegistration } from "./terminal-registry.ts";
+import { captureWindowsTerminalOwners, discoverTerminalRegistry, registeredTerminal, verifiedRpcHostRegistration, verifyVacantTerminalRegistry } from "./terminal-registry.ts";
 import type { TerminalEndpoint, TerminalRegistry } from "./terminal-registry.ts";
 import {
   admissionReply, attachReply, canonicalDirectory, displayText, interruptReply, isAssistant, leafReply, parse,
@@ -160,6 +160,54 @@ export class TerminalSessions {
     const registry = await discoverTerminalRegistry(this.#agentDir);
     const owners: HistoryOwner[] = [...this.#attachments.values()].map(slot => ({ nativeId: slot.candidate.sessionId }));
     if (!registry) {
+      // Windows uses a separate ACL and pipe proof, not POSIX mode bits.
+      if (process.platform === "win32") {
+        const vacant = await verifyVacantTerminalRegistry(this.#agentDir);
+        if (this.#stopped) return failed("stopped");
+        if (vacant) return { owners, cause: "ok" };
+        const deadline = AbortSignal.timeout(PROBE_MS);
+        const snapshot = await captureWindowsTerminalOwners(this.#agentDir, deadline);
+        if (!snapshot) return failed(deadline.aborted ? "probe-expired" : "registration-unverified");
+        const readOwner = async ({ endpoint, secret }: (typeof snapshot.terminals)[number]): Promise<HistoryOwnersCause> => {
+          if (this.#stopped || deadline.aborted) return "probe-expired";
+          const peer = new TerminalPeer(endpoint.socket, () => {}, () => { this.#peers.delete(peer); });
+          const cancel = () => peer.close();
+          this.#peers.add(peer);
+          deadline.addEventListener("abort", cancel, { once: true });
+          try {
+            await peer.connected();
+            if (deadline.aborted || this.#stopped) return "probe-expired";
+            if (!await snapshot.unchanged()) return "registry-changed";
+            if (deadline.aborted || this.#stopped) return "probe-expired";
+            peer.authenticate(secret);
+            const info = parse(ownerProtocol, await peer.request({ type: "get_protocol_info", observe: true }));
+            if (info.instanceId !== endpoint.instance) return "terminal-mismatch";
+            const { sessions: [row] } = parse(ownerListing, await peer.request({ type: "list_sessions", observe: true }));
+            if ((row.durableSessionId && row.durableSessionId !== row.sessionId) || peer.closed) return "terminal-mismatch";
+            owners.push({ nativeId: row.sessionId, path: row.sessionPath });
+            return "ok";
+          } catch (error) {
+            if (!(error instanceof WebError)) throw error;
+            return error.code === "terminal_protocol" ? "terminal-protocol" : "terminal-unreachable";
+          } finally {
+            deadline.removeEventListener("abort", cancel);
+            peer.close();
+          }
+        };
+        const proofs = await Promise.all(Array.from({ length: PROBE_LANES }, async (_, lane) => {
+          for (let index = lane; index < snapshot.terminals.length; index += PROBE_LANES) {
+            const terminal = snapshot.terminals[index];
+            if (!terminal) return "registration-unverified" as const;
+            const proof = await readOwner(terminal);
+            if (proof !== "ok") return proof;
+          }
+          return "ok" as const;
+        }));
+        const failure = proofs.find(proof => proof !== "ok");
+        if (failure) return failed(failure);
+        if (this.#stopped) return failed("stopped");
+        return await snapshot.unchanged() ? { owners, cause: "ok" } : failed("registry-changed");
+      }
       try { await lstat(resolve(this.#agentDir, "rpc-host-daemon")); }
       catch (error) {
         if (!(error instanceof Error) || !("code" in error)) throw error;

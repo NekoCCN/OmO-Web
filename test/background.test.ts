@@ -337,6 +337,19 @@ test("a malformed subagent roster does not hide a verified Shell roster", async 
   });
 });
 
+test("recovers the session Shell roster from Native replay without an observer snapshot", async () => {
+  await usingApp("select-shell-native-replay", async ({ app, cwd }) => {
+    const { base } = await createSession(app, cwd);
+    const body = await (await fetch(base)).text();
+    expect(backgroundView.parse(JSON.parse(body)).shell).toEqual({
+      status: "ok", activeCount: 1, truncated: false, age: [],
+      sessions: [{ id: "bash_7", description: "Recovered Shell", startedAtMs: 1_710_000_000_000 }],
+    });
+    expect(body).not.toContain("PRIVATE-WAKE-SOURCE");
+    expect(body).not.toContain("command");
+  });
+});
+
 test("invalid and duplicate monitor rows are rejected atomically, never as empty", async () => {
   await usingApp("select-monitor-invalid", async ({ app, cwd }) => {
     const { base } = await createSession(app, cwd);

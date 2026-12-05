@@ -1,15 +1,19 @@
 import { expect, onTestFinished, test } from "bun:test";
-import { appendFile, link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { appendFile, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLI_HISTORY_LIMITS, sessionDirName } from "../src/cli-history.ts";
+import { CLI_HISTORY_LIMITS, CliHistory, historyQuarantineSupported, quarantineCliHistory, sessionDirName } from "../src/cli-history.ts";
+import { historyStoreKey, nodeKey } from "../src/cli-history-identity.ts";
 import { startApp } from "../src/server.ts";
+import { WorkspaceAccess } from "../src/workspace-access.ts";
 import { addRpcHostRegistration, terminalFixture } from "./terminal-socket-fixture.ts";
 
 const route = "/api/cli-history/delete";
 const engine = fileURLToPath(new URL("./session-handoff-engine-fixture.ts", import.meta.url));
 const linux = test.skipIf(process.platform !== "linux");
+const windows = test.skipIf(process.platform !== "win32");
 const line = (value: unknown) => `${JSON.stringify(value)}\n`;
 
 async function fixture(terminal?: Awaited<ReturnType<typeof terminalFixture>>) {
@@ -400,3 +404,161 @@ linux("simultaneous Web resume and deletion cannot both succeed on the same sour
     expect(await Bun.file(source.path).exists()).toBe(false);
   }
 });
+
+test("scoped listing binds delete rows to verified profile identity without breaking Linux workspace pinning", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "omo-history-profile-key-")));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const profile = join(root, "profile");
+  const base = join(profile, "sessions");
+  const cwd = join(root, "work");
+  const bucket = join(base, sessionDirName(cwd));
+  await Promise.all([cwd, bucket].map(path => mkdir(path, { recursive: true, mode: 0o700 })));
+  const nativeId = crypto.randomUUID();
+  const journalPath = join(bucket, "scoped.jsonl");
+  const bytes = Buffer.from(line({ type: "session", version: 3, id: nativeId, cwd }) +
+    line({ type: "session_info", id: "title", name: "scoped" }) +
+    line({ type: "message", id: "body", parentId: "title", message: { role: "user", content: "hello" } }));
+  await writeFile(journalPath, bytes, { mode: 0o600 });
+
+  const workspaces = await WorkspaceAccess.fromConfig([cwd]);
+  const workspaceKey = await workspaces.exact(cwd);
+  expect(workspaceKey).toBeDefined();
+  const history = new CliHistory(profile, workspaces);
+
+  const unscoped = await history.listWithIds();
+  expect(unscoped.available).toBe(true);
+  expect(unscoped.sessions).toHaveLength(1);
+  expect(unscoped.sessions[0]?.journal).toBeUndefined();
+
+  const scoped = await history.listWithIds({ root: cwd, workspaceKey });
+  expect(scoped.available).toBe(true);
+  expect(scoped.sessions).toHaveLength(1);
+  const row = scoped.sessions[0]!;
+  const expectedProfileKey = historyStoreKey(await lstat(profile, { bigint: true }), await lstat(base, { bigint: true }));
+  expect(expectedProfileKey).toBeDefined();
+  expect(row.workspaceKey).toBe(workspaceKey);
+  expect(row.journal?.profileKey).toBe(expectedProfileKey);
+
+  if (historyQuarantineSupported()) {
+    const inventory = await history.deletionInventory(cwd);
+    expect(typeof inventory).toBe("object");
+    if (typeof inventory !== "object") throw new Error("Expected deletion inventory");
+    expect(row.journal?.profileKey).toBe(inventory.profileKey);
+    expect(row.journal?.bucketKey).toBe(nodeKey(inventory.identity));
+
+    if (process.platform === "linux") {
+      await rename(cwd, `${cwd}.old`);
+      await mkdir(cwd, { mode: 0o700 });
+      expect(quarantineCliHistory(row, inventory)).toBe("stale");
+      expect(await readFile(journalPath)).toEqual(bytes);
+    }
+  }
+
+  // Negative: a symlinked sessions store must never yield a fabricated profileKey or deletable journal binding.
+  const linkedProfile = join(root, "linked-profile");
+  const realSessions = join(root, "real-sessions");
+  const linkedCwd = join(root, "linked-work");
+  const linkedBucket = join(realSessions, sessionDirName(linkedCwd));
+  await Promise.all([linkedProfile, linkedCwd, linkedBucket].map(path => mkdir(path, { recursive: true, mode: 0o700 })));
+  await symlink(realSessions, join(linkedProfile, "sessions"), process.platform === "win32" ? "junction" : "dir");
+  const linkedNativeId = crypto.randomUUID();
+  await writeFile(join(linkedBucket, "linked.jsonl"),
+    line({ type: "session", version: 3, id: linkedNativeId, cwd: linkedCwd }) +
+    line({ type: "session_info", id: "title", name: "linked" }), { mode: 0o600 });
+  const linkedWorkspaces = await WorkspaceAccess.fromConfig([linkedCwd]);
+  const linkedKey = await linkedWorkspaces.exact(linkedCwd);
+  const linkedScoped = await new CliHistory(linkedProfile, linkedWorkspaces).listWithIds({ root: linkedCwd, workspaceKey: linkedKey });
+  expect(linkedScoped.sessions.every(item => item.journal === undefined)).toBe(true);
+});
+
+linux("invalidates a scoped delete selection when the profile store is replaced around the same bucket", async () => {
+  const f = await fixture();
+  const source = await f.seed("profile-replaced");
+  const staleId = await f.pick("profile-replaced");
+  const base = join(f.profile, "sessions");
+  const oldBase = `${base}.old`;
+  await rename(base, oldBase);
+  await mkdir(base, { mode: 0o700 });
+  await rename(join(oldBase, basename(f.bucket())), f.bucket());
+
+  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [staleId] }))).toEqual([
+    { id: staleId, status: "stale" },
+  ]);
+  expect(await readFile(source.path)).toEqual(source.bytes);
+
+  const freshId = await f.pick("profile-replaced");
+  expect(freshId).not.toBe(staleId);
+  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [freshId] }))).toEqual([
+    { id: freshId, status: "deleted" },
+  ]);
+  expect(await Bun.file(source.path).exists()).toBe(false);
+});
+
+windows("Windows deletes idle scoped CLI history selections and rejects replaced profile stores", async () => {
+  const f = await fixture();
+  const registry = join(f.profile, "rpc-host-daemon");
+  await mkdir(registry);
+  await writeFile(join(registry, "layout.json"), JSON.stringify({ layout: 2, dir: "0123456789abcdef" }));
+  const healthy = await f.seed("healthy-win");
+  const guarded = await f.seed("profile-replaced-win");
+  const [healthyId, staleId] = await Promise.all([f.pick("healthy-win"), f.pick("profile-replaced-win")]);
+
+  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [healthyId] }))).toEqual([
+    { id: healthyId, status: "deleted" },
+  ]);
+  expect(await Bun.file(healthy.path).exists()).toBe(false);
+  const trash = join(f.bucket(), ".omo-web-trash");
+  const [receipt] = await readdir(trash);
+  expect(await readFile(join(trash, receipt, "healthy-win.trash"))).toEqual(healthy.bytes);
+
+  const registration = join(registry, "0123456789abcdef");
+  await mkdir(registration);
+  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [staleId] }))).toEqual([
+    { id: staleId, status: "unverified" },
+  ]);
+  expect(await readFile(guarded.path)).toEqual(guarded.bytes);
+  await rm(registration, { recursive: true });
+
+  const base = join(f.profile, "sessions");
+  const oldBase = `${base}.old`;
+  await rename(base, oldBase);
+  await mkdir(base);
+  await rename(join(oldBase, basename(f.bucket())), f.bucket());
+  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [staleId] }))).toEqual([
+    { id: staleId, status: "stale" },
+  ]);
+  expect(await readFile(guarded.path)).toEqual(guarded.bytes);
+}, 45_000);
+
+windows("live Windows Named Pipe protects its journal without blocking an unrelated idle journal", async () => {
+  const terminal = await terminalFixture();
+  onTestFinished(() => terminal.close());
+  const f = await fixture(terminal);
+  const retiredSocket = join(f.profile, "rpc", "shards", "p-0123456789abcdef.sock");
+  const retiredName = createHash("sha256").update(win32.normalize(retiredSocket).toLowerCase()).digest("hex").slice(0, 16);
+  const retired = join(terminal.registry, retiredName);
+  await Promise.all([dirname(retiredSocket), ...["generations", "reservations", "handover-parked"]
+    .map(part => join(retired, part))].map(path => mkdir(path, { recursive: true })));
+  await writeFile(join(retired, "endpoint.json"), JSON.stringify({
+    layout: 2, registry_version: 1, endpoint_kind: "rpc_host", socket: retiredSocket, created_at: new Date().toISOString(),
+  }));
+  const busy = await f.seed("named-pipe-owner", f.cwd, terminal.state.durable);
+  const idle = await f.seed("named-pipe-idle");
+  const [busyId, idleId] = await Promise.all([f.pick("named-pipe-owner"), f.pick("named-pipe-idle")]);
+  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [busyId, idleId] }))).toEqual([
+    { id: busyId, status: "in_use" }, { id: idleId, status: "deleted" },
+  ]);
+  expect(await readFile(busy.path)).toEqual(busy.bytes);
+  expect(await Bun.file(idle.path).exists()).toBe(false);
+  expect(terminal.trace.map(row => [row.type, row.observe])).toEqual([
+    ["get_protocol_info", true], ["list_sessions", true],
+  ]);
+
+  const stillIdle = await f.seed("pipe-identity-mismatch");
+  const stillIdleId = await f.pick("pipe-identity-mismatch");
+  terminal.state.wrongInstance = true;
+  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [stillIdleId] }))).toEqual([
+    { id: stillIdleId, status: "unverified" },
+  ]);
+  expect(await readFile(stillIdle.path)).toEqual(stillIdle.bytes);
+}, 45_000);

@@ -62,6 +62,11 @@ export function moveWindowsJournal(row: ScopedSummary, inventory: DeletionInvent
   let lock: { path: string; fd: number; stamp: string } | undefined;
   let renamed = false;
   try {
+    if (row.workspaceKey !== undefined) {
+      const workspace = found(row.cwd);
+      if (!workspace?.isDirectory() || nodeKey(workspace) !== row.workspaceKey ||
+          !samePath(realpathSync(row.cwd), row.cwd)) return "stale";
+    }
     const volume = handle(root, attributes, shareRead | shareWrite, true);
     const fs = Buffer.alloc(64);
     if (!native.GetVolumeInformationByHandleW(volume.h, null, 0, null, null, null, ptr(fs), 32) ||

@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { record } from "../src/protocol.ts";
 import type { WireObject } from "../src/protocol.ts";
 
@@ -69,12 +69,17 @@ export async function terminalFixture(options: { readonly fallback?: boolean } =
   const fallback = join(tmpdir(), `senpi-rpc-${sha(agentDir).slice(0, 8)}`);
   const socketRoot = options.fallback ? join(fallback, "tui") : join(agentDir, "rpc", "tui");
   const socket = join(socketRoot, file);
+  const windows = process.platform === "win32";
+  const logical = windows ? win32.normalize(socket).toLowerCase() : socket;
   const registry = join(agentDir, "rpc-host-daemon");
-  const endpoint = join(registry, sha(socket).slice(0, 16));
+  const endpoint = join(registry, sha(logical).slice(0, 16));
   const generation = join(endpoint, "generations", instance);
   const manifest = join(endpoint, "endpoint.json");
   const pointer = join(endpoint, "host.pid");
   const secret = randomBytes(32);
+  const transport = windows
+    ? `\\\\.\\pipe\\senpi-rpc-${createHash("sha256").update(logical).update(secret).digest("hex").slice(0, 32)}`
+    : socket;
   const secured = (path: string, value: unknown) => writeFile(path, JSON.stringify(value), { mode: 0o600 });
   const registration = { layout: 2, registry_version: 1, endpoint_kind: "tui", socket, created_at: new Date().toISOString() };
   const writer = { pid: process.pid, startTime: "2026-11-25T10:00:00.000Z" };
@@ -240,10 +245,10 @@ export async function terminalFixture(options: { readonly fallback?: boolean } =
     await Promise.all([cwd, socketRoot, generation].map(path => mkdir(path, privateDir)));
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
-      server.listen(socket, resolve);
+      server.listen(transport, resolve);
     });
     await Promise.all([
-      chmod(socket, 0o600),
+      ...(windows ? [] : [chmod(socket, 0o600)]),
       writeFile(`${socket}.secret`, secret, { mode: 0o600 }),
       secured(manifest, registration),
       secured(pointer, { layout: 2, instance_id: instance, generation_dir: `generations/${instance}`, writer }),

@@ -181,10 +181,9 @@ export function state(value: unknown): WireObject {
     pendingQuestions: array(raw.pendingQuestions).flatMap(q => dialog(q) ?? []) };
 }
 
-// Monitor roster snapshot. Native sends a change-only, session-routed
-// `terminal_monitor_state` extension event; there is no snapshot on subscribe,
-// so absence of a cached snapshot must stay distinguishable from confirmed
-// empty. Only the documented wire shape crosses to the browser: raw command
+// Monitor roster snapshot. Native emits `terminal_monitor_state`; some
+// transports only expose it through the session-local observer. Absence
+// must stay distinguishable from confirmed empty. Raw command
 // and filter source in the Native payload are never forwarded.
 export const MONITOR_SNAPSHOT_LIMIT = 256;
 const monitorId = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/u);
@@ -198,11 +197,12 @@ const monitorEntry = z.object({
 });
 export type MonitorSnapshot = { readonly activeCount: number;
   readonly monitors: readonly (z.infer<typeof monitorEntry>)[]; readonly truncated: boolean };
-export function monitorState(value: unknown): MonitorSnapshot | undefined {
+export function monitorState(value: unknown, bounded = false): MonitorSnapshot | undefined {
   const raw = record(value);
   const activeCount = raw.activeCount;
   if (typeof activeCount !== "number" || !Number.isInteger(activeCount) || activeCount < 0) return;
-  if (!Array.isArray(raw.monitors) || raw.monitors.length !== activeCount) return;
+  if (!Array.isArray(raw.monitors) || (raw.monitors.length !== activeCount &&
+      !(bounded && raw.truncated === true && activeCount > MONITOR_SNAPSHOT_LIMIT && raw.monitors.length === MONITOR_SNAPSHOT_LIMIT))) return;
   const seen = new Set<string>();
   const rows: (z.infer<typeof monitorEntry>)[] = [];
   for (const entry of raw.monitors) {
@@ -272,8 +272,8 @@ export function backgroundAge(value: unknown): BackgroundAge | undefined {
 
 // Background Shell roster. The terminal builtin emits `wake_source_state`
 // (source "terminal-background-sessions", items [{id,description,startedAtMs}])
-// only in-process; the bundled read-only observer forwards it as
-// `omo.terminal.background` and serves `omo.terminal.background.get`.
+// in-process and can replay it directly on RPC subscription. The bundled
+// observer forwards in-process changes and serves a fixed snapshot read.
 // Validated atomically like the monitor roster: any invalid or duplicate
 // row invalidates the whole roster, which must never masquerade as partial
 // or empty. Only id/description/startedAtMs cross; there is no command
@@ -370,9 +370,10 @@ export function browserEvent(value: WireObject): WireObject | undefined {
         const age = backgroundAge(value.data);
         return age && { type: value.type, name: value.name, data: age };
       }
-      if (value.name === "omo.terminal.background") {
+      if (value.name === "omo.terminal.background" ||
+          (value.name === "wake_source_state" && record(value.data).source === "terminal-background-sessions")) {
         const roster = shellSnapshot(value.data);
-        return roster && { type: value.type, name: value.name, data: roster };
+        return roster && { type: value.type, name: "omo.terminal.background", data: roster };
       }
       return;
     }

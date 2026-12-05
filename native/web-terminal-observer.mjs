@@ -1,5 +1,5 @@
 /**
- * Read-only bridge: process-local background Shell roster -> RPC.
+ * Read-only bridge: process-local background Shell and monitor state -> RPC.
  *
  * The installed terminal builtin emits `wake_source_state`
  * (source "terminal-background-sessions", items [{id,description,startedAtMs}])
@@ -7,7 +7,7 @@
  * background session roster. This observer subscribes on the shared event
  * bus and forwards a fixed, bounded projection as
  * `omo.terminal.background`, plus a fixed read `omo.terminal.background.get`
- * that returns the cached roster on demand.
+ * that returns the cached rosters and recent monitor endings on demand.
  *
  * Read-only by construction: no tool registered, no executeTool, no input,
  * no creation, no arbitrary RPC handler names. The cache starts undefined;
@@ -25,6 +25,7 @@ const ROSTER_EVENT = "omo.terminal.background";
 const ROSTER_REQUEST = "omo.terminal.background.get";
 const SOURCE = "terminal-background-sessions";
 const BASH_ID = /^bash_\d+$/u;
+const MONITOR_ID = /^[A-Za-z0-9_-]{1,128}$/u;
 const MAX_ITEMS = 256;
 const MAX_DESCRIPTION = 320;
 
@@ -66,12 +67,21 @@ function isStale(error) {
     /StaleExtensionContextError/iu.test(`${error.name} ${error.message}`);
 }
 
+function monitorFields(row) {
+  const description = sanitizeDescription(row?.description);
+  if (typeof row?.id !== "string" || !MONITOR_ID.test(row.id) || !description ||
+      !Number.isSafeInteger(row.startedAtMs) || row.startedAtMs < 0) return;
+  return { id: row.id, description, startedAtMs: row.startedAtMs };
+}
+
 export default function webTerminalObserver(pi) {
   if (!pi || typeof pi.events?.on !== "function" || typeof pi.rpc?.emit !== "function" ||
       typeof pi.rpc?.handle !== "function") {
     return;
   }
   let cache;
+  let monitor;
+  let ended;
   const publish = () => {
     if (cache === undefined) return;
     try {
@@ -91,8 +101,32 @@ export default function webTerminalObserver(pi) {
     cache = roster;
     publish();
   });
+  pi.events.on("terminal_monitor_state", data => {
+    if (!Array.isArray(data?.monitors) || data.activeCount !== data.monitors.length) return;
+    const seen = new Set();
+    const rows = [];
+    for (const row of data.monitors) {
+      const fields = monitorFields(row);
+      if (!fields || typeof row.paused !== "boolean" || seen.has(fields.id)) return;
+      seen.add(fields.id);
+      if (rows.length < MAX_ITEMS) rows.push({ ...fields, paused: row.paused });
+    }
+    monitor = { activeCount: data.activeCount, monitors: rows, truncated: data.activeCount > MAX_ITEMS };
+    ended ??= [];
+  });
+  pi.events.on("terminal_monitor_ended", row => {
+    const fields = monitorFields(row);
+    if (!fields || !["exit", "timeout", "killed"].includes(row.reason) ||
+        !Number.isSafeInteger(row.endedAtMs) || row.endedAtMs < 0 ||
+        !Number.isSafeInteger(row.fireCount) || row.fireCount < 0 ||
+        (row.exitCode !== null && !Number.isSafeInteger(row.exitCode))) return;
+    ended = [...(ended ?? []), { ...fields, reason: row.reason, endedAtMs: row.endedAtMs,
+      exitCode: row.exitCode, fireCount: row.fireCount }].slice(-64);
+  });
   pi.events.on(RPC_SUBSCRIBED, () => {
     publish();
   });
-  pi.rpc.handle(ROSTER_REQUEST, () => (cache === undefined ? { status: "no_snapshot" } : { status: "ok", ...cache }));
+  pi.rpc.handle(ROSTER_REQUEST, () => (cache === undefined && monitor === undefined && ended === undefined
+    ? { status: "no_snapshot" }
+    : { status: "ok", ...cache, ...(monitor && { monitor }), ...(ended && { ended }) }));
 }

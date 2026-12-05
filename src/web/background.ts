@@ -187,11 +187,13 @@ export function createBackground(host: HTMLElement, api: Api) {
   let visible = false;
   let loaded = false;
   let read: AbortController | undefined;
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   let monitorData: Wire | undefined;
   let shellData: Wire | undefined;
   let endedLog: Wire[] | undefined;
   let shellLog: Wire[] | undefined;
-  let eventRevision = 0;
+  let monitorRevision = 0;
+  let shellRevision = 0;
 
   function focus(control?: HTMLElement): void {
     if (visible) (control?.getClientRects().length ? control : host).focus({ preventScroll: true });
@@ -204,6 +206,7 @@ export function createBackground(host: HTMLElement, api: Api) {
   function reset(): void {
     read?.abort();
     read = undefined;
+    clearTimeout(refreshTimer);
     visible = false;
     loaded = false;
     path = "";
@@ -217,39 +220,49 @@ export function createBackground(host: HTMLElement, api: Api) {
     path = session;
     visible = true;
     if (read || (loaded && !refresh)) return;
+    clearTimeout(refreshTimer);
     const request = read = new AbortController();
-    const revision = eventRevision;
+    const monitorAtRead = monitorRevision;
+    const shellAtRead = shellRevision;
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]);
     void api.request(`${path}/background`, undefined, signal).then(data => {
       if (read !== request) return;
       const monitorsView = object(data.monitors);
       const endedView = object(data.ended);
       const shellView = object(data.shell);
-      if (revision === eventRevision) {
+      if (monitorAtRead === monitorRevision) {
         monitorData = monitorsView.status === "ok" ? monitorsView : { status: "unavailable" };
-        shellData = shellView.status === "ok" ? shellView : undefined;
-        endedLog = endedView.status === "ok" ? list(endedView.ended).map(object) : undefined;
-        shellLog = shellView.status === "ok" ? list(shellView.age).map(object) : undefined;
-      } else {
-        // Events arrived during the read: server rows are the baseline,
-        // event rows that landed since win on the same key.
-        if (endedView.status === "ok") endedLog = mergeByKey(list(endedView.ended).map(object), endedLog, endedKey);
-        if (shellView.status === "ok") shellLog = mergeByKey(list(shellView.age).map(object), shellLog, ageKey);
       }
+      if (shellAtRead === shellRevision) {
+        shellData = shellView.status === "ok" ? shellView : undefined;
+      }
+      // The two logs can receive events independently of either roster.
+      if (endedView.status === "ok") endedLog = mergeByKey(list(endedView.ended).map(object), endedLog, endedKey).slice(-64);
+      if (shellView.status === "ok") shellLog = mergeByKey(list(shellView.age).map(object), shellLog, ageKey).slice(-64);
     }, () => {
       if (read !== request) return;
-      monitorData = { status: "unavailable", reason: "read_failed" };
-      if (revision === eventRevision) { endedLog = undefined; shellLog = undefined; shellData = undefined; }
+      monitorData ??= { status: "unavailable", reason: "read_failed" };
     }).finally(() => {
       if (read !== request) return;
       read = undefined;
       loaded = true;
       sync();
+      // Private stdio may not deliver Native extension events. Refresh only
+      // the visible panel and never overlap a read.
+      refreshTimer = setTimeout(() => { if (visible) load(path, true); }, 4000);
     });
   }
   return {
     load,
-    leave() { visible = false; read?.abort(); read = undefined; loaded = false; shellData = undefined; shellLog = undefined; },
+    leave() {
+      visible = false;
+      read?.abort();
+      read = undefined;
+      clearTimeout(refreshTimer);
+      loaded = false;
+      shellData = undefined;
+      shellLog = undefined;
+    },
     reset,
     unavailable() {
       const focused = host.contains(document.activeElement);
@@ -261,22 +274,20 @@ export function createBackground(host: HTMLElement, api: Api) {
       if (focused && document.activeElement === document.body) focus();
     },
     monitor(data: Wire) {
-      eventRevision++;
+      monitorRevision++;
       monitorData = { ...data, status: "ok" };
       if (visible) sync();
     },
     ended(data: Wire) {
-      eventRevision++;
       endedLog = appendByKey(endedLog, data, endedKey);
       if (visible) sync();
     },
     shell(data: Wire) {
-      eventRevision++;
       shellLog = appendByKey(shellLog, data, ageKey);
       if (visible) sync();
     },
     shellRoster(data: Wire) {
-      eventRevision++;
+      shellRevision++;
       shellData = { ...data, status: "ok" };
       if (visible) sync();
     },

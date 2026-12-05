@@ -2,9 +2,9 @@ name: Windows journal quarantine
 
 on:
   push:
-    paths: [".github/workflows/windows-history.yml", "docs/releases/**", "src/**", "test/session-overview.test.ts", "scripts/pack-*.ts", "package.json", "bun.lock"]
+    paths: [".github/workflows/windows-history.yml", "docs/releases/**", "src/**", "test/session-overview.test.ts", "test/cli-history-delete.test.ts", "test/native-runtime-child-journal.test.ts", "test/engine-stdio-lifecycle*.ts", "test/terminal-registry-vacancy.test.ts", "test/terminal-socket-fixture.ts", "test/windows-terminal-endpoint.test.ts", "test/session-handoff-command.test.ts", "scripts/pack-*.ts", "package.json", "bun.lock"]
   pull_request:
-    paths: [".github/workflows/windows-history.yml", "src/**", "test/session-overview.test.ts", "scripts/pack-*.ts", "package.json", "bun.lock"]
+    paths: [".github/workflows/windows-history.yml", "src/**", "test/session-overview.test.ts", "test/cli-history-delete.test.ts", "test/native-runtime-child-journal.test.ts", "test/engine-stdio-lifecycle*.ts", "test/terminal-registry-vacancy.test.ts", "test/terminal-socket-fixture.ts", "test/windows-terminal-endpoint.test.ts", "test/session-handoff-command.test.ts", "scripts/pack-*.ts", "package.json", "bun.lock"]
   workflow_dispatch:
 
 permissions:
@@ -32,8 +32,10 @@ jobs:
           $env:NODE_COMPILE_CACHE = Join-Path $private 'node-compile-cache'
           $env:BUN_RUNTIME_TRANSPILER_CACHE_PATH = Join-Path $private 'bun-transpiler'
           try {
-            bun test ./test/session-overview.test.ts --timeout 45000
+            bun test ./test/session-overview.test.ts ./test/cli-history-delete.test.ts --timeout 45000
             if ($LASTEXITCODE -ne 0) { throw 'Windows journal tests failed' }
+            bun test ./test/native-runtime-child-journal.test.ts ./test/engine-stdio-lifecycle.test.ts ./test/terminal-registry-vacancy.test.ts ./test/windows-terminal-endpoint.test.ts ./test/session-handoff-command.test.ts --timeout 45000
+            if ($LASTEXITCODE -ne 0) { throw 'Windows child journal, registry, handoff or stdio tests failed' }
             bun run npm:pack
             if ($LASTEXITCODE -ne 0) { throw 'Package build failed' }
           } finally {

@@ -73,3 +73,16 @@ test("observer is read-only: one fixed request, no tool surface", () => {
   const { handlers } = rig();
   expect([...handlers.keys()]).toEqual(["omo.terminal.background.get"]);
 });
+
+test("read-only observer recovers monitor lifecycle when RPC events are not delivered", () => {
+  const { fire, handlers } = rig();
+  const read = () => handlers.get("omo.terminal.background.get")?.({});
+  const row = { id: "watch_1", description: "Check completion", paused: false, startedAtMs: 1 };
+  fire("terminal_monitor_state", { activeCount: 1, monitors: [{ ...row, command: "PRIVATE", filter: "PRIVATE" }] });
+  expect(read()).toMatchObject({ monitor: { activeCount: 1, monitors: [row] } });
+  expect(JSON.stringify(read())).not.toContain("PRIVATE");
+  fire("terminal_monitor_state", { activeCount: 0, monitors: [] });
+  fire("terminal_monitor_ended", { ...row, endedAtMs: 2, reason: "exit", exitCode: 0, fireCount: 1 });
+  expect(read()).toMatchObject({ monitor: { activeCount: 0, monitors: [] },
+    ended: [{ id: row.id, reason: "exit" }] });
+});

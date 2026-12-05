@@ -176,6 +176,14 @@ browserTest("durable archived view restores without opening a conversation or ta
     };
     const alpha = await create("Alpha synthetic");
     const state = async () => (await (await fetch(new URL("/api/workbench-state", app.url))).json());
+    await using a = new Bun.WebView({ backend: { type: "chrome", path: chromium ?? undefined, url: false }, width: 1440, height: 900 });
+    await a.navigate(originA.url.href);
+    await waitFor(a, `document.querySelector("#connection").dataset.state === "online"`);
+    expect(await a.evaluate(`({
+      welcome: !document.querySelector("#welcome").hidden,
+      open: !!document.querySelector('[data-session="${alpha}"]'),
+    })`)).toEqual({ welcome: true, open: false });
+    expect((await state()).sessions).toEqual([]);
     {
       const revision = (await state()).revision;
       const response = await fetch(new URL("/api/workbench-state", app.url), {
@@ -184,9 +192,7 @@ browserTest("durable archived view restores without opening a conversation or ta
       });
       expect(response.status).toBe(200);
     }
-    await using a = new Bun.WebView({ backend: { type: "chrome", path: chromium ?? undefined, url: false }, width: 1440, height: 900 });
     await using b = new Bun.WebView({ backend: { type: "chrome", path: chromium ?? undefined, url: false }, width: 1440, height: 900 });
-    await a.navigate(originA.url.href);
     await waitFor(a, `document.querySelector("#connection").dataset.state === "online" && document.querySelector('#archived')`);
     await waitFor(a, `document.querySelector('[data-session="${alpha}"]')`);
     await a.click("#archived");

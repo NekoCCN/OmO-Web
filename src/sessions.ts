@@ -7,6 +7,7 @@ import { modelProfile, registeredModel } from "./model-options.ts";
 import type { ModelTarget } from "./model-options.ts";
 import { applyBackgroundAction, readBackground } from "./native-background.ts";
 import type { BackgroundAction } from "./native-background.ts";
+import { handoffCommand } from "./session-handoff-command.ts";
 import { bindNativeRuntime, navigateSessionTree, readBranchRuntime, readCurrentTodo, readNativeChildTranscript, readNativeDag, readNativeDagHistory,
   readNativeRuntime, readNativeTaskOutput, readSessionTree, readTodoHistory, readWorkbenchStatus, unavailableNativeRuntime } from "./native-runtime.ts";
 import type { NativeRuntimeBinding, RuntimeInactiveReason, RuntimeReadScope } from "./native-runtime.ts";
@@ -60,7 +61,6 @@ type InstructionsResult =
 export type SessionView = Omit<SavedSession, "nativeId" | "cliBookmark" | "workspaceKey" | "autoTitle"> & { readonly active: boolean; readonly running: boolean };
 export type CliResumeSource = { readonly cwd: string; readonly nativeSessionId: string; readonly sourcePath: string; readonly workspaceKey?: string };
 
-const shellQuote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
 export type BranchResult = { readonly cancelled: true; readonly session?: never; readonly editorText?: never } |
   { readonly session: SessionView; readonly editorText?: string; readonly cancelled?: false };
 type Snapshot = {
@@ -699,7 +699,7 @@ export class Sessions {
       } else if (frame.name === "terminal_background_age") {
         live.shellAge = [...(live.shellAge ?? []),
           event.data as BackgroundAge].slice(-TERMINAL_LOG_LIMIT);
-      } else if (frame.name === "omo.terminal.background") {
+      } else if (event.name === "omo.terminal.background") {
         live.shellRoster = event.data as ShellSnapshot;
       }
     }
@@ -1229,12 +1229,7 @@ export class Sessions {
    * reopened CLI never runs under the terminal's ambient, potentially different
    * configuration. No credentials or socket information ever travel. */
   #handoffCommand(cwd: string, sessionFile: string): string {
-    const invoke = `omo --session ${shellQuote(sessionFile)}`;
-    const profile = this.hostGuard?.profileDir;
-    const scoped = profile === undefined ? invoke :
-      `OMO_CODING_AGENT_DIR=${shellQuote(profile)} SENPI_CODING_AGENT_DIR=${shellQuote(profile)} ` +
-      `PI_CODING_AGENT_DIR=${shellQuote(profile)} ${invoke}`;
-    return `cd ${shellQuote(cwd)} && ${scoped}`;
+    return handoffCommand({ cwd, sessionFile, profile: this.hostGuard?.profileDir });
   }
 
   #handoffEligibility(current: WireObject): { eligible: boolean; reason?: string } {

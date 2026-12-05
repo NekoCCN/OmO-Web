@@ -338,7 +338,9 @@ export async function startApp(settings: AppSettings) {
         if (inventory === "unsafe") return { status: inventory };
         const remove = (selected: ScopedSummary) => request.signal.aborted ? "unverified" : quarantineCliHistory(selected, inventory);
         let status: HistoryDeleteStatus;
-        if (row.journal?.profileKey === undefined) {
+        if (checkWorkspace || row.journal?.profileKey === undefined) {
+          // A scoped selection must keep the workspace identity captured at
+          // selection time, even when it also carries the profile identity.
           status = await sessions.removeCliHistory(row, () => remove(row));
         } else {
           const workspaceKey = await workspaces.exact(row.cwd);

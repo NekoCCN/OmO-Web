@@ -118,6 +118,7 @@ async function fixture(holdSnapshot?: (sessionId: string, message: string) => Pr
   return {
     url: server.url.href, replies, posted, reads, snapshotTimes,
     close() { clearInterval(pulse); server.stop(true); },
+    setMessage(value: string) { message = value; },
     setTranscript(status?: typeof transcript) { transcript = status; },
     setContextPercent(percent: number) { contextPercent = percent; },
     emit(event: object) {
@@ -174,6 +175,54 @@ function visible(view: Bun.WebView, selector: string, text = "", timeoutMs = 350
     inspect();
   })`);
 }
+
+test.skipIf(!chromium)("a failed settlement read catches up on the same stream without reloading or posting", async () => {
+  const f = await fixture();
+  try {
+    using view = new Bun.WebView({ backend: { type: "chrome", url: false, path: chromium }, width: 1440, height: 900 });
+    await seedOpenedSessions(view, f.url, [id]);
+    await view.navigate(f.url);
+    await visible(view, '#connection[data-state="online"]');
+    await view.click(`#session-list .session-link[data-session="${id}"]`);
+    await visible(view, "#messages article", "Initial authoritative snapshot");
+    const before = f.reads.snapshots.length;
+    f.setMessage("Final content missed on stream");
+    f.failNextSnapshot();
+    f.emit({ type: "agent_settled" });
+    await visible(view, "#messages article", "Final content missed on stream", 5000);
+    expect(f.reads.snapshots.slice(before)).toEqual([502, 200]);
+    expect(f.replies).toEqual([200]);
+    expect(f.posted).toEqual([]);
+  } finally { f.close(); }
+});
+
+test.skipIf(!chromium)("a regular unsent draft survives reload without posting", async () => {
+  const f = await fixture();
+  try {
+    using view = new Bun.WebView({ backend: { type: "chrome", url: false, path: chromium }, width: 1440, height: 900 });
+    await seedOpenedSessions(view, f.url, [id]);
+    await view.navigate(f.url);
+    await visible(view, '#connection[data-state="online"]');
+    await view.click(`#session-list .session-link[data-session="${id}"]`);
+    await visible(view, "#messages article", "Initial authoritative snapshot");
+    await view.evaluate(`(() => {
+      const field = document.querySelector("#prompt");
+      field.value = ${JSON.stringify(draft)};
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await view.reload();
+    await visible(view, "#messages article", "Initial authoritative snapshot");
+    expect(await view.evaluate(`document.querySelector("#prompt").value`)).toBe(draft);
+    await view.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
+      const realNow = Date.now;
+      Date.now = () => realNow() + 8 * 24 * 60 * 60 * 1000;
+    ` });
+    await view.reload();
+    await visible(view, "#messages article", "Initial authoritative snapshot");
+    expect(await view.evaluate(`document.querySelector("#prompt").value`)).toBe("");
+    expect(f.posted).toEqual([]);
+  } finally { f.close(); }
+});
 
 test.skipIf(!chromium)("an open conversation recovers after one gateway rejection without replaying writes", async () => {
   if (!chromium) throw new Error("Set OMO_HANDOFF_CHROMIUM to an isolated Chromium executable.");
