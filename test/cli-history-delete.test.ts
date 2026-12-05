@@ -29,19 +29,24 @@ async function removeTree(path: string): Promise<void> {
   }
 }
 
-async function fixture(terminal?: Awaited<ReturnType<typeof terminalFixture>>) {
+async function fixture(terminal?: Awaited<ReturnType<typeof terminalFixture>>, closeTerminal = false) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "omo-history-delete-")));
+  let app: Awaited<ReturnType<typeof startApp>> | undefined;
+  onTestFinished(async () => {
+    await app?.stop();
+    if (closeTerminal) await terminal?.close();
+    await removeTree(root);
+  });
   const profile = terminal?.agentDir ?? join(root, "profile");
   const cwd = terminal?.cwd ?? join(root, "work");
   const other = join(root, "other");
   const bucket = (workspace = cwd) => join(profile, "sessions", sessionDirName(workspace));
   await Promise.all([cwd, other, bucket(), bucket(other)].map(path => mkdir(path, { recursive: true, mode: 0o700 })));
   const dataDir = join(root, "web");
-  const app = await startApp({
+  app = await startApp({
     dataDir, workspaces: [cwd, other], cliAgentDir: profile, engineCommand: [process.execPath, engine],
     port: 0, terminalObserver: false,
   });
-  onTestFinished(async () => { await app.stop(); await removeTree(root); });
   const origin = app.url.origin;
   const get = (path: string) => fetch(origin + path);
   const token: string = (await (await get("/api/bootstrap")).json()).token;
@@ -544,8 +549,8 @@ windows("Windows deletes idle scoped CLI history selections and rejects replaced
 
 windows("live Windows Named Pipe protects its journal without blocking an unrelated idle journal", async () => {
   const terminal = await terminalFixture();
-  onTestFinished(() => terminal.close());
-  const f = await fixture(terminal);
+  const f = await fixture(terminal, true);
+  terminal.state.beforeProtocolReply = () => mkdir(join(dirname(terminal.agentDir), "unrelated-child"), { recursive: true }).then(() => {});
   const retiredSocket = join(f.profile, "rpc", "shards", "p-0123456789abcdef.sock");
   const retiredName = createHash("sha256").update(win32.normalize(retiredSocket).toLowerCase()).digest("hex").slice(0, 16);
   const retired = join(terminal.registry, retiredName);

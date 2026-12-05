@@ -179,22 +179,21 @@ export async function captureWindowsTerminalOwners(agentDir: string, signal: Abo
   const unchanged = async () => {
     // Windows updates ancestor timestamps when unrelated siblings change.
     // Keep checking identity, and re-read ACLs if the ancestor stamp moves.
-    const checked = new Map<string, string>();
-    for (;;) {
-      const changed: { path: string; kind: "ancestor" }[] = [];
+    const changed: { path: string; kind: "ancestor" }[] = [];
+    const sameFiles = async (afterAcl: boolean) => {
       for (const [path, saved] of paths) {
         if (signal.aborted) return false;
         const info = await stat(path);
         if (!info || identity(info) !== saved.identity) return false;
-        const stamp = version(info);
-        if (stamp === (checked.get(path) ?? saved.stamp)) continue;
-        if (saved.kind !== "ancestor" || !info.isDirectory() || checked.has(path)) return false;
-        checked.set(path, stamp);
-        changed.push({ path, kind: "ancestor" });
+        if (saved.kind === "ancestor") {
+          if (!info.isDirectory()) return false;
+          if (!afterAcl && version(info) !== saved.stamp) changed.push({ path, kind: "ancestor" });
+        } else if (version(info) !== saved.stamp) return false;
       }
-      if (!changed.length) break;
-      if (!await verifyWindowsTerminalAcl(changed, signal)) return false;
-    }
+      return true;
+    };
+    if (!await sameFiles(false)) return false;
+    if (changed.length && (!await verifyWindowsTerminalAcl(changed, signal) || !await sameFiles(true))) return false;
     for (const path of absentNames) if (signal.aborted || !await absent(path)) return false;
     return !signal.aborted;
   };
