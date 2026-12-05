@@ -28,7 +28,15 @@ foreach ($entry in $paths) {
     [System.IO.FileInfo]::new($entry.path).GetAccessControl()
   }
   $raw = [System.Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
-  if ($null -eq $raw.DiscretionaryAcl -or $trusted -notcontains $acl.GetOwner($type).Value) { throw 'Unexpected owner' }
+  $owner = $acl.GetOwner($type).Value
+  # Ancestors above the profile are system territory: the drive root is owned
+  # by TrustedInstaller and other system folders by service accounts. Those
+  # SIDs (S-1-5-80-*) belong to Windows services, never to a regular user, so
+  # they are at least as trusted as this account for an ancestor. The profile's
+  # own directories, files and the secret stay restricted to the list above.
+  $trustedOwner = $trusted -contains $owner -or
+    ($entry.kind -eq 'ancestor' -and $owner.StartsWith('S-1-5-80-'))
+  if ($null -eq $raw.DiscretionaryAcl -or -not $trustedOwner) { throw 'Unexpected owner' }
   $mask = switch ($entry.kind) {
     'ancestor' { 0xD0040 } # Delete, DeleteChild, ChangePermissions, TakeOwnership
     'secret'   { 0xD019F } # also content/read permissions; never disclose a shared pipe secret
