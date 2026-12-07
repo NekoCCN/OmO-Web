@@ -127,6 +127,7 @@
   transform: rotate(-45deg);
 }
 .session-group-toggle[aria-expanded="true"] .session-group-chevron { transform: rotate(45deg); }
+.session-group-chevron { transition: transform var(--motion-disclosure); }
 .sessions .session-group-rows { padding-inline-start: var(--s2); }
 .session-rail-row { display: grid; grid-template-columns: minmax(0, 1fr) var(--control); gap: var(--s1); }
 #session-list .session-link {
@@ -239,6 +240,19 @@
 #workspace-browser-folder-form { grid-template-columns: minmax(0, 1fr) auto auto; }
 #workspace-browser-folder-form > label { grid-column: 1 / -1; }
 #workspace-browser-new-folder, #workspace-browser-remove { justify-self: start; }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  #workspace-browser-folder-form:not([hidden]) { animation: folder-form-enter var(--motion-disclosure); }
+  @keyframes folder-form-enter {
+    from { transform: translateY(calc(-1 * var(--s1))); opacity: 0; }
+  }
+  /* A freshly created folder is the answer to the action just taken. */
+  .workspace-entries > li[data-created] .workspace-entry { animation: folder-created var(--motion-row) both; }
+  @keyframes folder-created {
+    from { background: var(--success-tint); transform: translateY(var(--s1)); opacity: 0; }
+  }
+  #engine-restart[data-restarting] { animation: restart-breathe 1400ms var(--ease-in-out) infinite; }
+  @keyframes restart-breathe { 50% { opacity: .55; } }
+}
 .workspace-path-form input, #workspace-browser-root { inline-size: 100%; min-inline-size: 0; }
 #workspace-browser-root { font-size: var(--small); text-overflow: ellipsis; }
 #new-cwd, #cli-live-session { inline-size: 100%; min-inline-size: 0; text-overflow: ellipsis; }
@@ -357,6 +371,46 @@ button.workspace-entry { color: var(--accent); }
 @media (forced-colors: active) {
   .message-writing { color: CanvasText; forced-color-adjust: none; }
 }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  /* Thinking and streaming are the two live-writing states. Each gets one
+     quiet loop that stops when the turn settles or the node leaves view. */
+  :is(#messages, #cli-follow-messages) .message-body > details[data-thinking] > summary {
+    transition: color var(--motion-disclosure);
+  }
+  :is(#messages, #cli-follow-messages) .message-body > details[data-thinking][data-thinking-live] > summary::after {
+    content: "";
+    display: inline-block;
+    inline-size: var(--s1);
+    block-size: var(--s1);
+    margin-inline-start: var(--s2);
+    border-radius: var(--pill);
+    background: currentColor;
+    vertical-align: middle;
+    animation: thinking-breathe 1200ms var(--ease-in-out) infinite;
+  }
+  @keyframes thinking-breathe {
+    0%, 100% { opacity: .25; scale: .8; }
+    50% { opacity: .9; scale: 1; }
+  }
+  /* The reply grows a writing rail while text is arriving, so "still writing"
+     is visible in the text itself rather than only in the status bar. */
+  .message--assistant:has(.message-writing:not([hidden])) > .message-body::after {
+    content: "";
+    display: block;
+    inline-size: var(--s8);
+    block-size: var(--s1);
+    margin-block-start: var(--s1);
+    border-radius: var(--pill);
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    opacity: .5;
+    animation: writing-rail 1400ms var(--ease-in-out) infinite;
+  }
+  @keyframes writing-rail {
+    0%, 100% { opacity: .18; transform: scaleX(.5); }
+    50% { opacity: .6; transform: scaleX(1); }
+  }
+}
+
 :is(#messages, #cli-follow-messages) > .message > header { align-items: start; align-content: start; }
 :is(#messages, #cli-follow-messages) > .message > header time { line-height: 1.25; }
 :is(#messages, #cli-follow-messages) > .message:is(.message--tool, .message--tool-only) { padding-block: 0; }
@@ -785,6 +839,9 @@ button.workspace-entry { color: var(--accent); }
   border: var(--focus) solid currentColor;
   border-radius: var(--pill);
 }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .activity-glyph { transition: border-radius var(--motion-disclosure), transform var(--motion-disclosure); }
+}
 .activity[data-phase="pending"] { color: var(--muted); }
 .activity[data-phase="waiting"] { color: var(--warning); }
 .activity[data-phase="waiting"] .activity-glyph {
@@ -797,6 +854,15 @@ button.workspace-entry { color: var(--accent); }
     animation: activity-spin var(--activity-spin);
   }
   @keyframes activity-spin { to { transform: rotate(1turn); } }
+  /* A newly pending answer is the one thing that must be noticed; it sweeps
+     its own row once instead of blinking for as long as it is open. */
+  #activity-row[data-phase="waiting"]:not([hidden]) {
+    animation: waiting-land var(--motion-row);
+  }
+  @keyframes waiting-land {
+    from { transform: translateY(calc(-1 * var(--s1))); }
+    40% { background: var(--warning-tint); }
+  }
 }
 #current-todo, #command-mode, #command-picker { font-size: var(--small); padding-inline: var(--s2); }
 #current-todo { color: var(--accent); justify-content: start; min-inline-size: var(--control); }

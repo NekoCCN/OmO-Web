@@ -433,6 +433,20 @@ function startTheme(): void {
   rememberAppearance(theme, "omo-web-theme", apply);
   rememberAppearance(palette, "omo-web-palette", () => { root.dataset.palette = palette.value; });
   system.addEventListener("change", apply);
+  for (const select of [theme, palette]) {
+    select.addEventListener("change", () => {
+      // Repaint under a short cross-fade so a full-surface swap reads as one
+      // transition instead of two distinct frames.
+      if (!matchMedia("(prefers-reduced-motion: no-preference)").matches ||
+          matchMedia("(forced-colors: active)").matches) return;
+      root.removeAttribute("data-appearance-fade");
+      void root.offsetWidth;
+      root.setAttribute("data-appearance-fade", "");
+      const clear = () => root.removeAttribute("data-appearance-fade");
+      root.addEventListener("animationend", clear, { once: true });
+      window.setTimeout(clear, 400);
+    });
+  }
 }
 
 function startPreferences(): void {
@@ -609,6 +623,7 @@ function updateConnection(): void {
   restart.hidden = !bootstrapped;
   restart.disabled = connection !== "online" || restarting;
   restart.textContent = restarting ? tr("正在重启 OmO…", "Restarting OmO…") : tr("重启 OmO", "Restart OmO");
+  restart.toggleAttribute("data-restarting", restarting);
   const message = bootError || restartError || (!navigator.onLine ? tr("浏览器已离线。", "Browser offline.")
     : engine.online === false ? str(engine.error) || tr("Senpi 未连接。", "Senpi offline.")
     : transport === "lost" ? tr("实时连接已断开，正在重连。", "Connection lost. Reconnecting.") : listError);

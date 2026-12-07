@@ -388,6 +388,37 @@
     from { opacity: .25; scale: .75; }
     to { opacity: 0; scale: 1; }
   }
+  .message--tool:not(.tool-group *):has(> .tool-card-preview) {
+    transition: background-color var(--motion-tint), border-color var(--motion-tint);
+  }
+  .tool-details:not(.tool-group *) > .tool-summary {
+    transition: background-color var(--motion-tint), color var(--motion-tint);
+  }
+  .tool-details[data-state="error"]:not(.tool-group *) > .tool-summary { color: var(--error); }
+  /* A running call shows a turning progress rail beside the card, not inside
+     the summary: the disclosure target keeps its box and its own single
+     settlement flash, while "still calling" is visible at a glance. */
+  .message--tool:not(.tool-group *) > .tool-details[data-state="running"]::after {
+    content: "";
+    display: block;
+    block-size: var(--stroke);
+    margin-inline: var(--s2);
+    border-radius: var(--pill);
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    opacity: .5;
+    animation: tool-running-rail 1200ms var(--ease-in-out) infinite;
+  }
+  @keyframes tool-running-rail {
+    0%, 100% { opacity: .15; transform: scaleX(.35); }
+    50% { opacity: .6; transform: scaleX(1); }
+  }
+
+  /* The card preview settles when the receipt first appears; the summary keeps
+     its exact box, and an opened body keeps its own disclosure animation. */
+  .message--tool:not(.tool-group *):has(+ .tool-card-preview) { animation: tool-card-settle var(--motion-row) both; }
+  @keyframes tool-card-settle {
+    from { transform: translateY(var(--s1)); opacity: 0; }
+  }
 }
 
 /* Phones keep the disclosure target but drop the desktop card inset, so a

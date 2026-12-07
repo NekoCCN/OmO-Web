@@ -483,16 +483,26 @@ export function dagView(data: Wire, links: DagTaskLinks, listedName: string,
       graphControl?.setAttribute("aria-pressed", "true");
       readout.querySelector(`[data-node-select="${id}"]`)?.setAttribute("aria-pressed", "true");
       highlightEdges(id);
-      for (const relative of [...node.upstream, ...nodes.filter(child => child.upstream.includes(id)).map(child => child.id)]) {
-        content.querySelector(`.dag-graph-node[data-node="${relative}"]`)?.setAttribute("data-related", "");
-      }
+      const route = [...node.upstream, ...nodes.filter(child => child.upstream.includes(id)).map(child => child.id)];
+      for (const relative of route) content.querySelector(`.dag-graph-node[data-node="${relative}"]`)?.setAttribute("data-related", "");
       const detail = nodeDetail(node, lookup, links);
       const title = detail.querySelector("summary");
-      if (title && activation?.pointer && matchMedia("(prefers-reduced-motion: no-preference) and (forced-colors: none)").matches) {
+      const animate = activation?.pointer && matchMedia("(prefers-reduced-motion: no-preference) and (forced-colors: none)").matches;
+      if (title && animate) {
         title.setAttribute("data-dag-selection-feedback", "");
         const stop = () => title.removeAttribute("data-dag-selection-feedback");
         title.addEventListener("animationend", stop, { once: true });
         title.addEventListener("animationcancel", stop, { once: true });
+      }
+      // Re-inking a route is a single gesture: the selected node's title already
+      // settles once, so the edges it just lit settle with it rather than
+      // animating independently. Keyboard selection stays entirely still.
+      const flow = content.querySelector<SVGElement>(".dag-graph-edges");
+      if (flow && animate) {
+        flow.setAttribute("data-dag-route-feedback", "");
+        const clear = () => flow.removeAttribute("data-dag-route-feedback");
+        flow.addEventListener("animationend", clear, { once: true });
+        flow.addEventListener("animationcancel", clear, { once: true });
       }
       title?.addEventListener("click", event => {
         event.preventDefault();
@@ -563,6 +573,11 @@ export function dagView(data: Wire, links: DagTaskLinks, listedName: string,
     content.append(details, workspace);
     bindCanvas({ run, opener, map: graphMap, setWide: wide => {
       setWide(wide);
+      // Toggling the canvas re-lays every node and lane. Any pointer-selection
+      // sweep still running would report motion during that re-layout, so the
+      // re-layout itself is the only change the user sees.
+      graphMap.querySelector(".dag-graph-edges")?.removeAttribute("data-dag-route-feedback");
+      graphMap.querySelector("[data-dag-selection-feedback]")?.removeAttribute("data-dag-selection-feedback");
       if (wide) {
         header.append(showDetails);
         workspace.after(details);

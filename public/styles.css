@@ -67,9 +67,14 @@
   --code-height: 22rem;
   --thumb: 3rem;
   --ease-emphasized: cubic-bezier(.2, .85, .25, 1);
+  --ease-out: cubic-bezier(.23, 1, .32, 1);
+  --ease-in-out: cubic-bezier(.77, 0, .175, 1);
   --motion-press: 140ms var(--ease-emphasized);
   --motion-enter: 180ms var(--ease-emphasized);
   --motion-disclosure: 160ms var(--ease-emphasized);
+  --motion-row: 220ms var(--ease-out);
+  --motion-tint: 260ms var(--ease-out);
+  --motion-sweep: 420ms var(--ease-out);
 }
 
 #auth-recovery {
@@ -298,11 +303,29 @@ legend { padding-inline: var(--s1); font-size: var(--small); color: var(--muted)
   dialog:modal::backdrop, .nav-scrim:not([hidden]) { animation: scrim-enter var(--motion-enter); }
   .sidebar.is-open { animation: rail-enter var(--motion-enter); }
   @keyframes dialog-enter {
-    from { transform: translateY(var(--s2)) scale(.98); opacity: .72; }
+    from { transform: translateY(var(--s2)) scale(.98); opacity: .72; filter: blur(2px); }
   }
   @keyframes scrim-enter { from { opacity: 0; } }
   @keyframes rail-enter {
     from { transform: translateX(calc(-1 * var(--s3))); opacity: .78; }
+  }
+  /* The workbench arrives once per page load, so it can carry a real reveal:
+     header and rail controls rise into place while the composer settles last.
+     Only the composer keeps its opacity-only fade because its measured height
+     is asserted against the viewport. */
+  .sidebar-head > *, .session-rail > *, .workspace-head-inner, .sidebar-footer > * {
+    animation: cabin-settle var(--motion-row) both;
+  }
+  #composer-shell { animation: composer-settle var(--motion-row) both; }
+  .sidebar-head > *:nth-child(2), .workspace-head-inner { animation-delay: 24ms; }
+  .sidebar-head > *:nth-child(3) { animation-delay: 48ms; }
+  .sidebar-head > *:nth-child(n+4), .sidebar-footer > * { animation-delay: 72ms; }
+  #composer-shell { animation-delay: 48ms; }
+  @keyframes cabin-settle {
+    from { transform: translateY(calc(var(--s2) + var(--s1))); opacity: 0; }
+  }
+  @keyframes composer-settle {
+    from { opacity: 0; }
   }
 }
 
@@ -560,4 +583,46 @@ legend { padding-inline: var(--s1); font-size: var(--small); color: var(--muted)
   .compose-submit .button { min-inline-size: var(--touch); padding-inline: var(--s2); }
   .interactions:not(:empty) { margin-block-start: var(--s4); }
   dialog { padding: var(--s4); }
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  /* The welcome state replaces a whole conversation, so it earns one reveal
+     rather than a per-element stagger that would read as a queue. */
+  #welcome:not([hidden]), #inactive-session:not([hidden]) {
+    animation: welcome-arrive var(--motion-row) both;
+  }
+  @keyframes welcome-arrive {
+    from { transform: translateY(var(--s2)); opacity: 0; }
+  }
+  /* Attachments are added deliberately, one at a time, and are few. */
+  .attachment { animation: attachment-land var(--motion-row) both; }
+  @keyframes attachment-land {
+    from { transform: scale(.94); opacity: 0; }
+  }
+  .compose-box { transition: border-color var(--motion-disclosure); }
+  .compose-box:has(> textarea:focus-visible) { border-color: var(--accent); }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .session-link, .session-group-toggle, .workspace-entry, .tool-group-summary {
+    transition: background-color var(--motion-disclosure), color var(--motion-disclosure);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  /* A theme or palette swap repaints every surface at once. One veil fade
+     bridges the two frames without moving any layout. */
+  :root[data-appearance-fade] body::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 9;
+    pointer-events: none;
+    background: var(--page);
+    animation: appearance-veil var(--motion-tint);
+  }
+  @keyframes appearance-veil {
+    from { opacity: .55; }
+    to { opacity: 0; }
+  }
 }

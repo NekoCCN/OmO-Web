@@ -72,6 +72,18 @@
 .dag-graph-map[data-wide] .dag-graph-edges > path { stroke-width: var(--focus); }
 .dag-graph-edges > path[data-cross-wave] { stroke-dasharray: var(--s2) var(--s1); }
 
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  /* Pointer selection lights the whole route at once. The edges fade their
+     ink in a single sweep; geometry, width and dash pattern never animate, so
+     nothing about the drawn branch moves. */
+  .dag-graph-edges[data-dag-route-feedback] > path[data-related] {
+    animation: dag-route-ink var(--motion-enter);
+  }
+  @keyframes dag-route-ink {
+    from { stroke: var(--dag-edge-ink); }
+  }
+}
+
 .dag-graph-edges marker path { fill: var(--dag-edge-ink); }
 .dag-graph-edges marker[data-related] path { fill: var(--dag-edge-selected-ink); }
 .dag-graph-edges > path[data-related] { stroke: var(--dag-edge-selected-ink); stroke-width: var(--focus); }

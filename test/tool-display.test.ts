@@ -848,7 +848,14 @@ browserTest("Keyboard disclosure and live settlement give bounded feedback witho
         for (const type of ["transitionrun", "animationstart"]) ${summary}.addEventListener(type, event => {
           window.toolFeedback.push([type, event.propertyName ?? event.animationName]);
         }); })()`);
-      expect(await browser.evaluate(`document.getAnimations().some(a => a.effect?.target?.closest?.(".tool-details"))`)).toBe(false);
+      // A running tool now shows its own progress rail. What must still hold is
+      // that the rail never resizes the card or the disclosure target.
+      const runningIndicator = await browser.evaluate(`getComputedStyle(${details}, "::after").animationName`);
+      expect(runningIndicator).toBe(mode === "normal" ? "tool-running-rail" : "none");
+      const runningFrame = `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`;
+      const beforeRunning = await browser.evaluate<number[]>(measure);
+      await browser.evaluate(runningFrame);
+      expect(await browser.evaluate<number[]>(measure)).toEqual(beforeRunning);
       const closed = await browser.evaluate<number[]>(measure);
       await capture(browser, `feedback-${mode}-01-closed`);
       await browser.press("Enter");

@@ -67,7 +67,9 @@ function renderPart(part: Wire, kind: "markdown" | "plain" | "tool", previous?: 
         text.textContent = thinking;
         return previous;
       }
-      return fold(tr("思考过程", "Thinking"), el("p", "plain muted", thinking));
+      const node = fold(tr("思考过程", "Thinking"), el("p", "plain muted", thinking));
+      node.dataset.thinking = "";
+      return node;
     }
     case "image": {
       const data = str(part.data);
@@ -206,6 +208,11 @@ function renderMessage(message: Wire, live: boolean, renderCall: (part: Wire, in
     if (!writingHidden) writingVisibility.observe(writing);
   }
   const content = (toolOnly ? rendered.filter(({ part }) => part.type === "toolCall") : rendered).flatMap(part => part.node ?? []);
+  // Only the live tail keeps its progress dot; earlier thinking records are
+  // history and stop animating as soon as a newer message takes the tail.
+  for (const record of node.querySelectorAll("details[data-thinking]")) {
+    record.toggleAttribute("data-thinking-live", live);
+  }
   const kept = new Set(content);
   for (const old of before?.parts ?? []) if (old.node?.parentNode === body && !kept.has(old.node)) old.node.remove();
   if (before && before.notices !== notices) for (const old of before.notices) old.remove();

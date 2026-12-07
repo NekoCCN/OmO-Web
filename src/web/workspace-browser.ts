@@ -136,8 +136,7 @@ export function workspaceBrowser(
     entries.hidden = true;
     if (naming()) stopNaming();
   }
-
-  function paint(data: Wire): void {
+  function paint(data: Wire, created?: string): void {
     const canonical = str(data.path);
     if (!canonical || !Array.isArray(data.entries)) throw new Error("Invalid browse response");
     parent = str(data.parent);
@@ -154,6 +153,7 @@ export function workspaceBrowser(
       const control = kind === "directory"
         ? button("", () => browse(destination), "button--quiet workspace-entry")
         : el("div", "workspace-entry");
+      if (created !== undefined && destination === created) row.dataset.created = "";
       control.append(el("bdi", "break", name), el("span", "small muted", kind === "directory" ? tr("目录 ›", "Folder ›") : tr("文件", "File")));
       row.append(control);
       entries.append(row);
@@ -206,7 +206,7 @@ export function workspaceBrowser(
     void request("prepare", "folder", { path: listed, name: folderName.value.trim() }, data => {
       folderForm.hidden = true;
       folderName.value = "";
-      paint(data);
+      paint(data, str(data.created));
       message(tr("文件夹已创建。", "Folder created."));
       // The disabled submit button and then the hidden form both drop focus to
       // the body, so restore it after those updates have settled.
