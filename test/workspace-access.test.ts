@@ -336,3 +336,55 @@ test("browse inside an authorized workspace subtree needs no consent", async () 
   expect(await (await post("workspaces/prepare", { path: root, purpose: "browse" })).json()).toMatchObject({ status: "authorized", path: root });
   expect(await (await post("workspaces/prepare", { path: child, purpose: "browse" })).json()).toMatchObject({ status: "authorized", path: child });
 });
+
+test("creating a folder needs an authorized listing and one plain name", async () => {
+  const { post, root, outside } = await launch();
+  const created = await post("workspaces/folder", { path: root, name: "notes" });
+  expect(created.status).toBe(201);
+  const listing = await created.json();
+  expect(listing).toMatchObject({ path: root, created: join(root, "notes") });
+  expect(listing.entries.some((entry: { name: string; kind: string }) => entry.name === "notes" && entry.kind === "directory")).toBe(true);
+
+  // One segment only, and nothing the native host would treat as traversal.
+  for (const name of ["", "..", ".", "a/b", "a\\b", "two words/../x", "\u0000bad", "x".repeat(256)]) {
+    expect((await post("workspaces/folder", { path: root, name })).status).toBe(400);
+  }
+  expect((await post("workspaces/folder", { path: root, name: "notes" })).status).toBe(409);
+  expect((await post("workspaces/folder", { path: outside, name: "escape" })).status).toBe(403);
+  expect((await post("workspaces/folder", { path: root, name: "ok", extra: true })).status).toBe(400);
+});
+
+test("a session-free folder can be removed without touching its directory", async () => {
+  const { post, get, root, outside, child } = await launch();
+  const created = await post("workspaces/folder", { path: root, name: "kept" });
+  expect(created.status).toBe(201);
+  const nested = join(root, "kept");
+
+  // A folder inside the tree is not itself an authorized root.
+  expect((await post("workspaces/remove", { path: nested })).status).toBe(403);
+  expect((await post("workspaces/remove", { path: outside })).status).toBe(403);
+  expect((await post("workspaces/remove", { path: root, extra: 1 })).status).toBe(400);
+
+  const removed = await post("workspaces/remove", { path: root });
+  expect(removed.status).toBe(200);
+  expect(await removed.json()).toEqual({ path: root, workspaces: [] });
+  // The directory keeps its contents; only the authorization is gone.
+  expect(await (await post("workspaces/browse", { path: root })).status).toBe(403);
+  expect(await (await get("bootstrap")).json()).toMatchObject({ workspaces: [] });
+  expect((await post("sessions", { cwd: root })).status).toBe(403);
+  await writeFile(join(nested, "still-there.txt"), "content");
+  expect(await (await post("workspaces/prepare", { path: root })).json()).toMatchObject({ status: "confirmation_required" });
+  expect(child.length).toBeGreaterThan(0);
+});
+
+test("a folder with an open session refuses removal", async () => {
+  const { post, root } = await launch();
+  const opened = await post("sessions", { cwd: root, name: "busy" });
+  expect(opened.status).toBe(201);
+  const refused = await post("workspaces/remove", { path: root });
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toMatchObject({ code: "workspace_in_use" });
+  // The folder stays authorized after the refusal.
+  expect(await (await post("workspaces/prepare", { path: root })).json()).toMatchObject({ status: "authorized", path: root });
+  expect((await post("workspaces/browse", { path: root })).status).toBe(200);
+});

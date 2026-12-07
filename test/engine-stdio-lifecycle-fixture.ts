@@ -38,6 +38,10 @@ if (mode === "fail-once-then-ok") {
   }
 }
 
+if (mode === "restart-counter") {
+  appendFileSync(join(stateDir, "boots.log"), `${process.pid}\n`);
+}
+
 if (mode === "hang-boot-ignore-eof") {
   spawnRetainingDescendant(false);
   // Keep process alive and ignore stdin EOF and RPC requests.

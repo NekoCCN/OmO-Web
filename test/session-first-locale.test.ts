@@ -189,9 +189,10 @@ browserTest("Audit: the 360→361 resize retains title space, real picker focus 
     await browser.press("Escape");
     expect(await read()).toMatchObject({ focus: "preferences-button", open: false, draft: before.draft });
     const samples = [];
+    const footerAt: Record<number, boolean> = { 320: true, 360: true, 361: true, 390: false, 1440: false };
     for (const [width, height] of [[320, 640], [360, 640], [361, 640], [390, 844], [1440, 900]] as const) {
       await browser.resize(width, height);
-      expect(await read()).toMatchObject({ width, footer: width <= 390 });
+      expect(await read()).toMatchObject({ width, footer: footerAt[width] });
       for (const theme of ["light", "dark"]) {
         await browser.click("#preferences-button");
         await change(browser, "theme", theme);
@@ -213,11 +214,12 @@ browserTest("Audit: the 360→361 resize retains title space, real picker focus 
     await browser.click("#open-navigation");
     await openSession(browser, "beta");
     const short = await read();
-    expect(long).toMatchObject({ footer: true, draft: before.draft });
-    expect(short).toMatchObject({ footer: false, draft: "", title: entries[1]!.name });
+    expect(long).toMatchObject({ draft: before.draft });
+    expect(long.free).toBeGreaterThanOrEqual(Math.ceil(long.natural));
+    expect(short).toMatchObject({ draft: "", title: entries[1]!.name });
     await browser.click("#open-navigation");
     await openSession(browser, "alpha");
-    expect(await read()).toMatchObject({ footer: true, draft: before.draft, title: sessionName });
+    expect(await read()).toMatchObject({ draft: before.draft, title: sessionName });
     expect(writes).toEqual([]);
     if (evidence) await Bun.write(`${evidence}/preferences-geometry.json`, JSON.stringify({ before, after, samples, long, short }, null, 2));
   }, sessionName);

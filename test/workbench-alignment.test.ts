@@ -953,6 +953,37 @@ browserTest("slash settings opens native-session controls locally and slash comp
   });
 });
 
+type PhoneMetrics = { inset: number; toolCard: number; dialogPadding: number; targets: number[]; overflow: boolean };
+
+browserTest("phone layouts tighten chrome without shrinking any named control", async () => {
+  const probe = (browser: Bun.WebView) => browser.evaluate<PhoneMetrics>(`(() => {
+    const read = document.querySelector("#transcript");
+    const card = document.querySelector("#messages .tool-card-content, #messages .tool-details > .fold-body");
+    const dialog = document.querySelector("#workspace-browser-dialog");
+    const targets = [...document.querySelectorAll(".sidebar-head button:not([hidden]), .compose-submit .button:not([hidden]), #details-button")]
+      .filter(node => node.getClientRects().length).map(node => node.getBoundingClientRect().height);
+    return {
+      inset: parseFloat(getComputedStyle(read).paddingInlineStart),
+      toolCard: card ? parseFloat(getComputedStyle(card).paddingInlineStart) : -1,
+      dialogPadding: dialog ? parseFloat(getComputedStyle(dialog).paddingInlineStart) : -1,
+      targets,
+      overflow: document.documentElement.scrollWidth !== innerWidth,
+    };
+  })()`);
+
+  const wide = { inset: 0, toolCard: 0 } as PhoneMetrics;
+  let phone: PhoneMetrics | undefined;
+  await workbench(900, 800, async browser => { Object.assign(wide, await probe(browser)); }, false, undefined, true);
+  await workbench(390, 844, async browser => { phone = await probe(browser); }, false, undefined, true);
+  if (!phone) throw new Error("Phone layout probe did not measure the phone width");
+
+  expect(phone.overflow).toBe(false);
+  expect(phone.inset).toBeLessThan(wide.inset);
+  expect(phone.toolCard).toBeLessThan(wide.toolCard);
+  expect(phone.targets.length).toBeGreaterThan(0);
+  expect(phone.targets.every(height => height >= 44)).toBe(true);
+});
+
 browserTest("busy sessions allow local reasoning inspection but keep native commands blocked", async () => {
   await workbench(320, 640, async (browser, actions) => {
     const fill = (value: string) => browser.evaluate(`(() => {

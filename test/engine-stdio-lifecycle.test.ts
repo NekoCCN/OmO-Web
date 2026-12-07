@@ -219,6 +219,46 @@ describe("stdio Engine lifecycle", () => {
     expect(sentinel.pid !== undefined && isAlive(sentinel.pid)).toBe(true);
   });
 
+  test("restart replaces the live host and reports the fresh one as online", async () => {
+    const { stateDir, engine, statuses } = await prepare("restart-counter");
+    await within(engine.probe(), 4_000, "probe before restart");
+    expect(engine.status.online).toBe(true);
+    const boots = async () => (await readFile(join(stateDir, "boots.log"), "utf8")).trim().split("\n").filter(Boolean);
+    expect((await boots()).length).toBe(1);
+
+    const first = await within(engine.restart(), 6_000, "engine.restart()");
+    expect(first.online).toBe(true);
+    expect((await boots()).length).toBe(2);
+    // The browser depends on the status callback, not only the receipt.
+    expect(statuses.at(-1)).toBe(true);
+    // The restarted host answers normally, so the old route is truly replaced.
+    await expect(within(engine.request("get_protocol_info", {}), 4_000, "request after restart"))
+      .resolves.toMatchObject({ mode: "multi" });
+    await within(engine.stop(), 4_000, "stop after restart");
+  });
+
+  test("concurrent restart requests share one host replacement", async () => {
+    const { stateDir, engine } = await prepare("restart-counter");
+    await within(engine.probe(), 4_000, "probe before shared restart");
+    const boots = async () => (await readFile(join(stateDir, "boots.log"), "utf8")).trim().split("\n").filter(Boolean);
+    const [a, b] = await within(Promise.all([engine.restart(), engine.restart()]), 8_000, "two restarts");
+    expect(a.online).toBe(true);
+    expect(b.online).toBe(true);
+    // One in-flight restart, so exactly one extra boot rather than two races.
+    expect((await boots()).length).toBe(2);
+    await within(engine.stop(), 4_000, "stop after shared restart");
+  });
+
+  test("restart after a stopped engine does not revive it", async () => {
+    const { engine, statuses } = await prepare("restart-counter");
+    await within(engine.probe(), 4_000, "probe before stop");
+    await within(engine.stop(), 4_000, "stop before restart");
+    const before = statuses.length;
+    const status = await within(engine.restart(), 6_000, "restart after stop");
+    expect(status.online).toBe(false);
+    expect(statuses.length).toBe(before);
+  });
+
   test("fails promptly with ENOENT message and stops cleanly for a missing stdio binary", async () => {
     const engine = new Engine(
       ["/nonexistent/omo-stdio-missing-binary", "--mode", "rpc"],
