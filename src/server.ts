@@ -58,6 +58,8 @@ const LIVE_TRANSCRIPT_EVENTS = new Set([
 const encoder = new TextEncoder();
 const workspacePath = z.strictObject({ path: z.string().min(1).max(4096), purpose: z.enum(["workspace", "browse"]).optional() });
 const workspaceDecision = z.strictObject({ confirmation: z.uuid(), allow: z.boolean() });
+const workspaceRemoval = z.strictObject({ path: workspacePath.shape.path });
+const folderCreation = z.strictObject({ path: workspacePath.shape.path, name: z.string().min(1).max(255) });
 const overviewDeleteInput = z.strictObject({
   confirm: z.literal(true),
   ids: z.array(overviewId).min(1).max(MAX_HISTORY_DELETE_IDS)
@@ -427,8 +429,7 @@ export async function startApp(settings: AppSettings) {
             ? { "Content-Security-Policy": `${headers["Content-Security-Policy"]}; frame-src 'self'` } : {};
           return new Response(file, { headers: { ...headers, ...csp, "Content-Type": file.type } });
         }
-        if (pathname === "/api/bootstrap") {
-          try { if (await workspaces.exact(root) !== undefined) await engine.probe(); } catch (error) {
+        if (pathname === "/api/bootstrap") {          try { if (await workspaces.exact(root) !== undefined) await engine.probe(); } catch (error) {
             if (!(error instanceof WebError)) throw error;
           }
           return json({ token: secret, engine: browserEngineStatus(engine.status), workspaces: await workspaces.paths(), sessions: await sessions.scopedList(),
@@ -559,9 +560,26 @@ export async function startApp(settings: AppSettings) {
       } else if (pathname === "/api/sessions") {
         const { cwd, name } = openInput.parse(await payload(request));
         return json({ session: await sessions.create(cwd, name) }, 201);
+      } else if (pathname === "/api/engine/restart") {
+        emptyBody.parse(await payload(request));
+        const status = await engine.restart();
+        return json({ engine: browserEngineStatus(status) });
       } else if (pathname === "/api/workspaces/browse") {
         const { path } = workspacePath.parse(await payload(request));
         return apiJson(await workspaces.browse(path));
+      } else if (pathname === "/api/workspaces/folder") {
+        const { path, name } = folderCreation.parse(await payload(request));
+        return json(await workspaces.createDirectory(path, name), 201);
+      } else if (pathname === "/api/workspaces/remove") {
+        const { path } = workspaceRemoval.parse(await payload(request));
+        const sessionsLeft = await sessions.scopedList();
+        // Folders are only removable once nothing of theirs is open, so a live
+        // turn can never be orphaned by dropping its directory authorization.
+        if (sessionsLeft.some(session => session.cwd === path)) {
+          throw new WebError(409, "workspace_in_use", "此目录仍有会话，请先关闭会话。");
+        }
+        const removed = await workspaces.remove(path);
+        return json(removed);
       } else if (pathname === "/api/workspaces/prepare") {
         const { path, purpose } = workspacePath.parse(await payload(request));
         return json(await workspaces.prepare(path, purpose ?? "workspace"));

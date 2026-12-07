@@ -236,6 +236,9 @@
 .preference-row select { min-inline-size: 0; font-size: inherit; font-weight: 400; }
 #language-feedback { grid-column: 1 / -1; padding-block: var(--s1); }
 .workspace-path-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s2); align-items: end; }
+#workspace-browser-folder-form { grid-template-columns: minmax(0, 1fr) auto auto; }
+#workspace-browser-folder-form > label { grid-column: 1 / -1; }
+#workspace-browser-new-folder, #workspace-browser-remove { justify-self: start; }
 .workspace-path-form input, #workspace-browser-root { inline-size: 100%; min-inline-size: 0; }
 #workspace-browser-root { font-size: var(--small); text-overflow: ellipsis; }
 #new-cwd, #cli-live-session { inline-size: 100%; min-inline-size: 0; text-overflow: ellipsis; }
@@ -1071,6 +1074,39 @@ button.workspace-entry { color: var(--accent); }
   #cli-live-transcript {
     max-block-size: min(var(--code-height), calc(100dvh / 3));
   }
+}
+
+/* Phones spend width on chrome, so trim the reading shell rather than the
+   touch targets: every named control keeps its 44px target in styles.css. */
+@media (max-width: 760px) {
+  #transcript, #cli-follow-view { padding-inline-end: var(--s3); }
+  :is(#messages, #cli-follow-messages) { gap: var(--s1); }
+  :is(#messages, #cli-follow-messages) > .message { gap: var(--s1); padding-block: var(--s1); }
+  :is(#messages, #cli-follow-messages) > .message--user > .message-body { padding: var(--s1) var(--s2); }
+  /* Keep the reply on the same text axis as the user body above it. */
+  :is(#messages, #cli-follow-messages) > .message--assistant .prose {
+    padding-inline: calc(var(--s2) + var(--stroke));
+  }
+  :is(#messages, #cli-follow-messages) .message-body > :is(.plain, .prose) { max-inline-size: none; }
+  .request-form { padding: var(--s2); gap: var(--s2); }
+  .composer-shell { padding-inline: var(--s3); }
+  .compose-box #prompt { padding-inline: var(--s2); }
+  dialog { padding: var(--s3); }
+  .metric-highlights { gap: var(--s1); }
+  .metric-tile { padding: var(--s2); }
+  .runtime-panel { gap: var(--s2); }
+  .session-rail { padding-inline: var(--s3); }
+  .session-group-toggle { padding-inline: var(--s1); }
+}
+
+@media (max-width: 420px) {
+  .main { --workbench-inset: var(--s2); }
+  #transcript, #cli-follow-view { padding-inline-end: var(--s2); }
+  :is(#messages, #cli-follow-messages) > .message > header { gap: var(--s1); }
+  .composer-shell { padding-inline: var(--s2); }
+  dialog { padding: var(--s2); }
+  .request-form { padding: var(--s1) var(--s2); }
+  .session-rail { padding-inline: var(--s2); }
 }
 
 @media (max-width: 360px) {

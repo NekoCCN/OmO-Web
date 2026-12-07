@@ -366,6 +366,7 @@ type Connection = {
 export class Engine {
   #peer: Connection | undefined;
   #boot: Promise<Connection> | undefined;
+  #restarting: Promise<EngineStatus> | undefined;
   #stopping = new Set<Promise<void>>();
   #stopped = false;
   status: EngineStatus = { online: false };
@@ -404,6 +405,32 @@ export class Engine {
 
   async probe(): Promise<void> {
     await this.#connect();
+  }
+
+  /** Restart the OmO Native host behind this Web session without losing Web
+   * state. Live native routes are dropped first; the browser reconciles after
+   * the fresh host reports online. Concurrent calls share one attempt. */
+  restart(): Promise<EngineStatus> {
+    this.#restarting ??= this.#restart();
+    return this.#restarting;
+  }
+
+  async #restart(): Promise<EngineStatus> {
+    try {
+      const current = this.#peer;
+      this.#peer = undefined;
+      this.capabilities = new Set();
+      if (current) await this.#trackStop(current);
+      const boot = this.#boot;
+      if (boot) await boot.then(() => undefined, () => undefined);
+      if (this.#stopped) return this.status;
+      this.status = { online: false };
+      this.onStatus(this.status);
+      try { await this.#connect(); } catch (error) { if (!(error instanceof WebError)) throw error; }
+      return this.status;
+    } finally {
+      this.#restarting = undefined;
+    }
   }
 
   #trackStop(peer: Connection): Promise<void> {

@@ -106,6 +106,7 @@
       <div class="sidebar-footer stack stack--tight">
         <p id="connection" class="connection small" role="status"><span class="status-dot"></span><span id="connection-label" data-en="Connecting">正在连接</span></p>
         <p id="engine-version" class="small muted break" hidden></p>
+        <button type="button" class="button button--quiet small" id="engine-restart" data-en="Restart OmO" hidden>重启 OmO</button>
       </div>
     </aside>
     <button type="button" id="nav-scrim" class="nav-scrim" aria-label="关闭会话导航" data-en-aria-label="Close session navigation" tabindex="-1" hidden></button>
@@ -389,6 +390,7 @@
         <button type="button" class="button button--quiet" id="workspace-browser-close" data-en="Close" autofocus>关闭</button>
       </header>
       <p id="workspace-browser-feedback" class="notice small" role="status" hidden></p>
+      <button type="button" id="workspace-browser-remove" class="button button--quiet small" data-en="Remove folder" hidden>移除文件夹</button>
       <div id="workspace-browser-navigation" class="stack">
         <form id="workspace-browser-form" class="workspace-path-form">
           <label class="field">
@@ -404,6 +406,15 @@
             <h3 data-en="Folders and files">子目录与文件</h3>
             <button type="button" id="workspace-browser-up" class="button" data-en="Parent directory" disabled>上一级</button>
           </div>
+          <form id="workspace-browser-folder-form" class="workspace-path-form" hidden>
+            <label class="field">
+              <span data-en="New folder name">新文件夹名称</span>
+              <input id="workspace-browser-folder-name" class="path" type="text" required autocomplete="off" autocapitalize="off" spellcheck="false">
+            </label>
+            <button type="submit" id="workspace-browser-folder-create" class="button button--primary" data-en="Create folder">创建文件夹</button>
+            <button type="button" id="workspace-browser-folder-cancel" class="button button--quiet" data-en="Cancel">取消</button>
+          </form>
+          <button type="button" id="workspace-browser-new-folder" class="button button--quiet" data-en="New folder" hidden>新建文件夹</button>
           <p id="workspace-browser-current" class="path notice small workspace-full-path" dir="ltr" tabindex="-1" hidden></p>
           <p id="workspace-browser-status" class="small muted" role="status"></p>
           <ul id="workspace-browser-entries" class="workspace-entries" aria-label="目录与文件名" data-en-aria-label="Directory and file names" hidden></ul>

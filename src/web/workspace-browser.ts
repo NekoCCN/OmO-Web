@@ -1,11 +1,12 @@
 import type { Api } from "./api.ts";
+import { RequestError } from "./api.ts";
 import { byId, button, el, notice, object, option, str } from "./dom.ts";
 import type { Wire } from "./dom.ts";
 import { tr } from "./locale.ts";
 
 type Platform = "posix" | "win32";
 type Purpose = "workspace" | "browse";
-type Operation = { readonly kind: "browse" | "prepare" | "apply"; readonly controller: AbortController };
+type Operation = { readonly kind: "browse" | "prepare" | "apply" | "folder" | "remove"; readonly controller: AbortController };
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const isTimeout = (error: unknown): boolean => error instanceof DOMException && error.name === "TimeoutError";
@@ -19,6 +20,7 @@ export function workspaceBrowser(
   scope: () => { readonly roots: readonly string[]; readonly selected: string },
   onSelect: (path: string, roots: readonly string[], fromSidebar: boolean) => void,
   restoreFocus: () => void,
+  onRemove: (path: string, roots: readonly string[]) => void,
 ) {
   const launch = byId("workspace-browser-button", HTMLButtonElement);
   const modal = byId("workspace-browser-dialog", HTMLDialogElement);
@@ -34,15 +36,37 @@ export function workspaceBrowser(
   const entries = byId("workspace-browser-entries", HTMLUListElement);
   const feedback = byId("workspace-browser-feedback", HTMLElement);
   const openDir = byId("workspace-browser-open", HTMLButtonElement);
+  const folderForm = byId("workspace-browser-folder-form", HTMLFormElement);
+  const folderName = byId("workspace-browser-folder-name", HTMLInputElement);
+  const folderCreate = byId("workspace-browser-folder-create", HTMLButtonElement);
+  const folderCancel = byId("workspace-browser-folder-cancel", HTMLButtonElement);
+  const newFolder = byId("workspace-browser-new-folder", HTMLButtonElement);
+  const removeFolder = byId("workspace-browser-remove", HTMLButtonElement);
   let platform: Platform | undefined;
   let operation: Operation | undefined;
   let parent = "";
   let restore: (() => void) | undefined;
+  let listed = "";
 
   function message(text = "", error = false): void {
     feedback.classList.toggle("error", error);
     notice(feedback, text);
   }
+
+  function folderError(error: unknown): string {
+    if (isTimeout(error)) return tr("操作超时，请重试。", "That timed out. Try again.");
+    if (error instanceof RequestError) {
+      if (error.code === "folder_exists") return tr("同名文件夹已存在。", "A folder with that name already exists.");
+      if (error.code === "invalid_folder_name") return tr("请输入单个文件夹名称，不能包含斜杠。", "Enter one folder name without slashes.");
+      if (error.code === "folder_no_space") return tr("空间不足，无法创建文件夹。", "Not enough space to create the folder.");
+      if (error.code === "folder_denied") return tr("无法在此目录创建文件夹。", "Can't create a folder here.");
+      if (error.code === "workspace_in_use") return tr("此目录仍有会话，请先关闭会话。", "Sessions still use this folder. Close them first.");
+      if (error.code === "workspace_refused") return tr("此目录已不可用。", "That folder is no longer available.");
+    }
+    return tr("操作失败，请重试。", "That didn't work. Try again.");
+  }
+
+  const naming = () => !folderForm.hidden;
 
   function render(): void {
     const applying = operation?.kind === "apply";
@@ -52,6 +76,12 @@ export function workspaceBrowser(
     roots.disabled = busy;
     up.disabled = !parent || busy;
     input.readOnly = applying;
+    folderCreate.disabled = busy;
+    folderName.disabled = busy;
+    // Creating needs a listing of the exact directory; removing needs an
+    // authorized root, and the server re-checks that nothing is open there.
+    newFolder.hidden = !listed || busy || naming();
+    removeFolder.hidden = !listed || busy || naming() || !scope().roots.includes(listed);
     close.setAttribute("aria-disabled", String(applying));
   }
 
@@ -99,12 +129,56 @@ export function workspaceBrowser(
 
   function resetListing(target = ""): void {
     parent = "";
+    listed = "";
     current.textContent = target;
     current.hidden = !target;
     entries.replaceChildren();
     entries.hidden = true;
+    if (naming()) stopNaming();
   }
 
+  function paint(data: Wire): void {
+    const canonical = str(data.path);
+    if (!canonical || !Array.isArray(data.entries)) throw new Error("Invalid browse response");
+    parent = str(data.parent);
+    listed = canonical;
+    current.textContent = canonical;
+    input.value = canonical;
+    roots.value = scope().roots.includes(canonical) ? canonical : "";
+    entries.replaceChildren();
+    for (const item of data.entries) {
+      const { name, path: destination, kind } = object(item);
+      if (typeof name !== "string" || !name || typeof destination !== "string" || !destination) continue;
+      if (kind !== "directory" && kind !== "file") continue;
+      const row = el("li");
+      const control = kind === "directory"
+        ? button("", () => browse(destination), "button--quiet workspace-entry")
+        : el("div", "workspace-entry");
+      control.append(el("bdi", "break", name), el("span", "small muted", kind === "directory" ? tr("目录 ›", "Folder ›") : tr("文件", "File")));
+      row.append(control);
+      entries.append(row);
+    }
+    entries.hidden = !entries.childElementCount;
+    status.textContent = data.truncated === true ? tr("仅显示部分条目。", "Showing some entries.")
+      : entries.hidden ? tr("空目录。", "Empty directory.") : "";
+    render();
+  }
+
+  function startNaming(): void {
+    if (!listed) return;
+    message();
+    folderForm.hidden = false;
+    folderName.value = "";
+    render();
+    folderName.focus({ preventScroll: true });
+  }
+
+  function stopNaming(): void {
+    folderForm.hidden = true;
+    folderName.value = "";
+    if (modal.open && listed) newFolder.focus({ preventScroll: true });
+    render();
+  }
   function browse(path: string, focusPath = true): void {
     if (!path || (operation && operation.kind !== "browse") || !modal.open) return;
     input.value = path;
@@ -117,33 +191,54 @@ export function workspaceBrowser(
     resetListing(path);
     message();
     status.textContent = tr("正在读取目录…", "Reading directory…");
-    void request("browse", "browse", { path }, data => {
-      const canonical = str(data.path);
-      if (!canonical || !Array.isArray(data.entries)) throw new Error("Invalid browse response");
-      parent = str(data.parent);
-      current.textContent = canonical;
-      input.value = canonical;
-      roots.value = scope().roots.includes(canonical) ? canonical : "";
-      for (const item of data.entries) {
-        const { name, path: destination, kind } = object(item);
-        if (typeof name !== "string" || !name || typeof destination !== "string" || !destination) continue;
-        if (kind !== "directory" && kind !== "file") continue;
-        const row = el("li");
-        const control = kind === "directory"
-          ? button("", () => browse(destination), "button--quiet workspace-entry")
-          : el("div", "workspace-entry");
-        control.append(el("bdi", "break", name), el("span", "small muted", kind === "directory" ? tr("目录 ›", "Folder ›") : tr("文件", "File")));
-        row.append(control);
-        entries.append(row);
-      }
-      entries.hidden = !entries.childElementCount;
-      status.textContent = data.truncated === true ? tr("仅显示部分条目。", "Showing some entries.") : entries.hidden ? tr("空目录。", "Empty directory.") : "";
-      render();
-    }, error => {
+    void request("browse", "browse", { path }, data => paint(data), error => {
       status.textContent = "";
       roots.value = "";
       message(isTimeout(error) ? tr("读取超时，请重试。", "Read timed out. Try again.")
         : tr("无法读取目录，请核对路径。", "Couldn't read the directory. Check the path."), true);
+    });
+  }
+
+  function createFolder(): void {
+    if (!listed || operation) return;
+    folderCreate.disabled = true;
+    message(tr("正在创建…", "Creating…"));
+    void request("prepare", "folder", { path: listed, name: folderName.value.trim() }, data => {
+      folderForm.hidden = true;
+      folderName.value = "";
+      paint(data);
+      message(tr("文件夹已创建。", "Folder created."));
+      // The disabled submit button and then the hidden form both drop focus to
+      // the body, so restore it after those updates have settled.
+      window.setTimeout(() => {
+        if (modal.open && !newFolder.hidden) newFolder.focus({ preventScroll: true });
+      }, 0);
+    }, error => {
+      render();
+      message(folderError(error), true);
+    });
+  }
+
+  function removeCurrent(): void {
+    if (!listed || operation || !scope().roots.includes(listed)) return;
+    message(tr("正在移除…", "Removing…"));
+    void request("prepare", "remove", { path: listed }, data => {
+      const removed = str(data.path);
+      if (!removed) throw new Error("Invalid folder receipt");
+      parent = "";
+      resetListing();
+      onRemove(removed, workspacePaths(data.workspaces));
+      setRoots();
+      message(tr("已从工作区移除，目录内容未改动。", "Removed from workspaces. The folder itself is unchanged."));
+      // The removed row and its button are gone, so move focus to the path
+      // field instead of letting it fall back to the page body.
+      window.setTimeout(() => {
+        if (modal.open) input.focus({ preventScroll: true });
+      }, 0);
+      render();
+    }, error => {
+      render();
+      message(folderError(error), true);
     });
   }
 
@@ -157,8 +252,7 @@ export function workspaceBrowser(
     onSelect(path, allowed, fromSidebar);
   }
 
-  function openDirectory(path: string, purpose: Purpose = "workspace"): void {
-    if (!path || (operation && operation.kind !== "browse")) return;
+  function openDirectory(path: string, purpose: Purpose = "workspace"): void {    if (!path || (operation && operation.kind !== "browse")) return;
     if (operation?.kind === "browse") status.textContent = "";
     message(tr("打开目录…", "Opening directory…"));
     const failed = (error: unknown) => message(
@@ -237,6 +331,14 @@ export function workspaceBrowser(
   });
   roots.addEventListener("change", () => browse(roots.value));
   up.addEventListener("click", () => openDirectory(parent, "browse"));
+  newFolder.addEventListener("click", startNaming);
+  folderCancel.addEventListener("click", stopNaming);
+  folderForm.addEventListener("submit", event => {
+    event.preventDefault();
+    createFolder();
+  });
+  folderName.addEventListener("input", () => message());
+  removeFolder.addEventListener("click", removeCurrent);
   close.addEventListener("click", dismiss);
   modal.addEventListener("cancel", event => {
     event.preventDefault();

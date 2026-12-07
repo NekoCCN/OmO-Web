@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import type { BigIntStats } from "node:fs";
-import { lstat, open, opendir, realpath } from "node:fs/promises";
+import { lstat, mkdir, open, opendir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { WebError } from "./protocol.ts";
 
@@ -86,6 +86,15 @@ const invalidPath = () => new WebError(400, "invalid_workspace", "请选择有�
 const refused = () => new WebError(403, "workspace_refused", "此工作目录未获授权或已不可用。");
 const stale = () => new WebError(409, "workspace_confirmation_stale", "目录确认已失效，请重新选择。");
 
+/** One path segment a native host can create: no separators, no traversal, no
+ * display controls, and the same Windows name rules the listing already uses. */
+function folderName(name: string): string | undefined {
+  if (!name || name === "." || name === ".." || name.length > 255) return undefined;
+  if (displayControls.test(name) || /[/\\]/u.test(name)) return undefined;
+  if (workspacePlatform === "win32" && !validWindowsPart(name)) return undefined;
+  return name;
+}
+
 export type WorkspacePurpose = "workspace" | "browse";
 type Directory = NonNullable<Awaited<ReturnType<typeof canonicalDirectory>>>;
 type Entry = { readonly name: string; readonly path: string; readonly kind: "directory" | "file" };
@@ -140,6 +149,15 @@ export class WorkspaceAccess {
 
   launchKey(path: string): string | undefined {
     return this.#launchRoots.get(path);
+  }
+
+  /** Stop authorizing one folder while keeping its directory untouched. Only the
+   * session-free case is offered, so this never closes or orphans a live turn. */
+  forget(path: string): boolean {
+    if (this.#roots.get(path) === undefined) return false;
+    this.#roots.delete(path);
+    this.#persistRoots();
+    return true;
   }
 
   async exact(path: string): Promise<string | undefined> {
@@ -203,6 +221,11 @@ export class WorkspaceAccess {
     return { status: "confirmation_required", path: directory.path, confirmation, expiresAt } as const;
   }
 
+  async remove(path: string) {
+    if (!this.forget(path)) throw refused();
+    return { path, workspaces: await this.paths() };
+  }
+
   async confirm(confirmation: string, allow: boolean) {
     const pending = this.#pending.get(confirmation);
     this.#pending.delete(confirmation);
@@ -220,7 +243,8 @@ export class WorkspaceAccess {
     return { path, workspaces: [...this.#roots.keys()] };
   }
 
-  async browse(input: string) {
+  /** Resolve the closest live root that still contains this path. */
+  async #browseTarget(input: string) {
     const requested = nativePath(input);
     if (!requested) throw invalidPath();
     const roots = [...this.#roots.keys(), ...this.#browseRoots.keys()]
@@ -230,12 +254,43 @@ export class WorkspaceAccess {
       if (key === undefined) continue;
       const target = await canonicalDirectory(requested, true);
       if (!target || !contains(path, target.path)) throw refused();
-      const entries = await this.#list({ path, key }, target);
-      const up = dirname(target.path);
-      const parent = samePath(up, target.path) ? null : up;
-      return { path: target.path, parent, ...entries };
+      return { root: { path, key }, target };
     }
     throw refused();
+  }
+
+  async browse(input: string) {
+    const { root, target } = await this.#browseTarget(input);
+    const entries = await this.#list(root, target);
+    const up = dirname(target.path);
+    const parent = samePath(up, target.path) ? null : up;
+    return { path: target.path, parent, ...entries };
+  }
+
+  /** Create one child directory inside an authorized listing, then return the
+   * refreshed parent listing so a stale view cannot hide the new folder. */
+  async createDirectory(input: string, name: string) {
+    const folder = folderName(name);
+    if (!folder) throw new WebError(400, "invalid_folder_name", "请输入单个文件夹名称。");
+    const { root, target } = await this.#browseTarget(input);
+    const created = join(target.path, folder);
+    if (!samePath(dirname(created), target.path)) throw invalidPath();
+    await this.#verify(root, target);
+    try {
+      await mkdir(created);
+    } catch (error) {
+      const code = error instanceof Error && "code" in error ? String(error.code) : "";
+      if (code === "EEXIST") throw new WebError(409, "folder_exists", "同名文件夹已存在。");
+      if (code === "ENOENT") throw refused();
+      if (code === "ENOSPC" || code === "EDQUOT") throw new WebError(507, "folder_no_space", "空间不足，无法创建文件夹。");
+      throw new WebError(403, "folder_denied", "无法在此目录创建文件夹。");
+    }
+    // The listing re-checks the root and the parent identity, so a swap during
+    // creation is reported instead of returning entries for another directory.
+    const entries = await this.#list(root, target);
+    const up = dirname(target.path);
+    const parent = samePath(up, target.path) ? null : up;
+    return { path: target.path, parent, created, ...entries };
   }
 
   async #verify(root: Directory, target: Directory) {

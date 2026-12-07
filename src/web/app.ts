@@ -130,6 +130,8 @@ let current: View | undefined;
 const resetProjectRules = bindProjectRules(api,
   () => inspector.open && current?.status === "ready" ? current.session.id : undefined);
 let engine: Wire = {};
+let restarting = false;
+let restartError = "";
 let handoffSupport: Wire = {};
 let connection: "connecting" | "online" | "offline" = "connecting";
 let transport: "waiting" | "open" | "lost" = "waiting";
@@ -258,6 +260,19 @@ const browser = workspaceBrowser(api, () => ({ roots: workspaces, selected: next
   if (mobile.matches && !navOpen) btn("open-navigation").focus();
   else if (btn("workspace-browser-button").hidden) inp("search").focus();
   else btn("workspace-browser-button").focus();
+}, (path, roots) => {
+  workspaceRevision++;
+  workspaces = roots;
+  if (nextCreationDirectory === path) nextCreationDirectory = "";
+  if (directoryFilter === path) directoryFilter = "";
+  restrictRailDirectories();
+  if (current?.session.cwd === path) clearCurrentView();
+  follow.recheckWorkspace();
+  renderWorkspace();
+  live.scopeChanged();
+  history.scopeChanged();
+  void fetchSessions();
+  updateConnection();
 });
 let leavingHistory = false;
 let historyOpener = "cli-history-button";
@@ -590,7 +605,11 @@ function updateConnection(): void {
     connecting: tr("正在连接", "Connecting") }[connection];
   const version = str(engine.version);
   notice(box("engine-version"), version && tr(`引擎 ${version}`, `Engine ${version}`));
-  const message = bootError || (!navigator.onLine ? tr("浏览器已离线。", "Browser offline.")
+  const restart = btn("engine-restart");
+  restart.hidden = !bootstrapped;
+  restart.disabled = connection !== "online" || restarting;
+  restart.textContent = restarting ? tr("正在重启 OmO…", "Restarting OmO…") : tr("重启 OmO", "Restart OmO");
+  const message = bootError || restartError || (!navigator.onLine ? tr("浏览器已离线。", "Browser offline.")
     : engine.online === false ? str(engine.error) || tr("Senpi 未连接。", "Senpi offline.")
     : transport === "lost" ? tr("实时连接已断开，正在重连。", "Connection lost. Reconnecting.") : listError);
   box("banner").toggleAttribute("data-unprotected", unprotected);
@@ -3752,6 +3771,46 @@ function listen(): void {
     listError = "";
     updateConnection();
     void bootstrap(true);
+  });
+  btn("engine-restart").addEventListener("click", () => {
+    if (restarting) return;
+    // Restart drops the live native routes. A draft or running turn would be
+    // left pointing at a gone session, so those states ask for a decision
+    // first instead of silently discarding them.
+    if (sending.size || writes.size || current?.requests.size || follow.active ||
+        [...railClosures.values()].some(close => close.status === "pending")) {
+      restartError = tr("请先完成当前操作，再重启 OmO。", "Finish the current action, then restart OmO.");
+      updateConnection();
+      return;
+    }
+    restarting = true;
+    restartError = "";
+    updateConnection();
+    void (async () => {
+      try {
+        const data = await api.request("/api/engine/restart", {}, AbortSignal.timeout(120_000));
+        const status = object(data.engine);
+        if (typeof status.online === "boolean") engine = status;
+        // The server closed every native route; this page must not keep a
+        // half-live view that pretends the old session still answers.
+        if (current) {
+          current.liveKey = "";
+          current.liveMessageKeys.clear();
+          current.replyStreaming = false;
+          current.activitySettled = undefined;
+          current.tools.clear();
+          current.generationSpeed = undefined;
+          invalidateHistory(current);
+        }
+        recovering = "engine";
+        await bootstrap(true);
+      } catch (error) {
+        restartError = tr(`重启失败：${errorText(error)}`, `Restart failed: ${errorText(error)}`);
+      } finally {
+        restarting = false;
+        updateConnection();
+      }
+    })();
   });
   btn("resume").addEventListener("click", () => {
     const view = current;
