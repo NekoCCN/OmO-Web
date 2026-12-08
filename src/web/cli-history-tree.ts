@@ -33,6 +33,7 @@ export function cliHistoryTree(api: Api, picker: DirectoryPicker, openRecord: (r
   const more = btn("cli-history-more");
   const folders = new Map<string, HTMLButtonElement>();
   const rowControls = new Map<string, { row: HTMLElement; open: HTMLButtonElement; check: HTMLInputElement }>();
+  let failures: ReadonlyMap<string, string> = new Map();
   let cwd = "";
   let items: readonly HistoryRow[] = [];
   let selection = new Set<string>();
@@ -42,16 +43,18 @@ export function cliHistoryTree(api: Api, picker: DirectoryPicker, openRecord: (r
 
   const ready = () => available === true && !listing && !bulk.busy;
   const bulk = historyBulk({
-    remove(directory, targets) {
+    remove(directory, targets, onRefusal) {
       const generation = api.authGeneration;
       return removeCliJournals({ cwd: directory, ids: targets.map(row => row.id) }, {
         current: () => generation === api.authGeneration && picker.scope().paths.includes(directory),
         request: (path, body, signal) => api.request(path, body, signal, 200),
+        onRefusal,
       });
     },
     changed: renderSelection,
-    removed(directory, ids) {
+    removed(directory, ids, failedRows) {
       if (directory !== cwd) return;
+      failures = failedRows;
       selection.clear();
       items = items.filter(item => !ids.has(item.id));
       listing?.abort();
@@ -101,6 +104,15 @@ export function cliHistoryTree(api: Api, picker: DirectoryPicker, openRecord: (r
     if (item.adopted) name.append(el("small", "cli-history-linked", tr("已关联 Web", "Linked to Web")));
     open.append(name, el("small", "numerical cli-history-time", historyTime(item.updatedAt)));
     row.append(label, open);
+    const failure = failures.get(item.id);
+    if (failure) {
+      row.dataset.deleteFailed = "";
+      const reason = el("p", "session-overview-failure small", failure);
+      reason.id = `cli-history-refusal-${item.id}`;
+      open.setAttribute("aria-describedby", reason.id);
+      check.setAttribute("aria-describedby", reason.id);
+      row.append(reason);
+    }
     rowControls.set(item.id, { row, open, check });
     return row;
   }
@@ -165,6 +177,7 @@ export function cliHistoryTree(api: Api, picker: DirectoryPicker, openRecord: (r
     listing?.abort();
     listing = undefined;
     cwd = directory;
+    failures = new Map();
     filter.value = "";
     items = [];
     selection.clear();

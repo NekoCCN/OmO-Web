@@ -1,5 +1,5 @@
 import { expect, onTestFinished, test } from "bun:test";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { appendFile, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, win32 } from "node:path";
@@ -297,7 +297,7 @@ linux("refuses deletion when the exact bucket has more journals than the uniquen
   for (let i = 0; i < CLI_HISTORY_LIMITS.maxFilesPerDir; i++) {
     await writeFile(join(f.bucket(), `z-extra-${i}.jsonl`), "");
   }
-  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [id] }))).toEqual([{ id, status: "unverified" }]);
+  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [id] }))).toEqual([{ id, status: "unverified", reason: "scan-budget" }]);
   expect(await readFile(source.path)).toEqual(source.bytes);
 });
 
@@ -329,8 +329,71 @@ linux("leaves the journal alone if a registry writer cannot be verified", async 
   const id = await f.pick("unknown-owner");
   terminal.state.wrongInstance = true;
 
-  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [id] }))).toEqual([{ id, status: "unverified" }]);
+  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [id] }))).toEqual([{ id, status: "unverified", reason: "terminal-mismatch" }]);
   expect(await readFile(source.path)).toEqual(source.bytes);
+});
+
+linux("ignores abandoned terminal records without bypassing a live holder or unknown registration", async () => {
+  const terminal = await terminalFixture();
+  const f = await fixture(terminal, true);
+  const instance = randomUUID();
+  const digest = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 16);
+  const socket = join(dirname(terminal.socket), `t-${digest(instance)}.sock`);
+  const shard = join(terminal.registry, digest(socket));
+  const generation = join(shard, "generations", instance, "host.pid");
+  const pointer = join(shard, "host.pid");
+  await mkdir(dirname(generation), { recursive: true, mode: 0o700 });
+  const socketWriter = Bun.spawn([process.execPath, "-e", `
+    const {createServer} = require('node:net'), {chmodSync} = require('node:fs');
+    createServer().listen(${JSON.stringify(socket)}, () => {
+      chmodSync(${JSON.stringify(socket)}, 0o600);
+      process.kill(process.pid, 'SIGKILL');
+    });
+  `]);
+  await socketWriter.exited;
+  expect((await lstat(socket)).isSocket()).toBe(true);
+  const startTime = "2026-11-25T10:00:00.000Z";
+  const register = (pid: number) => {
+    const writer = { pid, startTime };
+    return Promise.all([
+      writeFile(pointer, line({ layout: 2, instance_id: instance, generation_dir: `generations/${instance}`, writer }), { mode: 0o600 }),
+      writeFile(generation, line({ instance_id: instance, generation: 0, launchProfileId: "tui",
+        pid, processStartTime: startTime, socket, writer }), { mode: 0o600 }),
+    ]);
+  };
+  await register(socketWriter.pid);
+  const empty = join(terminal.registry, digest("empty retired shard"));
+  await mkdir(empty, { mode: 0o700 });
+  const rpc = await addRpcHostRegistration(f.profile);
+  await rm(rpc.pointer);
+  await rm(rpc.generationDir, { recursive: true });
+  await mkdir(join(rpc.registryDir, "reservations"), { mode: 0o700 });
+
+  const alive = await f.seed("live-writer", f.cwd, terminal.state.durable);
+  const expired = await f.seed("old-writer");
+  const [aliveId, expiredId] = await Promise.all([f.pick("live-writer"), f.pick("old-writer")]);
+  const remove = async (...ids: string[]) => results(await f.post(route, { cwd: f.cwd, confirm: true, ids }));
+  await register(process.pid);
+  expect(await remove(expiredId)).toEqual([{ id: expiredId, status: "unverified", reason: "registration-unverified" }]);
+  expect(await readFile(expired.path)).toEqual(expired.bytes);
+  await register(socketWriter.pid);
+  const parked = join(shard, "handover-parked");
+  await mkdir(parked, { mode: 0o700 });
+  await writeFile(join(parked, "held"), "unfinished handover", { mode: 0o600 });
+  expect(await remove(expiredId)).toEqual([{ id: expiredId, status: "unverified", reason: "registration-unverified" }]);
+  expect(await readFile(expired.path)).toEqual(expired.bytes);
+  await rm(join(parked, "held"));
+  const unknown = join(empty, "unexpected");
+  await writeFile(unknown, "not a recognized tombstone");
+  expect(await remove(expiredId)).toEqual([{ id: expiredId, status: "unverified", reason: "registration-unverified" }]);
+  await rm(unknown);
+  expect(await remove(aliveId, expiredId)).toEqual([{ id: aliveId, status: "in_use" }, { id: expiredId, status: "deleted" }]);
+  expect(await readFile(alive.path)).toEqual(alive.bytes);
+  expect(await Bun.file(expired.path).exists()).toBe(false);
+  const trash = join(f.bucket(), ".omo-web-trash");
+  const [receipt] = await readdir(trash);
+  expect(await readFile(join(trash, receipt, "old-writer.trash"))).toEqual(expired.bytes);
+  expect((await lstat(socket)).isSocket()).toBe(true);
 });
 
 linux("deletes the batch after the terminal registry settles during the owner probe", async () => {
@@ -374,7 +437,7 @@ linux("does not treat an endpoint-shaped symlink in the Native registry as proof
   await rename(terminal.endpoint, aside);
   await symlink(aside, terminal.endpoint);
 
-  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [id] }))).toEqual([{ id, status: "unverified" }]);
+  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [id] }))).toEqual([{ id, status: "unverified", reason: "registry-unverified" }]);
   expect(await readFile(source.path)).toEqual(source.bytes);
 });
 
@@ -531,7 +594,7 @@ windows("Windows deletes idle scoped CLI history selections and rejects replaced
   const registration = join(registry, "0123456789abcdef");
   await mkdir(registration);
   expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [staleId] }))).toEqual([
-    { id: staleId, status: "unverified" },
+    { id: staleId, status: "unverified", reason: "registration-unverified" },
   ]);
   expect(await readFile(guarded.path)).toEqual(guarded.bytes);
   await rm(registration, { recursive: true });
@@ -575,7 +638,7 @@ windows("live Windows Named Pipe protects its journal without blocking an unrela
   const stillIdleId = await f.pick("pipe-identity-mismatch");
   terminal.state.wrongInstance = true;
   expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [stillIdleId] }))).toEqual([
-    { id: stillIdleId, status: "unverified" },
+    { id: stillIdleId, status: "unverified", reason: "terminal-mismatch" },
   ]);
   expect(await readFile(stillIdle.path)).toEqual(stillIdle.bytes);
 }, 45_000);

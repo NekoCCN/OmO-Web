@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { HistoryOwner } from "./cli-history.ts";
 import { WebError } from "./protocol.ts";
 import type { WireObject } from "./protocol.ts";
-import { captureWindowsTerminalOwners, discoverTerminalRegistry, registeredTerminal, verifiedRpcHostRegistration, verifyVacantTerminalRegistry } from "./terminal-registry.ts";
+import { captureWindowsTerminalOwners, discoverTerminalRegistry, registeredTerminal, retiredTerminalStamp, verifiedRpcHostRegistration, verifyVacantTerminalRegistry } from "./terminal-registry.ts";
 import type { TerminalEndpoint, TerminalRegistry } from "./terminal-registry.ts";
 import {
   admissionReply, attachReply, canonicalDirectory, displayText, interruptReply, isAssistant, leafReply, parse,
@@ -219,6 +219,7 @@ export class TerminalSessions {
     const active = () => !this.#stopped && !expires.aborted;
     const expired = (): HistoryOwnersCause => this.#stopped ? "stopped" : "probe-expired";
     const rpcHosts = new Set<string>();
+    const retired = new Map<string, string>();
     const probe = async (lane: number): Promise<HistoryOwnersCause> => {
       for (let i = lane; i < registry.names.length; i += PROBE_LANES) {
         if (!active()) return expired();
@@ -230,6 +231,8 @@ export class TerminalSessions {
             rpcHosts.add(name);
             continue;
           }
+          const stamp = await retiredTerminalStamp(registry, name, expires);
+          if (stamp !== undefined) { retired.set(name, stamp); continue; }
           return "registration-unverified";
         }
         const { endpoint } = registered;
@@ -247,6 +250,8 @@ export class TerminalSessions {
           if (!(error instanceof WebError)) throw error;
           if (error.code === "terminal_not_found") return "terminal-mismatch";
           if (error.code === "terminal_protocol" || error.code === "terminal_read_limit") return "terminal-protocol";
+          const stamp = await retiredTerminalStamp(registry, name, expires);
+          if (stamp !== undefined) { retired.set(name, stamp); continue; }
           return "terminal-unreachable";
         } finally {
           peer?.close();
@@ -265,6 +270,9 @@ export class TerminalSessions {
     if (!active()) return failed(expired());
     for (const name of rpcHosts) {
       if (!await verifiedRpcHostRegistration(latest, name)) return failed("registry-changed");
+    }
+    for (const [name, stamp] of retired) {
+      if (await retiredTerminalStamp(latest, name, expires) !== stamp) return failed("registry-changed");
     }
     if (!active()) return failed(expired());
     return { owners, cause: "ok" };

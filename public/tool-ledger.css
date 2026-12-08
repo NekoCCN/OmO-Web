@@ -93,9 +93,12 @@
   position: relative;
   isolation: isolate;
   margin-block: var(--s1);
-  border: var(--stroke) solid var(--line);
+  border: var(--stroke) solid color-mix(in srgb, var(--accent) 26%, var(--line));
   border-radius: var(--r2);
-  background: color-mix(in srgb, var(--tool-card-tint) 72%, var(--tool-surface));
+  background:
+    radial-gradient(ellipse at 100% 5%, color-mix(in oklab, var(--tool-card-tint) 88%, transparent), transparent 74%),
+    var(--tool-surface);
+  box-shadow: 0 5px 14px color-mix(in srgb, var(--console-base, var(--ink)) 13%, transparent);
 }
 
 .message--tool:not(.tool-group *):has(> .tool-card-preview) > .tool-details {
@@ -133,11 +136,11 @@
   z-index: -1;
   inset-block-start: var(--s3);
   inset-inline-end: var(--s3);
-  inline-size: min(25%, calc(var(--s8) * 2));
+  inline-size: min(34%, calc(var(--s8) * 2.6));
   block-size: auto;
   max-block-size: calc(100% - var(--s6));
   color: var(--accent);
-  opacity: .12;
+  opacity: .24;
   stroke-width: 1.25;
   pointer-events: none;
 }
@@ -374,19 +377,21 @@
     content: "";
     position: absolute;
     inset-block-start: 50%;
-    inset-inline-start: calc(-1 * var(--s1));
-    inline-size: var(--s6);
-    block-size: var(--s6);
+    inset-inline-end: calc(-1 * var(--s1));
+    inline-size: calc(100% + var(--s2));
+    block-size: var(--s5);
     translate: 0 -50%;
     border-radius: var(--pill);
     background: var(--tool-state-ink);
     pointer-events: none;
     opacity: 0;
-    animation: tool-result-confirm var(--motion-enter);
+    transform-origin: right center;
+    animation: tool-result-confirm 380ms var(--ease-out);
   }
   @keyframes tool-result-confirm {
-    from { opacity: .25; scale: .75; }
-    to { opacity: 0; scale: 1; }
+    from { opacity: .40; transform: scaleX(.18); }
+    38% { opacity: .26; }
+    to { opacity: 0; transform: scaleX(1); }
   }
   .message--tool:not(.tool-group *):has(> .tool-card-preview) {
     transition: background-color var(--motion-tint), border-color var(--motion-tint);
@@ -395,22 +400,24 @@
     transition: background-color var(--motion-tint), color var(--motion-tint);
   }
   .tool-details[data-state="error"]:not(.tool-group *) > .tool-summary { color: var(--error); }
-  /* A running call shows a turning progress rail beside the card, not inside
-     the summary: the disclosure target keeps its box and its own single
-     settlement flash, while "still calling" is visible at a glance. */
+  .message--tool:not(.tool-group *) > .tool-details[data-state="running"] { position: relative; }
+  /* Paint on top of the card's reserved edge, outside the disclosure target. */
   .message--tool:not(.tool-group *) > .tool-details[data-state="running"]::after {
     content: "";
-    display: block;
-    block-size: var(--stroke);
-    margin-inline: var(--s2);
-    border-radius: var(--pill);
-    background: linear-gradient(90deg, transparent, var(--accent), transparent);
-    opacity: .5;
-    animation: tool-running-rail 1200ms var(--ease-in-out) infinite;
+    position: absolute;
+    pointer-events: none;
+    inset: 0 var(--s1);
+    border-radius: inherit;
+    background:
+      linear-gradient(117deg, transparent 22%, currentColor 54%, transparent 81%),
+      repeating-linear-gradient(90deg, transparent 0 var(--s5), currentColor var(--s5) calc(var(--s5) + var(--stroke)));
+    color: var(--accent);
+    animation: tool-running-rail 1450ms var(--ease-in-out) infinite alternate;
   }
   @keyframes tool-running-rail {
-    0%, 100% { opacity: .15; transform: scaleX(.35); }
-    50% { opacity: .6; transform: scaleX(1); }
+    from { opacity: .14; clip-path: inset(0 68% 0 0); }
+    50% { opacity: .22; }
+    to { opacity: .14; clip-path: inset(0 0 0 68%); }
   }
 
   /* The card preview settles when the receipt first appears; the summary keeps
@@ -419,6 +426,18 @@
   @keyframes tool-card-settle {
     from { transform: translateY(var(--s1)); opacity: 0; }
   }
+}
+
+.message--tool:not(.tool-group *):has(> .tool-details[data-state="running"]) {
+  border-color: color-mix(in srgb, var(--accent) 65%, var(--edge));
+  background: linear-gradient(112deg, var(--tool-surface), var(--running-surface));
+}
+.message--tool:not(.tool-group *):has(> .tool-details[data-state="error"]) {
+  border-color: color-mix(in srgb, var(--error) 52%, var(--line));
+  background: linear-gradient(102deg, var(--error-tint), var(--tool-surface));
+}
+.tool-group > .tool-group-summary {
+  background: linear-gradient(110deg, var(--inset), var(--tool-surface));
 }
 
 /* Phones keep the disclosure target but drop the desktop card inset, so a

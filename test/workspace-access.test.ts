@@ -388,3 +388,41 @@ test("a folder with an open session refuses removal", async () => {
   expect(await (await post("workspaces/prepare", { path: root })).json()).toMatchObject({ status: "authorized", path: root });
   expect((await post("workspaces/browse", { path: root })).status).toBe(200);
 });
+
+test("removing a closed, unpinned workspace leaves its saved conversation intact", async () => {
+  const { app, post, base, root, start } = await launch();
+  const opened = await post("sessions", { cwd: root, name: "Keep this conversation" });
+  expect(opened.status).toBe(201);
+  const { session } = await opened.json();
+  const index = join(base, "data", "sessions", `${session.id}.json`);
+  const original = await Bun.file(index).text();
+  await app.stop();
+  const restarted = await start();
+  expect((await restarted.post("workbench-state", { type: "migrate", sessions: [session.id], preferences: {} })).status).toBe(200);
+  const refused = await restarted.post("workspaces/remove", { path: root });
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toMatchObject({ code: "workspace_in_use" });
+  const { revision } = await (await restarted.get("workbench-state")).json();
+  expect((await restarted.post("workbench-state", { type: "remove", id: session.id, base: revision })).status).toBe(200);
+  expect((await restarted.post("workspaces/remove", { path: root })).status).toBe(200);
+  expect(await (await restarted.get("sessions")).json()).toEqual({ sessions: [] });
+  expect(await Bun.file(index).text()).toBe(original);
+  const { confirmation } = await (await restarted.post("workspaces/prepare", { path: root })).json();
+  expect((await restarted.post("workspaces/confirm", { confirmation, allow: true })).status).toBe(200);
+  expect(await (await restarted.get("sessions")).json()).toMatchObject({ sessions: [{ id: session.id, active: false }] });
+});
+
+test("explicitly removing a configured workspace survives service restart", async () => {
+  const { app, post, root, outside, start } = await launch();
+  expect((await post("workspaces/remove", { path: root })).status).toBe(200);
+  await app.stop();
+  const restarted = await start();
+  expect(restarted.bootstrap.workspaces).toEqual([]);
+  const other = await (await restarted.post("workspaces/prepare", { path: outside })).json();
+  expect((await restarted.post("workspaces/confirm", { confirmation: other.confirmation, allow: true })).status).toBe(200);
+  expect((await restarted.post("sessions", { cwd: outside })).status).toBe(201);
+  expect((await restarted.post("sessions", { cwd: root })).status).toBe(403);
+  const { confirmation } = await (await restarted.post("workspaces/prepare", { path: root })).json();
+  expect((await restarted.post("workspaces/confirm", { confirmation, allow: true })).status).toBe(200);
+  expect((await restarted.post("sessions", { cwd: root })).status).toBe(201);
+});

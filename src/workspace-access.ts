@@ -97,6 +97,7 @@ function folderName(name: string): string | undefined {
 
 export type WorkspacePurpose = "workspace" | "browse";
 type Directory = NonNullable<Awaited<ReturnType<typeof canonicalDirectory>>>;
+export type WorkspaceRootEntry = Directory & { readonly removed?: true };
 type Entry = { readonly name: string; readonly path: string; readonly kind: "directory" | "file" };
 type Pending = { readonly directory: Directory; readonly expiresAt: number; readonly purpose: WorkspacePurpose };
 
@@ -105,18 +106,27 @@ type Pending = { readonly directory: Directory; readonly expiresAt: number; read
  * directory. Browse roots only authorize listing that directory's subtree; they
  * never appear in paths() and never satisfy exact() for inspection or launch. */
 export class WorkspaceAccess {
-  onRootsChanged: ((entries: readonly { path: string; key: string }[]) => void) | undefined;
+  onRootsChanged: ((entries: readonly WorkspaceRootEntry[]) => void) | undefined;
   readonly #roots = new Map<string, string>();
   readonly #browseRoots = new Map<string, string>();
   readonly #launchRoots: ReadonlyMap<string, string>;
+  readonly #configured: ReadonlyMap<string, string>;
+  readonly #removed = new Map<string, string>();
   readonly #pending = new Map<string, Pending>();
 
-  private constructor(roots: readonly Directory[]) {
-    for (const { path, key } of roots) this.#roots.set(path, key);
-    this.#launchRoots = new Map(this.#roots);
+  private constructor(configured: readonly Directory[], restored: readonly WorkspaceRootEntry[]) {
+    this.#configured = new Map(configured.map(({ path, key }) => [path, key]));
+    for (const { path, key } of configured) this.#roots.set(path, key);
+    for (const { path, key, removed } of restored) {
+      if (removed) {
+        this.#roots.delete(path);
+        this.#removed.set(path, key);
+      } else this.#roots.set(path, key);
+    }
+    this.#launchRoots = new Map([...this.#roots, ...this.#removed]);
   }
 
-  static async fromConfig(roots: readonly string[], restored: readonly { path: string; key: string }[] = []) {
+  static async fromConfig(roots: readonly string[], restored: readonly WorkspaceRootEntry[] = []) {
     const directories = await Promise.all(roots.map(async root => {
       if (displayControls.test(root)) throw invalidPath();
       const input = nativePath(resolve(root));
@@ -131,16 +141,24 @@ export class WorkspaceAccess {
     // still the same directory (same identity key). A deleted folder, or a
     // new folder created at the same path, is genuinely unavailable and is
     // not restored.
+    const entries: WorkspaceRootEntry[] = [];
     for (const entry of restored) {
-      if (displayControls.test(entry.path) || directories.some(directory => directory.path === entry.path)) continue;
+      if (displayControls.test(entry.path)) continue;
+      const configured = directories.find(directory => directory.path === entry.path);
+      if (entry.removed) {
+        if (configured?.key === entry.key) entries.push(entry);
+        continue;
+      }
+      if (configured) continue;
       const directory = await canonicalDirectory(entry.path).catch(() => undefined);
-      if (directory && directory.key === entry.key) directories.push(directory);
+      if (directory && directory.key === entry.key) entries.push(directory);
     }
-    return new WorkspaceAccess(directories);
+    return new WorkspaceAccess(directories, entries);
   }
 
-  rootEntries(): readonly { path: string; key: string }[] {
-    return [...this.#roots].map(([path, key]) => ({ path, key }));
+  rootEntries(): readonly WorkspaceRootEntry[] {
+    return [...[...this.#roots].map(([path, key]) => ({ path, key })),
+      ...[...this.#removed].map(([path, key]) => ({ path, key, removed: true as const }))];
   }
 
   #persistRoots(): void {
@@ -151,12 +169,28 @@ export class WorkspaceAccess {
     return this.#launchRoots.get(path);
   }
 
-  /** Stop authorizing one folder while keeping its directory untouched. Only the
-   * session-free case is offered, so this never closes or orphans a live turn. */
+  engineDirectory(): string | undefined {
+    return this.#configured.keys().next().value ?? this.#roots.keys().next().value;
+  }
+
+  // A hidden configured folder may still be the host process cwd. Exact
+  // browser/session access is checked separately against #roots.
+  async verifyEngineDirectory(path: string): Promise<void> {
+    const key = this.#configured.get(path);
+    if (key !== undefined ? (await canonicalDirectory(path))?.key !== key : await this.exact(path) === undefined) throw refused();
+  }
+
   forget(path: string): boolean {
-    if (this.#roots.get(path) === undefined) return false;
+    const key = this.#roots.get(path);
+    if (key === undefined) return false;
     this.#roots.delete(path);
-    this.#persistRoots();
+    if (this.#configured.get(path) === key) this.#removed.set(path, key);
+    try { this.#persistRoots(); }
+    catch (error) {
+      this.#removed.delete(path);
+      this.#roots.set(path, key);
+      throw error;
+    }
     return true;
   }
 
@@ -167,7 +201,10 @@ export class WorkspaceAccess {
     if (this.#roots.get(path) !== key) return undefined;
     if (current?.key === key) return key;
     this.#roots.delete(path);
-    this.#persistRoots();
+    // A moved workspace can contain the database itself. Deny the stale
+    // identity even when the old database can no longer be updated.
+    try { this.#persistRoots(); }
+    catch (error) { console.error("OmO Web workspace invalidation could not be saved", error); }
     return undefined;
   }
 
@@ -238,8 +275,17 @@ export class WorkspaceAccess {
       this.#browseRoots.set(path, key);
       return { path, workspaces: [...this.#roots.keys()], purpose: "browse" as const };
     }
+    const removed = this.#removed.get(path);
+    const previous = this.#roots.get(path);
+    this.#removed.delete(path);
     this.#roots.set(path, key);
-    this.#persistRoots();
+    try { this.#persistRoots(); }
+    catch (error) {
+      if (previous === undefined) this.#roots.delete(path);
+      else this.#roots.set(path, previous);
+      if (removed !== undefined) this.#removed.set(path, removed);
+      throw error;
+    }
     return { path, workspaces: [...this.#roots.keys()] };
   }
 

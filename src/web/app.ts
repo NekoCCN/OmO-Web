@@ -4,12 +4,12 @@ import { byId, button, el, errorText, field, isImageType, list, notice, num, obj
 import type { Wire } from "./dom.ts";
 import { Interactions, isRequest, requestId } from "./interactions.ts";
 import type { Answer } from "./interactions.ts";
-import { Transcript, messageKey, roleOf } from "./transcript.ts";
+import { Transcript, liveReplyPhase, messageKey, roleOf } from "./transcript.ts";
 import type { ToolTrace, TranscriptEntry } from "./transcript.ts";
 import { readPage, readTranscriptStatus, TranscriptHistory } from "./transcript-history.ts";
 import type { TranscriptStatus } from "./transcript-history.ts";
-import { branchDialog, createDetailsQueue, refreshDetailsActivity, renderDetails, renderDetailsBranch, renderDetailsBranchMemory,
-  renderTodoHistory } from "./details.ts";
+import { bindDetailsTabMarker, branchDialog, createDetailsLifecycle, createDetailsQueue, refreshDetailsActivity,
+  renderDetails, renderDetailsBranch, renderDetailsBranchMemory, renderTodoHistory } from "./details.ts";
 import { createDetailsTree, isStaleTree } from "./details-tree.ts";
 import { renderCapabilities, renderLocalCompatibility } from "./capabilities.ts";
 import { canShowSnapshot, renderJournal, renderRuntimePane, runtimeTaskIndex } from "./runtime-summary.ts";
@@ -24,7 +24,7 @@ import { createBackground } from "./background.ts";
 import { cliHistory } from "./cli-history.ts";
 import { cliLive } from "./cli-live.ts";
 import { cliFollow } from "./cli-follow.ts";
-import { workspaceBrowser, workspacePaths } from "./workspace-browser.ts";
+import { workspaceBrowser, workspacePaths, workspaceRemovalError } from "./workspace-browser.ts";
 import { opensReadOnlyView, parseBuiltinInput, terminalCommandReason } from "./builtin-commands.ts";
 import { terminalOnlyCommands } from "../command-ownership.ts";
 import type { BuiltinCommand } from "./builtin-commands.ts";
@@ -48,7 +48,7 @@ const inp = (id: string) => byId(id, HTMLInputElement);
 const form = (id: string) => byId(id, HTMLFormElement);
 const dialog = (id: string) => byId(id, HTMLDialogElement);
 const api = new Api(requireSignIn);
-const stream = new Transcript(box("messages"), box("transcript"), box("no-messages"), true, "web");
+const stream = new Transcript(box("messages"), box("transcript"), box("no-messages"), true, "web", btn("transcript-latest"));
 const transcriptNotice = el("p", "notice small");
 transcriptNotice.id = "transcript-status";
 transcriptNotice.setAttribute("role", "status");
@@ -113,7 +113,7 @@ type View = {
   transcriptRefresh?: object; stateRefresh?: object; pendingStateUnknown?: boolean; refreshScheduled?: boolean;
   options: Wire; optionsError: string; handoff: Wire; queue: number | undefined; revision: number; serial: number;
   sync: number; optionSync: number; running: boolean; compacting: boolean;
-  activitySettled?: boolean; replyStreaming?: boolean;
+  activitySettled?: boolean; replyPhase?: "thinking" | "writing";
   workbench?: Wire;
   consideredDesktopDock?: boolean;
   pendingSnapshot?: Promise<void>;
@@ -183,6 +183,7 @@ const drafts = new Map<string, Draft>();
 const releases = new Map<string, Release>();
 const railClosures = new Map<string, RailCloseState>();
 const railFailures = new Map<string, string>();
+const folderRemovals = new Map<string, { pending?: boolean; error?: string }>();
 const railClosePending = (id: string) => railClosures.get(id)?.status === "pending";
 const sessionTransitionPending = (id: string) => railClosePending(id) || releases.get(id)?.status === "pending";
 const mobile = matchMedia("(max-width: 760px)");
@@ -194,6 +195,7 @@ const focusCliLauncher = (id: string) => btn(mobile.matches ? "open-navigation" 
 const rail = sessionRail(box("session-list"), {
   open: openSession, pause: id => void closeRailSession(id, false),
   close: id => void closeRailSession(id, true), retry: retryRailSession, changed: renderSessions, fallback: inp("search"),
+  removeDirectory: cwd => void removeRailDirectory(cwd),
   membership: (type, id) => {
     if (!workbenchState.supported()) {
       try {
@@ -260,9 +262,11 @@ const browser = workspaceBrowser(api, () => ({ roots: workspaces, selected: next
   if (mobile.matches && !navOpen) btn("open-navigation").focus();
   else if (btn("workspace-browser-button").hidden) inp("search").focus();
   else btn("workspace-browser-button").focus();
-}, (path, roots) => {
+}, applyWorkspaceRemoval);
+function applyWorkspaceRemoval(path: string): void {
   workspaceRevision++;
-  workspaces = roots;
+  workspaces = workspaces.filter(root => root !== path);
+  folderRemovals.delete(path);
   if (nextCreationDirectory === path) nextCreationDirectory = "";
   if (directoryFilter === path) directoryFilter = "";
   restrictRailDirectories();
@@ -273,7 +277,23 @@ const browser = workspaceBrowser(api, () => ({ roots: workspaces, selected: next
   history.scopeChanged();
   void fetchSessions();
   updateConnection();
-});
+}
+async function removeRailDirectory(path: string): Promise<void> {
+  if (!hasDirectory(path) || folderRemovals.get(path)?.pending) return;
+  folderRemovals.set(path, { pending: true });
+  renderSessions();
+  try {
+    const data = await api.request("/api/workspaces/remove", { path }, AbortSignal.timeout(10_000));
+    if (data.path !== path || !Array.isArray(data.workspaces) || data.workspaces.includes(path)) {
+      throw new RequestError(tr("未收到移除回执。", "No removal receipt."), 502, "invalid_workspace_receipt");
+    }
+    applyWorkspaceRemoval(path);
+    box("rail-close-announcement").textContent = tr("已移除文件夹。", "Folder removed.");
+  } catch (error) {
+    if (hasDirectory(path)) folderRemovals.set(path, { error: workspaceRemovalError(error) });
+    renderSessions();
+  }
+}
 let leavingHistory = false;
 let historyOpener = "cli-history-button";
 function enterPickedSession(session: Session, focusComposer: boolean): void {
@@ -357,7 +377,7 @@ function resetTranscriptBinding(view: View): void {
   view.pendingStateUnknown = view.refreshScheduled = undefined;
   view.messages = [];
   view.liveKey = "";
-  view.replyStreaming = false;
+  view.replyPhase = undefined;
   view.liveMessageKeys.clear();
   view.tools.clear();
   view.transcript = "unavailable";
@@ -429,22 +449,20 @@ function startTheme(): void {
   const theme = sel("theme");
   const palette = sel("palette");
   const root = document.documentElement;
+  let fadeTimeout: number | undefined;
   const apply = () => { root.dataset.theme = theme.value === "system" ? (system.matches ? "dark" : "light") : theme.value; };
   rememberAppearance(theme, "omo-web-theme", apply);
   rememberAppearance(palette, "omo-web-palette", () => { root.dataset.palette = palette.value; });
   system.addEventListener("change", apply);
   for (const select of [theme, palette]) {
     select.addEventListener("change", () => {
-      // Repaint under a short cross-fade so a full-surface swap reads as one
-      // transition instead of two distinct frames.
+      window.clearTimeout(fadeTimeout);
+      root.removeAttribute("data-appearance-fade");
       if (!matchMedia("(prefers-reduced-motion: no-preference)").matches ||
           matchMedia("(forced-colors: active)").matches) return;
-      root.removeAttribute("data-appearance-fade");
       void root.offsetWidth;
       root.setAttribute("data-appearance-fade", "");
-      const clear = () => root.removeAttribute("data-appearance-fade");
-      root.addEventListener("animationend", clear, { once: true });
-      window.setTimeout(clear, 400);
+      fadeTimeout = window.setTimeout(() => root.removeAttribute("data-appearance-fade"), 400);
     });
   }
 }
@@ -950,7 +968,11 @@ function renderSessions(): void {
   }
   const directories = [...groups].flatMap(([cwd, items]) =>
     items.length || !query || cwd.toLocaleLowerCase().includes(query)
-      ? [{ cwd, label: cwd ? workspaceLabel(cwd) : tr("目录不可用", "Directory unavailable"), sessions: items.sort((a, b) => b.updatedAt - a.updatedAt) }] : []);
+      ? [{
+        cwd, label: cwd ? workspaceLabel(cwd) : tr("目录不可用", "Directory unavailable"),
+        sessions: items.sort((a, b) => b.updatedAt - a.updatedAt),
+        removal: cwd && !btn("workspace-browser-button").hidden ? folderRemovals.get(cwd) ?? {} : undefined,
+      }] : []);
   rail.render(directories, follow.active ? undefined : current?.session.id, session => {
     const available = Boolean(session.cwd && sessions.has(session.id));
     const error = railFailures.get(session.id);
@@ -1006,9 +1028,17 @@ async function closeRailSession(id: string, remove: boolean): Promise<void> {
   let closed: Session;
   try {
     closed = await api.closeSession(session);
-  } catch {
-    const error = remove ? tr("无法安全移除，请重试。", "Couldn't safely remove. Try again.")
-      : tr("暂停失败，请重试。", "Couldn't pause. Try again.");
+  } catch (failure) {
+    const request = failure instanceof RequestError ? failure : undefined;
+    const code = request?.code;
+    const error = code === "session_busy" ? tr("回合或队列仍在运行，会话已保留。", "The turn or queue is still active. Session kept.")
+      : code === "binding_unverified" || code === "session_changed" ? tr("会话连接无法核对，请刷新。", "Could not verify the session connection. Refresh.")
+      : code === "close_state_unverified" ? tr("OmO 未确认回合和队列状态。", "OmO did not confirm the turn and queue state.")
+      : code === "handoff_in_progress" ? tr("会话正在关闭或交接。", "The session is closing or being handed off.")
+      : code === "engine_timeout" ? tr("OmO 未响应，请刷新核对。", "OmO did not respond. Refresh to check.")
+      : request && (code === "authentication_required" || code === "workspace_refused") ? request.message
+      : remove ? tr("无法安全移除，请重试。", "Couldn't safely remove. Try again.")
+        : tr("暂停失败，请重试。", "Couldn't pause. Try again.");
     if (rail.has(id)) railClosures.set(id, { status: "failed", error });
     else railClosures.delete(id);
     announcement.textContent = tr(`${session.name}：${error}`, `${session.name}: ${error}`);
@@ -1188,8 +1218,9 @@ function refreshModelOptions(view: View, previousKey: string): void {
   void loadOptions(view);
 }
 
-function renderActivity(view?: View): void {
+function turnActivity(view?: View) {
   let phase = "";
+  let kind = "";
   let label = "";
   if (view) {
     const waiting = [...view.requests.values()].some(request => request.method !== "question" || request.waitForAnswer !== false);
@@ -1197,33 +1228,47 @@ function renderActivity(view?: View): void {
     const name = tool && /^[a-z\d_.:-]{1,64}$/i.test(tool.name) ? tool.name : "";
     if (waiting) {
       phase = "waiting";
+      kind = "waiting";
       label = tr("等待输入", "Waiting for input");
     } else if (view.compacting) {
       phase = "active";
+      kind = "compacting";
       label = tr("正在压缩上下文", "Compacting context");
     } else if (tool) {
       phase = "active";
+      kind = "tool";
       label = name ? tr(`工具：${name}`, `Tool: ${name}`) : tr("工具运行中", "Running tool");
     } else if (!view.activitySettled && view.running) {
       phase = "active";
-      label = view.replyStreaming ? tr("正在输出回复", "Streaming reply") : tr("执行中", "Turn running");
+      kind = view.replyPhase ?? "running";
+      label = kind === "thinking" ? tr("正在思考", "Thinking")
+        : kind === "writing" ? tr("正在输出", "Writing reply") : tr("执行中", "Turn running");
     } else if (sending.has(view.session.id)) {
       phase = "pending";
+      kind = "pending";
       label = tr("正在提交", "Submitting");
     } else if (view.requests.size) {
       phase = "waiting";
+      kind = "waiting";
       label = tr(`待答 ${view.requests.size}`, `Pending answers: ${view.requests.size}`);
     }
     if (view.queue) {
       const queued = tr(`排队 ${view.queue}`, `Queued: ${view.queue}`);
-      if (!phase) phase = "pending";
+      if (!phase) phase = kind = "pending";
       label = label ? `${label} · ${queued}` : queued;
     }
   }
+  return { phase, kind, label };
+}
+
+function renderActivity(view?: View): void {
+  const { phase, kind, label } = turnActivity(view);
   // Keep the empty live region mounted so the first update can be announced.
   activityRow.classList.toggle("sr-only", !phase);
-  if (phase) activityRow.dataset.phase = phase;
-  else delete activityRow.dataset.phase;
+  if (phase && activityRow.dataset.phase !== phase) activityRow.dataset.phase = phase;
+  else if (!phase) delete activityRow.dataset.phase;
+  if (kind && activityRow.dataset.kind !== kind) activityRow.dataset.kind = kind;
+  else if (!kind) delete activityRow.dataset.kind;
   if (activityText.textContent !== label) {
     activityText.textContent = label;
     activityRow.title = label;
@@ -1453,7 +1498,9 @@ function renderMessages(view: View, bottom = false): void {
 function renderTranscript(view: View, bottom = false, added?: number): void {
   const history = view.history;
   const entries = history?.entries.length ? [...history.entries, ...view.messages] : view.messages;
-  stream.render(entries, view.liveKey, view.tools, bottom, history?.render(), added, view.session.id);
+  const { kind } = turnActivity(view);
+  const animateReply = kind === "writing" || kind === "thinking";
+  stream.render(entries, view.liveKey, view.tools, bottom, history?.render(), added, view.session.id, animateReply);
 }
 
 function updateHistory(view: View, page: ReturnType<typeof readPage>): void {
@@ -1570,7 +1617,7 @@ async function snapshot(view: View, bottom = false, reconnect = false, retryRefr
       const streaming = session.running || state.isStreaming === true;
       if (!streaming && !view.running) {
         view.liveKey = "";
-        view.replyStreaming = false;
+        view.replyPhase = undefined;
         if (applyTranscript && transcript !== "unavailable" && baseLiveKey && !keys.has(baseLiveKey)) {
           view.messages = view.messages.filter(entry => entry.key !== baseLiveKey);
         }
@@ -1586,7 +1633,7 @@ async function snapshot(view: View, bottom = false, reconnect = false, retryRefr
       if (!view.pendingStateUnknown || num(rawState.pendingMessageCount) !== undefined) view.queue = num(state.pendingMessageCount);
       if (!view.running) {
         view.liveKey = "";
-        view.replyStreaming = false;
+        view.replyPhase = undefined;
         for (const [id, tool] of view.tools) if (tool.stage === "running") view.tools.delete(id);
       }
       else if (applyTranscript && transcript !== "unavailable" && view.liveKey && !keys.has(view.liveKey)) {
@@ -1702,7 +1749,7 @@ function markTransportLost(): void {
     invalidateHistoryOnConnectionChange(current);
     current.liveMessageKeys.clear();
     current.liveKey = "";
-    current.replyStreaming = false;
+    current.replyPhase = undefined;
     current.activitySettled = undefined;
     current.tools.clear();
   }
@@ -1782,13 +1829,7 @@ function updateMessage(view: View, event: Wire, type: string): void {
   if (role === "assistant") {
     view.liveKey = type === "message_end" ? "" : key;
     if (type !== "message_end") view.running = true;
-    if (type === "message_start" || type === "message_end") view.replyStreaming = false;
-    else if (type === "message_update" && !view.replyStreaming) {
-      // Public message updates contain snapshots, not an attested private reasoning phase.
-      const content = message.content;
-      view.replyStreaming = typeof content === "string" ? Boolean(content.trim()) :
-        list(content).some(part => object(part).type === "text" && Boolean(str(object(part).text).trim()));
-    }
+    view.replyPhase = type === "message_end" ? undefined : liveReplyPhase(message);
   }
 }
 
@@ -1855,7 +1896,7 @@ function onEvent(event: Wire): void {
         invalidateHistoryOnConnectionChange(current);
         current.liveMessageKeys.clear();
         current.liveKey = "";
-        current.replyStreaming = false;
+        current.replyPhase = undefined;
         current.activitySettled = undefined;
         current.tools.clear();
         current.generationSpeed = undefined;
@@ -1904,14 +1945,14 @@ function onEvent(event: Wire): void {
     case "turn_start": {
       if (view.activitySettled) for (const [id, tool] of view.tools) if (tool.stage === "running") view.tools.delete(id);
       view.activitySettled = false;
-      view.replyStreaming = false;
+      view.replyPhase = undefined;
       view.running = true;
       const turn = type === "turn_start" && str(event.turnId);
       if (turn) view.state = { ...view.state, currentTurnId: turn };
       break;
     }
     case "agent_end":
-      view.replyStreaming = false;
+      view.replyPhase = undefined;
       if (event.willRetry === true) break;
       view.liveKey = "";
       view.activitySettled = true;
@@ -1921,7 +1962,7 @@ function onEvent(event: Wire): void {
       view.running = false;
       view.liveKey = "";
       view.activitySettled = true;
-      view.replyStreaming = false;
+      view.replyPhase = undefined;
       view.state = { ...view.state, currentTurnId: undefined };
       scheduleSnapshot(view);
       void loadWorkbenchStatus(view);
@@ -1932,7 +1973,7 @@ function onEvent(event: Wire): void {
       break;
     case "agent_idle":
       view.activitySettled = true;
-      view.replyStreaming = false;
+      view.replyPhase = undefined;
       if (view.transcriptRefresh) {
         view.running = false;
         view.liveKey = "";
@@ -2049,7 +2090,7 @@ function onEvent(event: Wire): void {
       break;
     case "auto_retry_start":
       view.activitySettled = false;
-      view.replyStreaming = false;
+      view.replyPhase = undefined;
       view.running = true;
       break;
     case "auto_retry_end":
@@ -2460,8 +2501,7 @@ async function runAction(view: View, action: Action, label: string, onError: (te
     if (action.action === "navigate") {
       if (object(data.result).cancelled === true) return false;
       resetRuntimeHistories();
-      branchRequest?.abort();
-      branchRequest = undefined;
+      detailsLifecycle.cancel("branch", "memory");
       branchData = undefined;
       memoryData = undefined;
       detailsTree?.invalidate();
@@ -2766,12 +2806,8 @@ async function openCommandPicker(view: View, help = false): Promise<void> {
   }
 }
 
-let detailsRequest: AbortController | undefined;
-let runtimeRequest: AbortController | undefined;
-let branchRequest: AbortController | undefined;
-let memoryRequest: AbortController | undefined;
-let dagRequest: AbortController | undefined;
-let activityRequest: AbortController | undefined;
+const detailsLifecycle = createDetailsLifecycle(() => inspector.open);
+const detailsTabMarker = bindDetailsTabMarker(inspector, box("runtime-shortcuts"));
 let detailsTree: ReturnType<typeof createDetailsTree> | undefined;
 let detailsQueue: ReturnType<typeof createDetailsQueue> | undefined;
 let overviewDirty = false;
@@ -2810,7 +2846,6 @@ let dagJumpError = false;
 let detailsOpener: HTMLElement | undefined;
 type DetailReveal = "tree" | "todo";
 let detailReveal: DetailReveal | undefined;
-let capabilitiesRequest: AbortController | undefined;
 let capabilitiesAttempted = false;
 const detailsTabs = () => [...inspector.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
 const capabilitiesSelected = () => !box("runtime-capabilities").hidden;
@@ -2822,15 +2857,15 @@ const nativePanel = () => !box("runtime-subagent").hidden ? "tasks" : !box("runt
   : branchSelected() && memoryDisclosure().open ? "memory" : undefined;
 const historyKinds = ["todo", "dag"] as const;
 type RuntimeHistory = typeof historyKinds[number];
-const historyRequests: Partial<Record<RuntimeHistory, AbortController>> = {};
+const historyReadKind = (kind: RuntimeHistory) => kind === "todo" ? "todoHistory" : "dagHistory";
 const historyDisclosure = (kind: RuntimeHistory) => byId(`runtime-${kind}-history`, HTMLDetailsElement);
 const historyBody = (kind: RuntimeHistory) => historyDisclosure(kind).querySelector<HTMLElement>(".fold-body")!;
 const historyVisible = (kind: RuntimeHistory) => inspector.open && !box(`runtime-${kind}`).hidden && historyDisclosure(kind).open;
 
 function resetRuntimeHistory(kind: RuntimeHistory): void {
   if (kind === "dag" && dagReveal?.scope === "history") dagReveal = undefined;
-  historyRequests[kind]?.abort();
-  delete historyRequests[kind];
+  detailsLifecycle.cancel(historyReadKind(kind));
+  if (kind === "dag") detailsLifecycle.cancel("dagHistoryRows");
   const disclosure = historyDisclosure(kind);
   const summary = disclosure.querySelector("summary");
   if (historyBody(kind).contains(document.activeElement) && summary?.getClientRects().length) {
@@ -2860,10 +2895,7 @@ function invalidateNativeBinding(): void {
   taskOutput.reset();
   taskReader.close();
   taskControls.reset();
-  runtimeRequest?.abort();
-  dagRequest?.abort();
-  activityRequest?.abort();
-  runtimeRequest = dagRequest = activityRequest = undefined;
+  detailsLifecycle.cancel("runtime", "dag", "activity");
   nativeData = undefined;
   resetDagAssociations();
   if (!inspector.open) return;
@@ -2875,13 +2907,12 @@ function invalidateNativeBinding(): void {
 
 function syncDetailsRefresh(): void {
   const refresh = btn("details-refresh");
-  if (capabilitiesSelected() && capabilitiesRequest) refresh.setAttribute("aria-disabled", "true");
+  if (capabilitiesSelected() && detailsLifecycle.active("capabilities")) refresh.setAttribute("aria-disabled", "true");
   else refresh.removeAttribute("aria-disabled");
 }
 
 function clearCapabilities(): void {
-  capabilitiesRequest?.abort();
-  capabilitiesRequest = undefined;
+  detailsLifecycle.cancel("capabilities");
   capabilitiesAttempted = false;
   const status = box("capabilities-status");
   status.textContent = "";
@@ -2890,10 +2921,28 @@ function clearCapabilities(): void {
   syncDetailsRefresh();
 }
 
+function cancelInactiveDetailsReads(): void {
+  if (!overviewSelected()) {
+    detailsLifecycle.cancel("stats");
+    detailsTree?.abort();
+    detailsQueue?.deactivate();
+  }
+  if (!branchSelected()) {
+    detailsLifecycle.cancel("branch");
+    resetProjectRules();
+  }
+  const panel = nativePanel();
+  if (panel !== "memory") detailsLifecycle.cancel("memory");
+  if (!panel) detailsLifecycle.cancel("runtime");
+  if (panel !== "dag") detailsLifecycle.cancel("dag");
+  if (panel !== "tasks") detailsLifecycle.cancel("activity");
+  if (!capabilitiesSelected() && detailsLifecycle.active("capabilities")) clearCapabilities();
+  for (const kind of historyKinds) if (box(`runtime-${kind}`).hidden) resetRuntimeHistory(kind);
+}
+
 function loadCapabilities(view: View): void {
-  if (capabilitiesRequest) return;
-  const request = capabilitiesRequest = new AbortController();
-  const currentRead = () => capabilitiesRequest === request && inspector.open && current === view;
+  if (detailsLifecycle.active("capabilities")) return;
+  const read = detailsLifecycle.read("capabilities", () => capabilitiesSelected() && current === view);
   const status = box("capabilities-status");
   const content = box("capabilities-content");
   const compatibility = renderLocalCompatibility();
@@ -2902,14 +2951,13 @@ function loadCapabilities(view: View): void {
   status.className = "small muted";
   status.textContent = tr("正在读取能力清单…", "Loading capabilities…");
   syncDetailsRefresh();
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]);
-  void api.request(`${sessionPath(view.session.id)}/capabilities`, undefined, signal).then(data => {
-    if (!currentRead()) return;
+  void api.request(`${sessionPath(view.session.id)}/capabilities`, undefined, read.timed(10_000)).then(data => {
+    if (!read.isCurrent()) return;
     content.replaceChildren(...renderCapabilities(data));
     status.className = "sr-only";
     status.textContent = tr("能力已加载。", "Capabilities loaded.");
   }, (error: unknown) => {
-    if (!currentRead()) return;
+    if (!read.isCurrent()) return;
     status.className = "notice error small";
     if (error instanceof RequestError && error.status === 404 && error.code === "not_found") {
       status.textContent = tr("此版本的 Web 服务不提供能力清单。", "This Web server does not list capabilities.");
@@ -2919,9 +2967,7 @@ function loadCapabilities(view: View): void {
       status.textContent = tr("无法读取能力清单。刷新重试。", "Couldn't load capabilities. Refresh to retry.");
     }
   }).finally(() => {
-    if (capabilitiesRequest !== request) return;
-    capabilitiesRequest = undefined;
-    syncDetailsRefresh();
+    if (read.finish()) syncDetailsRefresh();
   });
 }
 
@@ -2948,9 +2994,9 @@ function selectDetailsView(tab: HTMLButtonElement, load = true): void {
     button.tabIndex = selected ? 0 : -1;
     const target = button.getAttribute("aria-controls");
     if (target) box(target).hidden = !selected;
-    if (target === "runtime-todo" && !selected) resetProjectRules();
   }
-  for (const kind of historyKinds) if (box(`runtime-${kind}`).hidden) resetRuntimeHistory(kind);
+  cancelInactiveDetailsReads();
+  detailsTabMarker.sync(true);
   box("details-scroll").scrollTop = 0;
   detailReveal = undefined;
   if (load && inspector.open && current?.status === "ready") loadDetails(current);
@@ -3031,6 +3077,8 @@ function showDetails(view: View): void {
   // HTMLDialogElement.show() runs the dialog focusing steps even when non-modal.
   if (compactInspector.matches) inspector.showModal();
   else inspector.open = true;
+  detailsLifecycle.open();
+  detailsTabMarker.sync(false);
   btn("details-button").setAttribute("aria-expanded", "true");
   box("details-scroll").scrollTop = 0;
   loadDetails(view);
@@ -3047,33 +3095,25 @@ function dockDetailsOnReady(view: View | undefined, enteringDesktop = false): vo
 function closeDetails(restoreFocus = true): void {
   if (!inspector.open) return;
   inspector.close();
-  background.reset();
-  taskOutput.reset();
-  taskControls.reset();
-  detailsRequest?.abort();
-  detailsRequest = undefined;
-  runtimeRequest?.abort();
-  runtimeRequest = undefined;
-  branchRequest?.abort();
-  branchRequest = undefined;
-  memoryRequest?.abort();
-  memoryRequest = undefined;
-  dagRequest?.abort();
-  dagRequest = undefined;
-  activityRequest?.abort();
-  activityRequest = undefined;
-  detailsTree?.abort();
-  detailsTree = undefined;
-  detailsQueue?.deactivate();
-  detailsQueue = undefined;
-  branchData = undefined;
-  memoryData = undefined;
-  nativeData = undefined;
-  resetRuntimeHistories();
-  resetProjectRules();
-  if (current) current.detailData = undefined;
-  detailReveal = undefined;
-  clearCapabilities();
+  detailsTabMarker.reset();
+  detailsLifecycle.close(() => {
+    background.reset();
+    taskOutput.reset();
+    taskControls.reset();
+    detailsTree?.abort();
+    detailsTree = undefined;
+    detailsQueue?.deactivate();
+    detailsQueue = undefined;
+    overviewDirty = false;
+    branchData = undefined;
+    memoryData = undefined;
+    nativeData = undefined;
+    resetRuntimeHistories();
+    resetProjectRules();
+    if (current) current.detailData = undefined;
+    detailReveal = undefined;
+    clearCapabilities();
+  });
   const trigger = btn("details-button");
   trigger.setAttribute("aria-expanded", "false");
   const opener = detailsOpener ?? trigger;
@@ -3104,6 +3144,7 @@ function syncDetailsPresentation(): void {
   // The user already opened this modal. Keep its contents when it becomes a dock.
   inspector.close();
   inspector.open = true;
+  detailsTabMarker.sync(false);
   if (active instanceof HTMLElement && inspector.contains(active)) active.focus({ preventScroll: true });
   scroller.scrollTop = scrollTop;
 }
@@ -3130,19 +3171,17 @@ function syncComposeOptionsLayout(): void {
 }
 
 function loadDetailStats(view: View): void {
-  detailsRequest?.abort();
-  const request = detailsRequest = new AbortController();
+  const read = detailsLifecycle.read("stats", () => overviewSelected() && view === current);
   const tree = detailsTree?.root;
   const queue = detailsQueue;
-  const live = () => !request.signal.aborted && inspector.open && overviewSelected() && view === current;
   const overview = box("runtime-metrics");
   const fail = (message: string) => notice(box("details-error"), message);
   const loading = !overview.querySelector(".runtime-metrics") && !overview.querySelector(":scope > p")
     ? el("p", "muted", tr("正在读取运行详情…", "Loading run details…")) : undefined;
   if (loading) overview.prepend(loading);
   fail("");
-  void api.request(`${sessionPath(view.session.id)}/details`, undefined, request.signal).then(data => {
-    if (!live() || !tree || !queue) return;
+  void api.request(`${sessionPath(view.session.id)}/details`, undefined, read.signal).then(data => {
+    if (!read.isCurrent() || !tree || !queue) return;
     view.detailData = data;
     overviewDirty = false;
     if (engine.online !== false) rememberGenerationSpeed(view, data.generationSpeed);
@@ -3151,27 +3190,23 @@ function loadDetailStats(view: View): void {
       tree, queue.root, view.generationSpeed);
     revealDetailsTarget();
   }).catch(error => {
-    if (!live()) return;
+    if (!read.isCurrent()) return;
     overview.querySelector(":scope > p")?.remove();
     fail(tr(`无法读取运行详情：${errorText(error)}`, `Couldn't load run details: ${errorText(error)}`));
   }).finally(() => {
-    if (detailsRequest === request) detailsRequest = undefined;
+    read.finish();
   });
 }
 
 function loadBranchDetails(view: View): void {
-  branchRequest?.abort();
-  const request = branchRequest = new AbortController();
-  historyRequests.todo?.abort();
-  delete historyRequests.todo;
-  const live = () => request === branchRequest && inspector.open && branchSelected() && current === view;
+  const read = detailsLifecycle.read("branch", () => branchSelected() && current === view);
+  detailsLifecycle.cancel("todoHistory");
   if (!branchData) renderDetailsBranch({ status: "loading" });
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]);
-  void api.request(`${sessionPath(view.session.id)}/branch-runtime?scope=todo`, undefined, signal).catch((): Wire => ({
+  void api.request(`${sessionPath(view.session.id)}/branch-runtime?scope=todo`, undefined, read.timed(20_000)).catch((): Wire => ({
     status: "unavailable", reason: "read_failed",
   })).then(data => {
-    if (!live()) return;
-    branchRequest = undefined;
+    if (!read.isCurrent()) return;
+    read.finish();
     const previousLeaf = todoLeaf(branchData);
     const leaf = todoLeaf(data);
     if (previousLeaf !== undefined && leaf !== undefined && previousLeaf !== leaf) resetRuntimeHistories();
@@ -3181,7 +3216,7 @@ function loadBranchDetails(view: View): void {
     revealDetailsTarget();
     if (historyVisible("todo")) loadRuntimeHistory(view, "todo");
   }).finally(() => {
-    if (branchRequest === request) branchRequest = undefined;
+    read.finish();
   });
 }
 
@@ -3190,17 +3225,17 @@ function todoLeaf(data?: Wire): string | null | undefined {
 }
 
 function loadBranchMemory(view: View): void {
-  memoryRequest?.abort();
-  const request = memoryRequest = new AbortController();
+  const read = detailsLifecycle.read("memory", () => nativePanel() === "memory" && current === view);
   if (!memoryData) renderDetailsBranchMemory({ status: "loading" });
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]);
-  void api.request(`${sessionPath(view.session.id)}/branch-runtime`, undefined, signal).catch((): Wire => ({
+  void api.request(`${sessionPath(view.session.id)}/branch-runtime`, undefined, read.timed(20_000)).catch((): Wire => ({
     status: "unavailable", reason: "read_failed",
   })).then(data => {
-    if (request !== memoryRequest || !inspector.open || nativePanel() !== "memory" || current !== view) return;
+    if (!read.isCurrent()) return;
     memoryData = data;
     renderDetailsBranchMemory(data);
-  }).finally(() => { if (memoryRequest === request) memoryRequest = undefined; });
+  }).finally(() => {
+    read.finish();
+  });
 }
 
 function replaceRuntimeRuns(host: HTMLElement, contents: readonly HTMLElement[], restore = true): void {
@@ -3308,7 +3343,7 @@ function scopedDagOptions(view: View, scope: DagScope, parent: AbortSignal): Dag
       openTask: key => {
         if (view !== current || !inspector.open || nativePanel() !== "dag" || !nativeData?.taskIndex.has(key)) return;
         selectDetailsView(btn("runtime-open-subagents"));
-        if (runtimeRequest) renderNativeDetails(view);
+        if (detailsLifecycle.active("runtime")) renderNativeDetails(view);
         const row = box("runtime-subagent").querySelector<HTMLDetailsElement>(`.task-run[data-task-key="${key}"]`);
         const summary = row?.querySelector("summary");
         if (row && summary) {
@@ -3370,20 +3405,18 @@ function loadRuntimeHistory(view: View, kind: RuntimeHistory): void {
   if (view !== current || !historyVisible(kind)) return;
   const body = historyBody(kind);
   const leaf = todoLeaf(branchData);
-  if (kind === "todo" && (branchRequest || leaf === undefined)) {
-    body.replaceChildren(...renderTodoHistory(branchRequest ? undefined : { status: "ownership_changed" }));
+  if (kind === "todo" && (detailsLifecycle.active("branch") || leaf === undefined)) {
+    body.replaceChildren(...renderTodoHistory(detailsLifecycle.active("branch") ? undefined : { status: "ownership_changed" }));
     return;
   }
-  historyRequests[kind]?.abort();
-  const request = historyRequests[kind] = new AbortController();
-  const live = () => historyRequests[kind] === request && historyVisible(kind) && current === view;
+  if (kind === "dag") detailsLifecycle.cancel("dagHistoryRows");
+  const read = detailsLifecycle.read(historyReadKind(kind), () => historyVisible(kind) && current === view);
   const path = sessionPath(view.session.id);
   if (kind === "todo") body.replaceChildren(...renderTodoHistory());
   else if (!body.childElementCount) body.replaceChildren(...renderRuntimePane("dag", undefined, { history: true }));
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]);
   const endpoint = kind === "todo" ? "/todo-history" : "/native-runtime/dag-history";
-  void api.request(`${path}${endpoint}`, undefined, signal).catch(runtimeFailure).then(async data => {
-    if (!live()) return;
+  void api.request(`${path}${endpoint}`, undefined, read.timed(20_000)).catch(runtimeFailure).then(async data => {
+    if (!read.isCurrent()) return;
     if (kind === "todo") {
       const verified = data.status !== "ok" || (leaf === data.leafId && leaf === todoLeaf(branchData));
       body.replaceChildren(...renderTodoHistory(verified ? data : { status: "ownership_changed" }));
@@ -3391,7 +3424,8 @@ function loadRuntimeHistory(view: View, kind: RuntimeHistory): void {
     }
     pruneDagTargets("history", data);
     if (!canShowSnapshot(data)) {
-      const dag = scopedDagOptions(view, "history", request.signal);
+      const scope = detailsLifecycle.scope("dagHistoryRows", () => historyVisible("dag") && current === view);
+      const dag = scopedDagOptions(view, "history", scope.signal);
       replaceRuntimeRuns(body, renderRuntimePane("dag", data, { history: true, dag }), dagReveal?.scope !== "history");
       openRevealedDag(body, "history");
       return;
@@ -3402,9 +3436,10 @@ function loadRuntimeHistory(view: View, kind: RuntimeHistory): void {
       return;
     }
     replaceRuntimeRuns(body, renderRuntimePane("dag", data, { history: true, snapshot: "waiting" }));
-    const disk = AbortSignal.any([request.signal, AbortSignal.timeout(8_000)]);
-    const snapshot = await api.request(`${path}/activity`, undefined, disk).catch(runtimeFailure);
-    if (live()) body.replaceChildren(...renderRuntimePane("dag", data, { history: true, snapshot }));
+    const snapshot = await api.request(`${path}/activity`, undefined, read.timed(8_000)).catch(runtimeFailure);
+    if (read.isCurrent()) body.replaceChildren(...renderRuntimePane("dag", data, { history: true, snapshot }));
+  }).finally(() => {
+    read.finish();
   });
 }
 
@@ -3417,10 +3452,9 @@ function renderNativeDetails(view: View): void {
   }
   const data = nativeData;
   if (panel === "dag") {
-    dagRequest?.abort();
-    const request = dagRequest = new AbortController();
+    const scope = detailsLifecycle.scope("dag", () => nativePanel() === "dag" && current === view);
     const host = box("runtime-dag-current");
-    const dag = scopedDagOptions(view, "current", request.signal);
+    const dag = scopedDagOptions(view, "current", scope.signal);
     replaceRuntimeRuns(host, renderRuntimePane("dag", data.dag, { dag }), !dagReveal);
     openRevealedDag(host, "current");
     return;
@@ -3465,30 +3499,23 @@ function renderNativeDetails(view: View): void {
       anchorOffset !== undefined && focusOffset !== undefined) {
     selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
   }
-  if (!fallback || data.snapshot || activityRequest) return;
-  const request = activityRequest = new AbortController();
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8_000)]);
-  void api.request(`${sessionPath(view.session.id)}/activity`, undefined, signal)
+  if (!fallback || data.snapshot || detailsLifecycle.active("activity")) return;
+  const read = detailsLifecycle.read("activity", () => current === view && nativeData === data);
+  void api.request(`${sessionPath(view.session.id)}/activity`, undefined, read.timed(8_000))
     .catch(() => ({ status: "unavailable" })).then(snapshot => {
-      if (activityRequest !== request || !inspector.open || current !== view || nativeData !== data) return;
+      if (!read.isCurrent()) return;
       data.snapshot = snapshot;
       if (nativePanel() === "tasks") renderNativeDetails(view);
     }).finally(() => {
-      if (activityRequest === request) activityRequest = undefined;
+      read.finish();
     });
 }
 
 function loadNativeDetails(view: View): void {
-  runtimeRequest?.abort();
-  activityRequest?.abort();
-  activityRequest = undefined;
-  const request = runtimeRequest = new AbortController();
-  const live = () => runtimeRequest === request && inspector.open && current === view && Boolean(nativePanel());
+  detailsLifecycle.cancel("activity");
   const panel = nativePanel();
-  if (panel === "dag") {
-    dagRequest?.abort();
-    dagRequest = undefined;
-  }
+  if (panel === "dag") detailsLifecycle.cancel("dag");
+  const read = detailsLifecycle.read("runtime", () => current === view && Boolean(nativePanel()));
   const host = box(panel === "memory" ? "runtime-memory-journal" : panel === "dag" ? "runtime-dag-current" : "runtime-subagent");
   if (!host.childElementCount) {
     const status = el("p", "small muted", tr("正在读取原生运行信息…", "Loading native runtime…"));
@@ -3496,69 +3523,43 @@ function loadNativeDetails(view: View): void {
     host.append(status);
   }
   // The host can fence the three parallel reads with two state requests.
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]);
-  void api.request(`${sessionPath(view.session.id)}/native-runtime`, undefined, signal)
+  void api.request(`${sessionPath(view.session.id)}/native-runtime`, undefined, read.timed(20_000))
     .catch((error: unknown) => {
       const failure = runtimeFailure(error);
       return { tasks: failure, dag: failure, memory: failure };
     }).then(data => {
-      if (!live()) return;
+      if (!read.isCurrent()) return;
       const tasks = object(data.tasks);
       nativeData = { tasks, dag: object(data.dag), memory: object(data.memory), taskIndex: runtimeTaskIndex(tasks),
         childTranscript: "childTranscript" in data && data.childTranscript === true };
       pruneDagTargets("current", nativeData.dag);
       renderNativeDetails(view);
     }).finally(() => {
-      if (runtimeRequest === request) runtimeRequest = undefined;
+      read.finish();
     });
 }
 
 function loadDetails(view: View, refresh = false): void {
   if (view !== current || view.status !== "ready" || !inspector.open) return;
+  cancelInactiveDetailsReads();
   if (backgroundSelected()) background.load(sessionPath(view.session.id), refresh);
   if (overviewSelected()) {
-    if (refresh || (!detailsRequest && (overviewDirty || !view.detailData))) loadDetailStats(view);
+    if (refresh || (!detailsLifecycle.active("stats") && (overviewDirty || !view.detailData))) loadDetailStats(view);
     detailsTree?.activate();
     detailsQueue?.activate(refresh);
-  } else {
-    detailsRequest?.abort();
-    detailsRequest = undefined;
-    detailsTree?.abort();
-    detailsQueue?.deactivate();
   }
   if (branchSelected()) {
-    if (refresh || (!branchData && !branchRequest)) loadBranchDetails(view);
+    if (refresh || (!branchData && !detailsLifecycle.active("branch"))) loadBranchDetails(view);
     else revealDetailsTarget();
-  } else {
-    branchRequest?.abort();
-    branchRequest = undefined;
   }
   const panel = nativePanel();
-  if (panel === "memory") {
-    if (refresh || (!memoryData && !memoryRequest)) loadBranchMemory(view);
-  } else {
-    memoryRequest?.abort();
-    memoryRequest = undefined;
-  }
+  if (panel === "memory" && (refresh || (!memoryData && !detailsLifecycle.active("memory")))) loadBranchMemory(view);
   if (panel) {
-    if (refresh || (!nativeData && !runtimeRequest)) loadNativeDetails(view);
-    else if (nativeData && !runtimeRequest) renderNativeDetails(view);
-  } else {
-    runtimeRequest?.abort();
-    runtimeRequest = undefined;
-  }
-  if (panel !== "dag") {
-    dagRequest?.abort();
-    dagRequest = undefined;
-  }
-  if (panel !== "tasks") {
-    activityRequest?.abort();
-    activityRequest = undefined;
+    if (refresh || (!nativeData && !detailsLifecycle.active("runtime"))) loadNativeDetails(view);
+    else if (nativeData && !detailsLifecycle.active("runtime")) renderNativeDetails(view);
   }
   if (refresh && historyVisible("dag")) loadRuntimeHistory(view, "dag");
-  if (capabilitiesSelected()) {
-    if (refresh || !capabilitiesAttempted) loadCapabilities(view);
-  } else if (capabilitiesRequest) clearCapabilities();
+  if (capabilitiesSelected() && (refresh || !capabilitiesAttempted)) loadCapabilities(view);
 }
 
 function refreshVisibleDetails(view: View): void {
@@ -3811,7 +3812,7 @@ function listen(): void {
         if (current) {
           current.liveKey = "";
           current.liveMessageKeys.clear();
-          current.replyStreaming = false;
+          current.replyPhase = undefined;
           current.activitySettled = undefined;
           current.tools.clear();
           current.generationSpeed = undefined;

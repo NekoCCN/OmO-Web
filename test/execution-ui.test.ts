@@ -594,3 +594,78 @@ browserTest("keyboard reaches the background tab in a short 390px inspector", as
     expect(await browser.evaluate("document.activeElement.id")).toBe("details-button");
   });
 }, 15_000);
+
+browserTest("Audit: journal entry motion is paint-only, reachable and stops under reduced motion", async () => {
+  await workbench(390, 420, "dark", async (browser, requests, writes) => {
+    const motion = (value: string) => browser.cdp("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-reduced-motion", value }],
+    });
+    await clickInPane(browser, "#runtime-open-subagents");
+    await wait(browser, visible(".task-run > summary"));
+    await motion("no-preference");
+    expect(await browser.evaluate(`getComputedStyle(
+      document.querySelector('.task-run > summary .execution-state[data-state="running"]'), "::before").animationName`))
+      .toBe("journal-live");
+    await clickInPane(browser, ".task-run > summary");
+    await wait(browser, visible(".task-output-open"));
+    expect(await browser.evaluate(`getComputedStyle(
+      document.querySelector(".task-run[open] > summary"), "::after").animationName`)).toBe("journal-sweep");
+    await clickInPane(browser, ".task-output-open");
+    await wait(browser, text(".task-output", assistantOutput));
+    const probe = () => browser.evaluate<{ rects: number[]; names: string[]; live: number }>(`(() => {
+      const output = document.querySelector(".task-output");
+      const rows = [...output.querySelectorAll(".task-output-row")];
+      const targets = [output, ...rows];
+      const origin = output.getBoundingClientRect().top;
+      return {
+        rects: targets.flatMap(node => {
+          const box = node.getBoundingClientRect();
+          return [box.x, box.y - origin, box.width, box.height];
+        }),
+        names: [getComputedStyle(output).animationName, getComputedStyle(output, "::before").animationName,
+          ...rows.map(row => getComputedStyle(row).animationName)],
+        live: document.getAnimations().filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity).length,
+      };
+    })()`);
+    const moving = await probe();
+    expect(moving.names).toEqual(["journal-payload-land", "journal-payload-rule",
+      "journal-row-land", "journal-row-land", "journal-row-land", "journal-row-land"]);
+    expect(moving.live).toBeGreaterThan(0);
+    await browser.evaluate(`document.getAnimations()
+      .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
+      .forEach(animation => animation.finish())`);
+    await frames(browser);
+    expect((await probe()).rects).toEqual(moving.rects);
+    const controls = await browser.evaluate<{ label: string; height: number; hit: boolean }[]>(`(() => {
+      const pane = document.querySelector("#details-scroll").getBoundingClientRect();
+      return [...document.querySelectorAll(".task-run[open] button")]
+        .filter(node => node.getClientRects().length)
+        .map(node => {
+          const box = node.getBoundingClientRect();
+          const x = box.x + box.width / 2, y = box.y + box.height / 2;
+          const clipped = box.top < pane.top || box.bottom > pane.bottom || box.left < 0 || box.right > innerWidth;
+          return { label: node.textContent.trim(), height: Math.round(box.height),
+            hit: clipped || node.contains(document.elementFromPoint(x, y)) };
+        });
+    })()`);
+    expect(controls.length).toBeGreaterThan(0);
+    expect(controls.filter(control => control.height < 44 || !control.hit)).toEqual([]);
+    await motion("reduce");
+    await clickInPane(browser, ".task-output-actions button:first-child");
+    await wait(browser, text(".task-output", finalOutput));
+    const reduced = await probe();
+    expect(reduced.names).toEqual(Array(6).fill("none"));
+    expect(reduced.live).toBe(0);
+    expect(reduced.rects).toEqual(moving.rects);
+    expect(await browser.evaluate(`getComputedStyle(
+      document.querySelector('.task-run > summary .execution-state[data-state="running"]'), "::before").animationName`))
+      .toBe("none");
+    if (laneEvidence) await Bun.write(`${laneEvidence}/journal-motion.json`,
+      JSON.stringify({ moving, reduced, controls }, null, 2));
+    expect(requests.filter(path => /\/output/u.test(path))).toEqual([
+      `GET ${base}/native-runtime/task/${taskKey}/output`,
+      `GET ${base}/native-runtime/task/${taskKey}/output`,
+    ]);
+    expect(writes).toEqual([]);
+  });
+}, 30_000);

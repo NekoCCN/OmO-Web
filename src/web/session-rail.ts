@@ -28,7 +28,7 @@ function restoreOpened(): Map<string, Session | undefined> {
   return opened;
 }
 
-function railIcon(name: "browse" | "close" | "pause"): SVGSVGElement {
+function railIcon(name: "browse" | "close" | "pause" | "folder-remove"): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";
   const icon = document.createElementNS(ns, "svg");
   icon.setAttribute("viewBox", "0 0 24 24");
@@ -63,11 +63,14 @@ type Group = {
   readonly label: HTMLSpanElement;
   readonly path: HTMLSpanElement;
   readonly rows: HTMLUListElement;
+  readonly remove: HTMLButtonElement;
+  readonly feedback: HTMLElement;
 };
 type Directory = {
   readonly cwd: string;
   readonly label: string;
   readonly sessions: readonly Session[];
+  readonly removal?: { readonly pending?: boolean; readonly error?: string };
 };
 export type RailCloseState = { readonly status: "pending"; readonly remove: boolean } | { readonly status: "failed"; readonly error: string };
 
@@ -76,6 +79,7 @@ export function sessionRail(host: HTMLElement, controls: {
   readonly pause: (id: string) => void;
   readonly close: (id: string) => void;
   readonly retry: (id: string) => void;
+  readonly removeDirectory: (cwd: string) => void;
   readonly changed: () => void;
   readonly membership: (type: "open" | "remove", id: string) => void;
   readonly fallback: HTMLInputElement;
@@ -105,19 +109,29 @@ export function sessionRail(host: HTMLElement, controls: {
     const path = el("span", "path session-group-path", cwd);
     const indicator = el("span", "session-group-chevron");
     const rows = el("ul", "session-group-rows");
+    const remove = button("", () => {
+      if (!remove.hasAttribute("aria-disabled")) controls.removeDirectory(cwd);
+    }, "button--quiet session-group-remove");
+    const feedback = el("p", "notice error small session-group-error");
     const prefix = `rail-directory-${++serial}`;
     label.id = `${prefix}-label`;
     path.id = `${prefix}-path`;
     rows.id = `${prefix}-rows`;
+    feedback.id = `${prefix}-error`;
+    feedback.setAttribute("role", "status");
+    feedback.hidden = true;
     path.dir = "ltr";
     indicator.setAttribute("aria-hidden", "true");
     toggle.setAttribute("aria-controls", rows.id);
     toggle.setAttribute("aria-labelledby", label.id);
     section.dataset.cwd = cwd;
     toggle.append(railIcon("browse"), label, indicator, path);
+    remove.append(railIcon("folder-remove"));
     heading.append(toggle);
-    section.append(heading, rows);
-    const group = { section, toggle, label, path, rows };
+    const header = el("div", "session-group-header");
+    header.append(heading, remove);
+    section.append(header, feedback, rows);
+    const group = { section, toggle, label, path, rows, remove, feedback };
     groups.set(cwd, group);
     return group;
   }
@@ -166,9 +180,18 @@ export function sessionRail(host: HTMLElement, controls: {
     const unusedGroups = new Set(groups.keys());
     const unusedRows = new Set(rows.keys());
     let nextGroup = host.firstElementChild;
-    for (const { cwd, label, sessions } of directories) {
+    for (const { cwd, label, sessions, removal } of directories) {
       const group = groups.get(cwd) ?? createGroup(cwd);
       if (group.label.textContent !== label) group.label.textContent = label;
+      group.remove.hidden = !removal;
+      const action = removal?.pending ? tr("正在移除文件夹", "Removing folder") : tr("移除文件夹", "Remove folder");
+      group.remove.setAttribute("aria-label", `${action}: ${label}`);
+      group.remove.title = action;
+      if (removal?.pending) group.remove.setAttribute("aria-disabled", "true");
+      else group.remove.removeAttribute("aria-disabled");
+      notice(group.feedback, removal?.error);
+      if (group.feedback.hidden) group.remove.removeAttribute("aria-describedby");
+      else group.remove.setAttribute("aria-describedby", group.feedback.id);
       group.path.hidden = !cwd || label === cwd;
       if (group.path.hidden) group.toggle.removeAttribute("aria-describedby");
       else group.toggle.setAttribute("aria-describedby", group.path.id);

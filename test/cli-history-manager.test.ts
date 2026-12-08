@@ -52,3 +52,16 @@ test("confirmed outcomes are kept but later chunks are not sent after access cha
   expect(receipt.get(ids[31])).toBe("deleted");
   expect(receipt.get(ids[32])).toBe("not_sent");
 });
+
+test("the scoped removal carries a typed refusal to the original row", async () => {
+  const reasons: unknown[] = [];
+  const receipt = await removeCliJournals({ cwd, ids: ids.slice(0, 1) }, {
+    current: () => true,
+    async request() {
+      return { results: [{ id: ids[0], status: "unverified", reason: "registration-unverified" }] };
+    },
+    onRefusal: (id, reason) => reasons.push({ id, reason }),
+  });
+  expect(receipt.get(ids[0])).toBe("unverified");
+  expect(reasons).toEqual([{ id: ids[0], reason: "registration-unverified" }]);
+});

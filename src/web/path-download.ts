@@ -59,7 +59,7 @@ function fileAnchor(base: string, path: string): HTMLAnchorElement {
   return link;
 }
 
-export function linkPlainFilePaths(fragment: DocumentFragment, base: string): void {
+export function linkPlainFilePaths(fragment: DocumentFragment | Element, base: string): void {
   for (const block of fragment.querySelectorAll<HTMLElement>("pre > code:not([class]), pre > code.language-text, pre > code.language-plaintext")) {
     const lines = block.textContent.split("\n");
     const paths = lines.map(line => plainFilePath(line.trim(), true));

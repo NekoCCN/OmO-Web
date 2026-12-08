@@ -299,24 +299,21 @@ legend { padding-inline: var(--s1); font-size: var(--small); color: var(--muted)
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .button { transition: transform var(--motion-press); }
   .button:active:not(:disabled) { transform: scale(.97); }
-  dialog[open]:not(#details-dialog, [data-keyboard-open]) { animation: dialog-enter var(--motion-enter); }
-  dialog:modal::backdrop, .nav-scrim:not([hidden]) { animation: scrim-enter var(--motion-enter); }
-  .sidebar.is-open { animation: rail-enter var(--motion-enter); }
+  dialog[open]:not(#details-dialog, [data-keyboard-open]) { animation: dialog-enter 270ms var(--ease-out); }
+  dialog:modal::backdrop, .nav-scrim:not([hidden]) { animation: scrim-enter 240ms var(--ease-out); }
+  .sidebar.is-open { animation: rail-enter 280ms var(--ease-out); }
   @keyframes dialog-enter {
-    from { transform: translateY(var(--s2)) scale(.98); opacity: .72; filter: blur(2px); }
+    from { transform: translateY(var(--s6)) scale(.96); opacity: .68; }
   }
   @keyframes scrim-enter { from { opacity: 0; } }
   @keyframes rail-enter {
-    from { transform: translateX(calc(-1 * var(--s3))); opacity: .78; }
+    from { transform: translateX(-18%); opacity: .72; }
   }
-  /* The workbench arrives once per page load, so it can carry a real reveal:
-     header and rail controls rise into place while the composer settles last.
-     Only the composer keeps its opacity-only fade because its measured height
-     is asserted against the viewport. */
-  .sidebar-head > *, .session-rail > *, .workspace-head-inner, .sidebar-footer > * {
+  .sidebar-head > *, .session-rail > *, .workspace-head-inner {
     animation: cabin-settle var(--motion-row) both;
   }
-  #composer-shell { animation: composer-settle var(--motion-row) both; }
+  /* Moving either bottom rail can expand the document past the viewport. */
+  .sidebar-footer > *, #composer-shell { animation: cabin-fade var(--motion-row) both; }
   .sidebar-head > *:nth-child(2), .workspace-head-inner { animation-delay: 24ms; }
   .sidebar-head > *:nth-child(3) { animation-delay: 48ms; }
   .sidebar-head > *:nth-child(n+4), .sidebar-footer > * { animation-delay: 72ms; }
@@ -324,7 +321,7 @@ legend { padding-inline: var(--s1); font-size: var(--small); color: var(--muted)
   @keyframes cabin-settle {
     from { transform: translateY(calc(var(--s2) + var(--s1))); opacity: 0; }
   }
-  @keyframes composer-settle {
+  @keyframes cabin-fade {
     from { opacity: 0; }
   }
 }
@@ -461,51 +458,112 @@ legend { padding-inline: var(--s1); font-size: var(--small); color: var(--muted)
 .prose p, .welcome > p { text-wrap: pretty; }
 .prose :is(ul, ol) { padding-inline-start: var(--s6); }
 .prose li + li { margin-block-start: var(--s1); }
-.prose :not(pre) > code { background: var(--rail); border-radius: var(--r1); padding: 0 var(--s1); }
+.prose :not(pre) > code {
+  border: var(--stroke) solid var(--line);
+  background: var(--accent-tint);
+  color: var(--ink);
+  border-radius: var(--r1);
+  padding: 0 var(--s1);
+  box-decoration-break: clone;
+}
 .prose :is(h1, h2, h3, h4, h5, h6) { font-size: 1em; line-height: 1.35; margin: 0; }
 .prose :is(h1, h2) { font-size: 1.25em; }
 .prose h3 { font-size: 1.125em; }
 .prose blockquote {
   margin: 0;
-  padding: var(--s1) var(--s3);
-  border-inline-start: var(--stroke) solid var(--edge);
-  background: var(--field-surface);
+  padding: var(--s2) var(--s3);
+  border-inline-start: var(--stroke) solid var(--accent);
+  border-radius: 0 var(--r1) var(--r1) 0;
+  background: linear-gradient(105deg, var(--accent-tint), var(--field-surface));
 }
 .prose blockquote > * + *, .prose li > * + * { margin-block-start: var(--s1); }
-.prose a[href] { color: var(--accent); text-underline-offset: 0.16em; }
+.prose a[href] {
+  color: var(--accent);
+  text-underline-offset: .18em;
+  text-decoration-thickness: var(--stroke);
+  text-decoration-color: color-mix(in srgb, currentColor 66%, transparent);
+}
+.prose a[href]:is(:focus-visible, :active) { text-decoration-color: currentColor; }
 .prose a[href]:focus-visible { outline: var(--focus) solid var(--accent); }
+.prose :is(h1, h2, h3, h4, h5, h6):target { background: var(--accent-tint); }
 .prose hr { inline-size: 100%; border: 0; border-block-start: var(--stroke) solid var(--line); }
 .prose .task-list-item { list-style: none; }
 .prose .task-list-item input { margin-inline-end: var(--s1); accent-color: var(--accent-bg); }
 .prose .footnotes { font-size: var(--small); color: var(--muted); }
 .markdown-table, .markdown-math { min-inline-size: 0; max-inline-size: 100%; overflow-x: auto; }
+.markdown-table {
+  border: var(--stroke) solid var(--line);
+  border-radius: var(--r1);
+  background: var(--surface);
+}
 .markdown-table table { inline-size: max-content; min-inline-size: 100%; border-collapse: collapse; }
 .markdown-table :is(th, td) {
-  padding: var(--s1) var(--s2);
-  border: var(--stroke) solid var(--line);
+  padding: var(--s1) var(--s3);
+  border-block-end: var(--stroke) solid var(--line);
   text-align: start;
   max-inline-size: 42ch;
 }
-.markdown-table th { background: var(--rail); }
+.markdown-table tr > * + * { border-inline-start: var(--stroke) solid var(--line); }
+.markdown-table tbody tr:last-child > * { border-block-end: 0; }
+.markdown-table th { background: var(--accent-tint); color: var(--accent); }
+.markdown-table tbody tr:nth-child(even) { background: var(--field-surface); }
 .markdown-table .markdown-align-left { text-align: left; }
 .markdown-table .markdown-align-center { text-align: center; }
 .markdown-table .markdown-align-right { text-align: right; }
 .markdown-math { padding-block: var(--s1); }
 .markdown-math-in-prose { display: block; }
 .markdown-math > .katex { display: block; inline-size: max-content; min-inline-size: 100%; text-align: center; }
-.markdown-code { min-inline-size: 0; }
+.markdown-code { min-inline-size: 0; border: var(--stroke) solid var(--line); border-radius: var(--r1); background: var(--field-surface); }
 .markdown-code-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--s2);
   padding-inline-start: var(--s2);
-  background: var(--rail);
+  padding-inline-end: var(--s1);
+  border-block-end: var(--stroke) solid var(--line);
+  background: linear-gradient(112deg, var(--accent-tint), var(--inset));
   border-radius: var(--r1) var(--r1) 0 0;
   color: var(--muted);
   font-size: var(--small);
 }
-.markdown-code > pre { border-start-start-radius: 0; border-start-end-radius: 0; }
+.markdown-code-bar > span { color: var(--accent); font-family: var(--mono); font-weight: 650; }
+.markdown-copy { position: relative; min-inline-size: 7rem; white-space: nowrap; border-radius: var(--r1); }
+.markdown-code .markdown-copy[data-copy-result="copied"] { background: var(--success-tint); color: var(--success); }
+.markdown-code .markdown-copy[data-copy-result="failed"] { background: var(--error-tint); color: var(--error); }
+.markdown-copy[aria-busy="true"] { cursor: progress; }
+.markdown-code > pre { background: transparent; border-start-start-radius: 0; border-start-end-radius: 0; }
+.markdown-code :is(pre, .markdown-copy):focus-visible, .markdown-table:focus-visible {
+  outline-offset: calc(-1 * var(--focus));
+}
+@media (max-width: 760px) {
+  .markdown-copy { min-block-size: var(--touch); }
+}
+@media (hover: hover) and (pointer: fine) {
+  .prose a[href]:hover { text-decoration-color: currentColor; }
+  .markdown-table tbody tr:hover { background: var(--accent-tint); }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .markdown-copy[data-copy-result]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: inherit;
+    background: currentColor;
+    animation: code-copy-confirm 280ms var(--ease-out) both;
+  }
+  .prose :is(h1, h2, h3, h4, h5, h6):target { animation: prose-anchor-confirm 330ms var(--ease-out); }
+  @keyframes code-copy-confirm {
+    from { opacity: .2; clip-path: inset(0 84% 0 0); }
+    to { opacity: 0; clip-path: inset(0); }
+  }
+  @keyframes prose-anchor-confirm { from { opacity: .64; } }
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .prose a[href] { transition: text-decoration-color var(--motion-disclosure), text-underline-offset var(--motion-disclosure); }
+  .prose a[href]:hover { text-underline-offset: .26em; }
+}
 .markdown-code :is(.hljs-keyword, .hljs-selector-tag, .hljs-meta, .hljs-tag, .hljs-built_in) { color: var(--accent); }
 .markdown-code :is(.hljs-string, .hljs-regexp, .hljs-addition) { color: var(--success); }
 .markdown-code :is(.hljs-number, .hljs-literal, .hljs-symbol) { color: var(--warning); }
@@ -588,7 +646,7 @@ legend { padding-inline: var(--s1); font-size: var(--small); color: var(--muted)
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   /* The welcome state replaces a whole conversation, so it earns one reveal
      rather than a per-element stagger that would read as a queue. */
-  #welcome:not([hidden]), #inactive-session:not([hidden]) {
+  #inactive-session:not([hidden]) {
     animation: welcome-arrive var(--motion-row) both;
   }
   @keyframes welcome-arrive {
@@ -618,7 +676,7 @@ legend { padding-inline: var(--s1); font-size: var(--small); color: var(--muted)
     inset: 0;
     z-index: 9;
     pointer-events: none;
-    background: var(--page);
+    background: linear-gradient(116deg, var(--page), var(--accent-tint) 76%, var(--inset));
     animation: appearance-veil var(--motion-tint);
   }
   @keyframes appearance-veil {

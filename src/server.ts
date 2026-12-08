@@ -171,7 +171,7 @@ export async function startApp(settings: AppSettings) {
   const access = await loadWebAccess(settings.webEnv ?? {}, settings.port);
   const workspaces = await WorkspaceAccess.fromConfig(settings.workspaces,
     WorkbenchState.loadWorkspaceRoots(settings.dataDir));
-  const [root] = await workspaces.paths();
+  const root = workspaces.engineDirectory();
   if (!root) throw new WebError(400, "invalid_workspace", "至少需要一个允许的工作目录。");
   const secret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
   const tokenBytes = Buffer.from(secret);
@@ -287,10 +287,7 @@ export async function startApp(settings: AppSettings) {
   // whose directory was deleted or replaced drops out through exact() and
   // is removed from the persisted set at the same moment.
   workbenchState.setWorkspaceRoots(workspaces.rootEntries());
-  workspaces.onRootsChanged = entries => {
-    try { workbenchState.setWorkspaceRoots(entries); }
-    catch (error) { console.error("OmO Web workspace persistence failed", error); }
-  };
+  workspaces.onRootsChanged = entries => workbenchState.setWorkspaceRoots(entries);
   async function selectedHistory(id: string | undefined) {
     let selected = id === undefined ? undefined : legacyHistorySessions.get(id);
     if (id !== undefined) {
@@ -325,7 +322,7 @@ export async function startApp(settings: AppSettings) {
     return removal;
   }
   async function removeHistorySelections(request: Request, selections: readonly HistorySelection[], checkWorkspace?: () => Promise<void>) {
-    const unverified = (reason: string) => ({ status: "unverified" as const, ...(checkWorkspace ? {} : { reason }) });
+    const unverified = (reason: string) => ({ status: "unverified" as const, reason });
     if (!selections.some(item => item.row) || !historyQuarantineSupported()) {
       return { results: selections.map(({ id, row }) => ({ id,
         ...(row === undefined ? { status: "stale" as const } : unverified("unsupported")) })) };
@@ -572,11 +569,9 @@ export async function startApp(settings: AppSettings) {
         return json(await workspaces.createDirectory(path, name), 201);
       } else if (pathname === "/api/workspaces/remove") {
         const { path } = workspaceRemoval.parse(await payload(request));
-        const sessionsLeft = await sessions.scopedList();
-        // Folders are only removable once nothing of theirs is open, so a live
-        // turn can never be orphaned by dropping its directory authorization.
-        if (sessionsLeft.some(session => session.cwd === path)) {
-          throw new WebError(409, "workspace_in_use", "此目录仍有会话，请先关闭会话。");
+        const retained = new Set(workbenchState.snapshot().sessions);
+        if (sessions.workspaceInUse(path, retained)) {
+          throw new WebError(409, "workspace_in_use", "请先从侧栏移除该文件夹的会话。");
         }
         const removed = await workspaces.remove(path);
         return json(removed);

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import type { BigIntStats } from "node:fs";
 import { lstat, open, opendir, realpath } from "node:fs/promises";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { z } from "zod";
@@ -357,16 +358,37 @@ export async function discoverTerminalRegistry(agentDir: string | undefined): Pr
   }
 }
 
-export async function registeredTerminal(registry: TerminalRegistry, name: string) {
-  const dir = join(registry.directory, name);
-  const directoryId = await directoryChain(dir, true);
-  if (!directoryId || !(await directoryChain(registry.directory, true))) return;
-  const endpointFile = await registryFile(join(dir, "endpoint.json"), manifest);
-  if (!endpointFile) return;
-  const socket = endpointFile.value.socket;
-  const filename = basename(socket);
-  if (!socketName.test(filename) || hash(socket).slice(0, 16) !== name) return;
+function processGone(pid: number): boolean {
+  // kill(0) with an out-of-range, signed PID can address a process group.
+  if (pid > 0x7fffffff) return false;
+  try { process.kill(pid, 0); return false; }
+  catch (error) { return error instanceof Error && "code" in error && error.code === "ESRCH"; }
+}
 
+async function retiredSocketStamp(path: string, signal: AbortSignal): Promise<string | undefined> {
+  if (signal.aborted) return;
+  const info = await stat(path);
+  if (!info) return await absent(path) ? "absent" : undefined;
+  if (!info.isSocket() || !owned(info) || permissions(info) !== 0o600 || info.nlink !== 1n) return;
+  const refused = await new Promise<boolean>(resolve => {
+    const socket = createConnection({ path });
+    const finish = (value: boolean) => {
+      signal.removeEventListener("abort", abort);
+      socket.destroy();
+      resolve(value);
+    };
+    const abort = () => finish(false);
+    socket.once("connect", abort);
+    socket.once("error", (error: NodeJS.ErrnoException) => finish(error.code === "ECONNREFUSED"));
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+  });
+  const after = await stat(path);
+  if (refused && !signal.aborted && after !== undefined && version(info) === version(after)) return version(after);
+}
+
+async function tuiSocketDirectory(registry: TerminalRegistry, socket: string, filename: string): Promise<string | undefined> {
+  if (Buffer.byteLength(socket) > MAX_SOCKET_PATH_BYTES) return;
   const primary = join(registry.profile, "rpc", "tui", filename);
   if (Buffer.byteLength(primary) <= MAX_SOCKET_PATH_BYTES) {
     if (socket !== primary) return;
@@ -377,9 +399,77 @@ export async function registeredTerminal(registry: TerminalRegistry, name: strin
     const fallback = Buffer.byteLength(scoped) <= MAX_SOCKET_PATH_BYTES ? scopedRoot : join("/tmp", fallbackName);
     if (socket !== join(fallback, "tui", filename) || !(await directoryChain(fallback, true))) return;
   }
-  if (Buffer.byteLength(socket) > MAX_SOCKET_PATH_BYTES) return;
-  const socketDir = dirname(socket);
-  const socketDirectoryId = await directoryChain(socketDir, true);
+  return directoryChain(dirname(socket), true);
+}
+
+/** No writer can be inferred from an unreachable socket alone. A retired TUI
+ * must have no process and no listener, with the Native records still bound
+ * to the exact socket name. Never remove anything from the registry here. */
+export async function retiredTerminalStamp(registry: TerminalRegistry, name: string, signal: AbortSignal): Promise<string | undefined> {
+  if (process.platform !== "linux" || signal.aborted) return;
+  const dir = join(registry.directory, name);
+  const identity = await directoryChain(dir, true);
+  const info = await stat(dir);
+  if (!identity || !info || !await directoryChain(registry.directory, true)) return;
+  const currentDirectory = async () => {
+    const current = await stat(dir);
+    return current !== undefined && version(current) === version(info) && await directoryChain(dir, true) === identity;
+  };
+  if (await emptyPrivateDirectory(dir) && await currentDirectory()) return version(info);
+  const manifestPath = join(dir, "endpoint.json");
+  const manifestFile = await registryFile(manifestPath, manifest);
+  if (!manifestFile && !await absent(manifestPath)) return;
+  const pointerPath = join(dir, "host.pid");
+  const owner = await registryFile(pointerPath, pointer);
+  if (!owner || !processGone(owner.value.writer.pid)) return;
+  const instance = owner.value.instance_id;
+  if (owner.value.generation_dir !== `generations/${instance}`) return;
+  const generations = join(dir, "generations");
+  const generationDir = join(generations, instance);
+  const generationPath = join(generationDir, "host.pid");
+  const generationIdentity = await directoryChain(generationDir, true);
+  if (!generationIdentity || !await directoryChain(generations, true)) return;
+  const rows = await fileOperation(opendir(generations));
+  if (!rows) return;
+  try {
+    const first = await fileOperation(rows.read());
+    if (!first?.isDirectory() || first.name !== instance || await fileOperation(rows.read()) !== null) return;
+  } finally { await fileOperation(rows.close()); }
+  const current = await registryFile(generationPath, generation);
+  if (!current || current.value.instance_id !== instance || current.value.pid !== owner.value.writer.pid ||
+      current.value.writer.pid !== owner.value.writer.pid || current.value.processStartTime !== owner.value.writer.startTime ||
+      current.value.writer.startTime !== owner.value.writer.startTime) return;
+  const filename = `t-${hash(instance).slice(0, 16)}.sock`;
+  const socket = current.value.socket;
+  if (hash(socket).slice(0, 16) !== name || (manifestFile && manifestFile.value.socket !== socket)) return;
+  const socketDirectory = await tuiSocketDirectory(registry, socket, filename);
+  if (!socketDirectory) return;
+  const socketStamp = await retiredSocketStamp(socket, signal);
+  if (!socketStamp) return;
+  const reservations = join(dir, "reservations");
+  const parked = join(dir, "handover-parked");
+  if (!(await absent(reservations) || await emptyPrivateDirectory(reservations)) ||
+      !(await absent(parked) || await emptyPrivateDirectory(parked)) ||
+      !await currentDirectory() || await directoryChain(generationDir, true) !== generationIdentity ||
+      await tuiSocketDirectory(registry, socket, filename) !== socketDirectory ||
+      (await registryFile(pointerPath, pointer))?.stamp !== owner.stamp ||
+      (await registryFile(generationPath, generation))?.stamp !== current.stamp ||
+      (manifestFile ? (await registryFile(manifestPath, manifest))?.stamp !== manifestFile.stamp : !await absent(manifestPath)) ||
+      !processGone(owner.value.writer.pid) || signal.aborted) return;
+  return JSON.stringify([identity, socketDirectory, generationIdentity, version(info), owner.stamp, current.stamp, manifestFile?.stamp, socketStamp]);
+}
+
+export async function registeredTerminal(registry: TerminalRegistry, name: string) {
+  const dir = join(registry.directory, name);
+  const directoryId = await directoryChain(dir, true);
+  if (!directoryId || !(await directoryChain(registry.directory, true))) return;
+  const endpointFile = await registryFile(join(dir, "endpoint.json"), manifest);
+  if (!endpointFile) return;
+  const socket = endpointFile.value.socket;
+  const filename = basename(socket);
+  if (!socketName.test(filename) || hash(socket).slice(0, 16) !== name) return;
+
+  const socketDirectoryId = await tuiSocketDirectory(registry, socket, filename);
   if (!socketDirectoryId) return;
 
   const owner = await registryFile(join(dir, "host.pid"), pointer);
@@ -456,10 +546,11 @@ export async function verifiedRpcHostRegistration(registry: TerminalRegistry, na
   if (!owner) {
     // Native prunes the pointer and generations after an exit, but retains the manifest.
     // Treat that exact dormant shard as non-TUI; an incomplete/live registration is not proof.
-    return await absent(pointerPath) && await absent(socket) &&
+    const parked = join(dir, "handover-parked");
+    return await absent(pointerPath) && await absent(socket) && await absent(`${socket}.secret`) &&
       await emptyPrivateDirectory(generations) &&
       await emptyPrivateDirectory(join(dir, "reservations")) &&
-      await emptyPrivateDirectory(join(dir, "handover-parked")) &&
+      (await absent(parked) || await emptyPrivateDirectory(parked)) &&
       (await registryFile(join(dir, "endpoint.json"), manifestRpcHost))?.stamp === endpointFile.stamp &&
       await directoryChain(dir, true) === directoryId &&
       await absent(pointerPath) && await absent(socket);

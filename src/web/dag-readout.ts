@@ -1,7 +1,7 @@
 import { button, el, fold, list, num, object, str } from "./dom.ts";
 import type { Wire } from "./dom.ts";
 import { MAX_DAG_NODES, dagNodeLabel, elapsedText, executionText, executionTime, executionTimeFacts, executionTimes, readDagWaves, renderDagGraph } from "./dag-graph.ts";
-import type { DagNode } from "./dag-graph.ts";
+import type { DagNode, DagStateTransition } from "./dag-graph.ts";
 import { knownActivityState, timeText } from "./native-activity.ts";
 import { tr, uiLocale } from "./locale.ts";
 import type { BindTaskOutput } from "./task-output.ts";
@@ -186,7 +186,108 @@ type CanvasRun = {
   readonly opener: HTMLButtonElement;
   readonly map: HTMLElement;
   readonly setWide: (wide: boolean) => void;
+  readonly onPointerExpand?: () => void;
 };
+const dagMotionAllowed = () => matchMedia("(prefers-reduced-motion: no-preference) and (forced-colors: none)").matches;
+
+type ObservedDagRun = ReadonlyMap<number, string>;
+const terminalNodeStates = new Set(["completed", "failed", "error", "cancelled", "skipped"]);
+
+function diffDagTransitions(previous: ObservedDagRun, nodes: readonly DagNode[]): DagStateTransition[] {
+  const transitions: DagStateTransition[] = [];
+  for (const node of nodes) {
+    const before = previous.get(node.id);
+    if (!before || before === node.state) continue;
+    if ((before === "queued" || before === "pending") && node.state === "running") {
+      transitions.push({ id: node.id, kind: "running" });
+    } else if (before === "running" && node.state === "completed") {
+      transitions.push({ id: node.id, kind: "completed" });
+    } else if ((node.state === "failed" || node.state === "error") && !terminalNodeStates.has(before)) {
+      transitions.push({ id: node.id, kind: "failed" });
+    } else if (node.state === "blocked" && before !== "blocked" && !terminalNodeStates.has(before)) {
+      transitions.push({ id: node.id, kind: "blocked" });
+    }
+  }
+  return transitions;
+}
+
+function currentDagObserver(inspector: HTMLDialogElement, panel: HTMLElement, currentHost: HTMLElement) {
+  const observed = new Map<string, ObservedDagRun>();
+  const isRunVisible = (key: string) => {
+    if (!inspector.open || panel.hidden) return false;
+    const run = currentHost.querySelector<HTMLDetailsElement>(`.dag-run[data-dag-key="${key}"][open]`);
+    if (!run || run.querySelector(".dag-content > .dag-readout, .dag-graph-view:not(:has(.dag-graph-map))")) return false;
+    const wideRun = panel.querySelector<HTMLDetailsElement>(".dag-run[data-dag-wide-run]");
+    return !wideRun || wideRun === run;
+  };
+  const reconcile = (records: readonly MutationRecord[] = []) => {
+    for (const record of records) {
+      if (record.type !== "attributes") continue;
+      if (record.target === inspector && record.attributeName === "open") {
+        observed.clear();
+        return;
+      }
+      if (record.target === panel && record.attributeName === "hidden") {
+        observed.clear();
+        return;
+      }
+      if (record.attributeName === "open" && record.oldValue !== null &&
+          record.target instanceof HTMLDetailsElement && record.target.matches(".dag-run")) {
+        const key = record.target.dataset.dagKey;
+        if (key) observed.delete(key);
+      }
+    }
+    if (!inspector.open || panel.hidden) {
+      observed.clear();
+      return;
+    }
+    for (const key of [...observed.keys()]) {
+      if (!isRunVisible(key)) observed.delete(key);
+    }
+  };
+  const observer = new MutationObserver(records => reconcile(records));
+  observer.observe(inspector, { attributes: true, attributeFilter: ["open", "data-dag-wide"], attributeOldValue: true });
+  observer.observe(panel, { attributes: true, attributeFilter: ["hidden"], attributeOldValue: true });
+  observer.observe(currentHost, {
+    subtree: true, childList: true, attributes: true,
+    attributeFilter: ["open", "data-dag-wide-run"], attributeOldValue: true,
+  });
+  return {
+    observe(run: HTMLDetailsElement, nodes: readonly DagNode[]): DagStateTransition[] {
+      reconcile(observer.takeRecords());
+      const key = run.dataset.dagKey;
+      if (!key) return [];
+      const wideRun = panel.querySelector<HTMLDetailsElement>(".dag-run[data-dag-wide-run]");
+      if (!inspector.open || panel.hidden || !run.open || (wideRun && wideRun !== run)) {
+        observed.delete(key);
+        return [];
+      }
+      const previous = observed.get(key);
+      observed.set(key, new Map(nodes.map(node => [node.id, node.state])));
+      if (!previous || document.visibilityState === "hidden" || !dagMotionAllowed()) return [];
+      return diffDagTransitions(previous, nodes);
+    },
+    forget(run: HTMLDetailsElement) {
+      reconcile(observer.takeRecords());
+      const key = run.dataset.dagKey;
+      if (key) observed.delete(key);
+    },
+  };
+}
+
+const currentDagObservers = new WeakMap<HTMLElement, ReturnType<typeof currentDagObserver>>();
+function currentDagTracker(run: HTMLDetailsElement) {
+  const currentHost = run.closest<HTMLElement>("#runtime-dag-current");
+  const panel = currentHost?.closest<HTMLElement>("#runtime-dag");
+  const inspector = panel?.closest<HTMLDialogElement>("dialog");
+  if (!currentHost || !panel || !inspector) return undefined;
+  let tracker = currentDagObservers.get(currentHost);
+  if (!tracker) {
+    tracker = currentDagObserver(inspector, panel, currentHost);
+    currentDagObservers.set(currentHost, tracker);
+  }
+  return tracker;
+}
 
 function compactCanvasAnchor(map: HTMLElement): HTMLElement | undefined {
   const selected = map.querySelector<HTMLElement>('.dag-graph-node[aria-pressed="true"]');
@@ -262,7 +363,7 @@ function canvasPresentation(inspector: HTMLDialogElement, panel: HTMLElement, ba
         run.setAttribute("data-dag-wide-run", "");
         setWide(true);
       }
-      opener.addEventListener("click", () => {
+      opener.addEventListener("click", event => {
         const key = run.dataset.dagKey;
         const scope = run.closest<HTMLElement>("#runtime-dag-current, #runtime-dag-history");
         if (!key || !scope || !inspector.open || panel.hidden || !run.open) return;
@@ -277,6 +378,7 @@ function canvasPresentation(inspector: HTMLDialogElement, panel: HTMLElement, ba
         setWide(true);
         scroll.scrollTop = 0;
         frameExpandedCanvas(map, anchor);
+        if (event.detail > 0 && dagMotionAllowed()) view.onPointerExpand?.();
         back.focus({ preventScroll: true });
       });
     },
@@ -458,7 +560,11 @@ export function dagView(data: Wire, links: DagTaskLinks, listedName: string,
       showDetails.disabled = true;
       selection.replaceChildren();
       for (const control of content.querySelectorAll('[aria-pressed="true"]')) control.setAttribute("aria-pressed", "false");
-      for (const related of graphMap.querySelectorAll(".dag-graph-node[data-related]")) related.removeAttribute("data-related");
+      for (const related of graphMap.querySelectorAll(".dag-graph-node[data-related]")) {
+        related.removeAttribute("data-related");
+        related.removeAttribute("data-relation");
+      }
+      clearPointerFeedback();
       highlightEdges();
     };
     const focusSelected = (title: HTMLElement) => {
@@ -483,27 +589,29 @@ export function dagView(data: Wire, links: DagTaskLinks, listedName: string,
       graphControl?.setAttribute("aria-pressed", "true");
       readout.querySelector(`[data-node-select="${id}"]`)?.setAttribute("aria-pressed", "true");
       highlightEdges(id);
-      const route = [...node.upstream, ...nodes.filter(child => child.upstream.includes(id)).map(child => child.id)];
-      for (const relative of route) content.querySelector(`.dag-graph-node[data-node="${relative}"]`)?.setAttribute("data-related", "");
+      for (const upstreamId of node.upstream) {
+        const card = content.querySelector(`.dag-graph-node[data-node="${upstreamId}"]`);
+        card?.setAttribute("data-related", "");
+        card?.setAttribute("data-relation", "upstream");
+      }
+      for (const child of nodes) {
+        if (!child.upstream.includes(id)) continue;
+        const card = content.querySelector(`.dag-graph-node[data-node="${child.id}"]`);
+        card?.setAttribute("data-related", "");
+        card?.setAttribute("data-relation", "downstream");
+      }
       const detail = nodeDetail(node, lookup, links);
       const title = detail.querySelector("summary");
-      const animate = activation?.pointer && matchMedia("(prefers-reduced-motion: no-preference) and (forced-colors: none)").matches;
+      const animate = activation?.pointer && dagMotionAllowed();
       if (title && animate) {
         title.setAttribute("data-dag-selection-feedback", "");
         const stop = () => title.removeAttribute("data-dag-selection-feedback");
         title.addEventListener("animationend", stop, { once: true });
         title.addEventListener("animationcancel", stop, { once: true });
       }
-      // Re-inking a route is a single gesture: the selected node's title already
-      // settles once, so the edges it just lit settle with it rather than
-      // animating independently. Keyboard selection stays entirely still.
-      const flow = content.querySelector<SVGElement>(".dag-graph-edges");
-      if (flow && animate) {
-        flow.setAttribute("data-dag-route-feedback", "");
-        const clear = () => flow.removeAttribute("data-dag-route-feedback");
-        flow.addEventListener("animationend", clear, { once: true });
-        flow.addEventListener("animationcancel", clear, { once: true });
-      }
+      // Pointer selection traces the connected directional route once and locks
+      // onto the chosen card; keyboard selection and refresh stay still.
+      if (animate) triggerRouteTrace(id);
       title?.addEventListener("click", event => {
         event.preventDefault();
         if (returnToDetailsAction) {
@@ -555,7 +663,10 @@ export function dagView(data: Wire, links: DagTaskLinks, listedName: string,
       section.append(items);
       readout.append(section);
     }
-    const { map: graphMap, setWide, highlightEdges, fitCompact } = renderDagGraph(waves, node => {
+    const {
+      map: graphMap, setWide, highlightEdges, triggerOpenSweep, triggerRouteTrace,
+      triggerStateTransitions, clearPointerFeedback, clearFeedback, fitCompact,
+    } = renderDagGraph(waves, node => {
       const task = node.taskKey ? links.task(node.taskKey) : undefined;
       if (task?.effectiveModel) return { label: tr("生效", "Effective"), value: task.effectiveModel, reasoning: task.reasoning };
       if (task?.configuredModel) return { label: tr("请求", "Requested"), value: task.configuredModel };
@@ -571,13 +682,10 @@ export function dagView(data: Wire, links: DagTaskLinks, listedName: string,
     workspace.append(graphMap, detailAction, selection);
     details.append(summary, readout);
     content.append(details, workspace);
-    bindCanvas({ run, opener, map: graphMap, setWide: wide => {
+    bindCanvas({ run, opener, map: graphMap, onPointerExpand: triggerOpenSweep, setWide: wide => {
+      clearFeedback();
       setWide(wide);
-      // Toggling the canvas re-lays every node and lane. Any pointer-selection
-      // sweep still running would report motion during that re-layout, so the
-      // re-layout itself is the only change the user sees.
-      graphMap.querySelector(".dag-graph-edges")?.removeAttribute("data-dag-route-feedback");
-      graphMap.querySelector("[data-dag-selection-feedback]")?.removeAttribute("data-dag-selection-feedback");
+      selection.querySelector("[data-dag-selection-feedback]")?.removeAttribute("data-dag-selection-feedback");
       if (wide) {
         header.append(showDetails);
         workspace.after(details);
@@ -587,8 +695,11 @@ export function dagView(data: Wire, links: DagTaskLinks, listedName: string,
         workspace.before(details);
       }
     } });
+    const transitions = currentDagTracker(run)?.observe(run, nodes) ?? [];
+    if (transitions.length) triggerStateTransitions(transitions);
     return { root: content, nodes, fitCompact };
   } else {
+    currentDagTracker(run)?.forget(run);
     content.append(el("p", "small muted", tr("无法验证完整拓扑", "Topology unverified")));
     unverifiedWaves(data, readout);
   }

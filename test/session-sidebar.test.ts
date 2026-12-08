@@ -14,6 +14,8 @@ const question = {
 type SnapshotFixture = { state?: object; generationSpeed?: object; messages?: object[] };
 const firstMessage = { role: "user", content: "保留主区对话。" };
 
+type FixtureReply = Response | (() => Promise<Response>);
+
 async function sidebar(width: number, run: (fixture: {
   browser: Bun.WebView;
   events: (value: object) => void;
@@ -23,8 +25,11 @@ async function sidebar(width: number, run: (fixture: {
   setSnapshot: (data: SnapshotFixture) => void;
   setTodo: (content: string) => void;
   detailReads: string[];
-  treeReplies: Array<Response | (() => Promise<Response>)>;
-  nativeReplies: Response[];
+  detailsReplies: FixtureReply[];
+  branchReplies: FixtureReply[];
+  capabilitiesReplies: FixtureReply[];
+  treeReplies: FixtureReply[];
+  nativeReplies: FixtureReply[];
   dagHistoryReplies: Response[];
   holdNextSnapshot: () => { requested: Promise<void>; release: () => void };
 }) => Promise<void>, initialTodo: string | null = "核对侧栏", language = "zh-CN", sessions = defaultSessions) {
@@ -34,9 +39,16 @@ async function sidebar(width: number, run: (fixture: {
   const reads: string[] = [];
   const actions: unknown[] = [];
   const detailReads: string[] = [];
-  const treeReplies: Array<Response | (() => Promise<Response>)> = [];
-  const nativeReplies: Response[] = [];
+  const detailsReplies: FixtureReply[] = [];
+  const branchReplies: FixtureReply[] = [];
+  const capabilitiesReplies: FixtureReply[] = [];
+  const treeReplies: FixtureReply[] = [];
+  const nativeReplies: FixtureReply[] = [];
   const dagHistoryReplies: Response[] = [];
+  const nextReply = (queue: FixtureReply[], fallback: () => Response) => {
+    const reply = queue.shift();
+    return typeof reply === "function" ? reply() : reply ?? fallback();
+  };
   let send: ReadableStreamDefaultController<string> | undefined;
   let alphaSnapshot: SnapshotFixture = {};
   let todoContent = initialTodo;
@@ -82,29 +94,36 @@ async function sidebar(width: number, run: (fixture: {
       },
       [`${path}/:id/options`]: Response.json({ levels: ["off", "high"], models: [state.model] }),
       [`${path}/:id/workbench-status`]: Response.json({ status: "ok", currentTodo: "核对侧栏", pendingTodo: 1 }),
-      [`${path}/:id/details`]: request => Response.json({
+      [`${path}/:id/details`]: request => nextReply(detailsReplies, () => Response.json({
         stats: request.params.id === "alpha" ? { contextUsage: { tokens: 900, percent: 9, contextWindow: 10000 }, cost: 0 } : {},
         ...(request.params.id === "alpha" ? { generationSpeed: { tokensPerSecond: 52.1, measuredAt: 2 } } : {}),
-      }),
+      })),
       [`${path}/:id/tree`]: request => {
         detailReads.push(`${request.params.id}/tree${new URL(request.url).search}`);
-        const reply = treeReplies.shift();
-        return typeof reply === "function" ? reply() : reply ?? Response.json({ nodes: [], leafId: null });
+        return nextReply(treeReplies, () => Response.json({ nodes: [], leafId: null }));
       },
       [`${path}/:id/branch-runtime`]: request => {
         const { search } = new URL(request.url);
         detailReads.push(`${request.params.id}/branch-runtime${search}`);
         if (search && search !== "?scope=todo") return Response.json({ status: "unexpected_scope" }, { status: 400 });
-        return Response.json({ status: "ok", leafId: "leaf-fixture", todo: todoContent === null ? { status: "none" }
+        return nextReply(branchReplies, () => Response.json({ status: "ok", leafId: "leaf-fixture", todo: todoContent === null ? { status: "none" }
           : { status: "ok", phases: [{ name: "验收", tasks: [{ status: "pending", content: todoContent }] }] },
-          ...(!search && { memory: { status: "ok", recalledCount: 3 } }) });
+          ...(!search && { memory: { status: "ok", recalledCount: 3 } }) }));
       },
       [`${path}/:id/native-runtime`]: request => {
         detailReads.push(`${request.params.id}/native-runtime`);
-        return nativeReplies.shift() ?? Response.json({
+        return nextReply(nativeReplies, () => Response.json({
           tasks: { status: "empty" }, dag: { status: "unavailable", reason: "native_window_unverified" },
           memory: { status: "ok", totalSteps: 8, reflectedSteps: 0 },
-        });
+        }));
+      },
+      [`${path}/:id/capabilities`]: request => {
+        detailReads.push(`${request.params.id}/capabilities`);
+        return nextReply(capabilitiesReplies, () => Response.json({
+          extensions: { status: "ok", rows: [{ name: "fixture-ext", enabled: true }], incomplete: false },
+          mcpServers: { status: "ok", rows: [], incomplete: false },
+          commands: { status: "ok", rows: [{ invocation: "/check", source: "extension" }], incomplete: false },
+        }));
       },
       [`${path}/:id/native-runtime/dag-history`]: request => {
         detailReads.push(`${request.params.id}/native-runtime/dag-history`);
@@ -129,11 +148,9 @@ async function sidebar(width: number, run: (fixture: {
   });
   await using browser = new Bun.WebView({ backend: { type: "chrome", path: chromium ?? undefined, url: false }, width, height: 720 });
   await seedOpenedSessions(browser, server.url, sessions.map(({ id }) => id));
-  if (language === "en") {
-    await browser.cdp("Page.addScriptToEvaluateOnNewDocument", {
-      source: `if (location.origin === ${JSON.stringify(server.url.origin)}) localStorage.setItem("omo-web-language", "en");`,
-    });
-  }
+  await browser.cdp("Page.addScriptToEvaluateOnNewDocument", {
+    source: `if (location.origin === ${JSON.stringify(server.url.origin)}) localStorage.setItem("omo-web-language", ${JSON.stringify(language ?? "zh-CN")});`,
+  });
   await browser.navigate(server.url.href);
   await browser.resize(width, 720);
   await wait(browser, `document.querySelector("#connection").dataset.state === "online"`);
@@ -143,7 +160,7 @@ async function sidebar(width: number, run: (fixture: {
   try { await run({
     browser, events: value => send?.enqueue(`event: omo\ndata: ${JSON.stringify({ sessionId: "alpha", ...value })}\n\n`),
     disconnect: () => send?.close(),
-    reads, actions, detailReads, treeReplies, nativeReplies, dagHistoryReplies, setSnapshot: data => { alphaSnapshot = data; },
+    reads, actions, detailReads, detailsReplies, branchReplies, capabilitiesReplies, treeReplies, nativeReplies, dagHistoryReplies, setSnapshot: data => { alphaSnapshot = data; },
     setTodo: content => { todoContent = content; },
     holdNextSnapshot: () => {
       const started = Promise.withResolvers<void>();
@@ -241,31 +258,38 @@ browserTest("Audit: a normal Chinese session name fits the rail without shrinkin
 
 browserTest("session launchers fit in English on the desktop rail and the short phone drawer", async () => {
   await sidebar(1440, async ({ browser }) => {
-    const launchers = () => browser.evaluate(`(() => {
+    const launchers = () => browser.evaluate<{ fits: unknown[]; boundaries: unknown[] }>(`(() => {
       const grid = document.querySelector(".cli-launchers");
       const edge = grid.getBoundingClientRect();
-      return [...grid.children].map(button => {
+      const boundaries = [];
+      const fits = [...grid.children].map(button => {
         const target = button.getBoundingClientRect();
         const label = button.querySelector("span");
         const text = document.createRange();
         text.selectNodeContents(label);
         const line = text.getBoundingClientRect();
+        boundaries.push([label.textContent, edge.left, edge.right, target.left, target.right]);
         return [label.textContent, text.getClientRects().length,
           line.left >= target.left && line.right <= target.right,
           target.left >= edge.left && target.right <= edge.right,
           button.contains(document.elementFromPoint(target.x + target.width / 2, target.y + target.height / 2))];
       });
+      return { fits, boundaries };
     })()`);
     const expected = ["Sessions", "Live", "Follow"].map(text => [text, 1, true, true, true]);
     await browser.resize(1440, 900);
     await wait(browser, `document.querySelector(".metric-highlights")`);
     await capture(browser, "shell-1440x900");
-    expect(await launchers()).toEqual(expected);
+    const desktop = await launchers();
+    expect(desktop.fits, JSON.stringify(desktop.boundaries)).toEqual(expected);
     for (const [width, height] of [[320, 420], [390, 420], [390, 844]]) {
       await browser.resize(width, height);
       await browser.click("#open-navigation");
+      await browser.evaluate(`Promise.allSettled(document.querySelector("#navigation").getAnimations()
+        .filter(animation => Number.isFinite(animation.effect.getComputedTiming().endTime)).map(animation => animation.finished))`);
       await capture(browser, `sessions-${width}x${height}`);
-      expect(await launchers()).toEqual(expected);
+      const phone = await launchers();
+      expect(phone.fits, JSON.stringify(phone.boundaries)).toEqual(expected);
       expect(await browser.evaluate(`[
         getComputedStyle(document.querySelector("#navigation")).overflowY,
         getComputedStyle(document.querySelector(".session-rail")).overflowY
@@ -905,3 +929,343 @@ browserTest("settled turns update the open dock's Todo and retain disclosure foc
     ]`)).toEqual([true, true, true, true]);
   }, null);
 });
+
+for (const width of [320, 1440]) {
+  browserTest(`inspector lifecycle cancels held reads across tab switches, close and session switch at ${width}px`, async () => {
+    await sidebar(width, async ({ browser, detailReads, detailsReplies, branchReplies, capabilitiesReplies, nativeReplies }) => {
+      await browser.evaluate(`(() => {
+        const origFetch = window.fetch;
+        window.inspectorSignals = [];
+        window.fetch = (...args) => {
+          const url = String(args[0]);
+          if (/\\/(details|branch-runtime|capabilities|native-runtime)(?:\\?|$)/.test(url)) {
+            window.inspectorSignals.push({ url, signal: args[1]?.signal });
+          }
+          return origFetch(...args);
+        };
+      })()`);
+      const lastSignalAborted = (pattern: string) => browser.evaluate<boolean>(`(() => {
+        const entry = [...window.inspectorSignals].reverse().find(item => item.url.includes(${JSON.stringify(pattern)}));
+        return Boolean(entry?.signal?.aborted);
+      })()`);
+
+      if (width === 320) await browser.click("#details-button");
+      await wait(browser, `document.querySelector("#runtime-metrics .metric-highlights")`);
+      await browser.evaluate(`Promise.all(document.querySelector("#details-dialog").getAnimations({ subtree: true }).map(a => a.finished))`);
+
+      // 1. Held /details refresh aborted when leaving Overview tab; late stale reply cannot pollute Overview.
+      const detailsStarted = Promise.withResolvers<void>();
+      const detailsHeld = Promise.withResolvers<Response>();
+      detailsReplies.push(() => { detailsStarted.resolve(); return detailsHeld.promise; });
+      await browser.click("#details-refresh");
+      await detailsStarted.promise;
+      await browser.click("#runtime-open-todo");
+      await wait(browser, `document.querySelector("[data-runtime-branch] details[open]")?.innerText.includes("核对侧栏")`);
+      expect(await lastSignalAborted("/details")).toBe(true);
+      detailsHeld.resolve(Response.json({ stats: { cost: 999.99 } }));
+      await browser.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      await browser.click("#runtime-open-overview");
+      expect(await browser.evaluate(`document.querySelector("#runtime-metrics").innerText`)).not.toContain("999.99");
+
+      // 2. Held /branch-runtime?scope=todo aborted on panel close; late reply ignored after reopen.
+      const branchStarted = Promise.withResolvers<void>();
+      const branchHeld = Promise.withResolvers<Response>();
+      branchReplies.push(() => { branchStarted.resolve(); return branchHeld.promise; });
+      await browser.click("#runtime-open-todo");
+      await browser.click("#details-refresh");
+      await branchStarted.promise;
+      await browser.press("Escape");
+      await wait(browser, `!document.querySelector("#details-dialog").open`);
+      expect(await lastSignalAborted("/branch-runtime?scope=todo")).toBe(true);
+      branchHeld.resolve(Response.json({
+        status: "ok", leafId: "stale-leaf",
+        todo: { status: "ok", phases: [{ name: "过期", tasks: [{ status: "pending", content: "不应写入的旧待办" }] }] },
+      }));
+      await browser.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      await browser.click("#details-button");
+      await wait(browser, `document.querySelector("#details-dialog[open]")`);
+      await browser.click("#runtime-open-todo");
+      await wait(browser, `document.querySelector("[data-runtime-branch] details[open]")?.innerText.includes("核对侧栏")`);
+      expect(await browser.evaluate(`document.querySelector("#runtime-todo").innerText`)).not.toContain("不应写入的旧待办");
+
+      // 3. Held /capabilities aborted when leaving tab, refresh re-enabled, and lazily re-attempted on return.
+      const capStarted = Promise.withResolvers<void>();
+      const capHeld = Promise.withResolvers<Response>();
+      capabilitiesReplies.push(() => { capStarted.resolve(); return capHeld.promise; });
+      await browser.click("#runtime-open-capabilities");
+      await capStarted.promise;
+      expect(await browser.evaluate(`document.querySelector("#details-refresh").getAttribute("aria-disabled")`)).toBe("true");
+      await browser.click("#runtime-open-overview");
+      expect(await lastSignalAborted("/capabilities")).toBe(true);
+      expect(await browser.evaluate(`document.querySelector("#details-refresh").getAttribute("aria-disabled")`)).toBeNull();
+      capHeld.resolve(Response.json({
+        extensions: { status: "ok", rows: [{ name: "stale-ext", enabled: true }], incomplete: false },
+        mcpServers: { status: "ok", rows: [], incomplete: false },
+        commands: { status: "ok", rows: [], incomplete: false },
+      }));
+      await browser.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      await browser.click("#runtime-open-capabilities");
+      await wait(browser, `document.querySelector("#capabilities-content").innerText.includes("fixture-ext")`);
+      expect(await browser.evaluate(`document.querySelector("#capabilities-content").innerText`)).not.toContain("stale-ext");
+
+      // 4. Held /native-runtime aborted across session switch without stealing focus or writing stale data.
+      const nativeStarted = Promise.withResolvers<void>();
+      const nativeHeld = Promise.withResolvers<Response>();
+      nativeReplies.push(() => { nativeStarted.resolve(); return nativeHeld.promise; });
+      await browser.click("#runtime-open-subagents");
+      await nativeStarted.promise;
+      if (width === 320) {
+        await browser.press("Escape");
+        await wait(browser, `!document.querySelector("#details-dialog").open`);
+        await browser.click("#open-navigation");
+      }
+      await browser.click('#session-list .session-link[data-session="beta"]');
+      await wait(browser, `document.querySelector("#session-title").textContent.endsWith("beta")`);
+      expect(await lastSignalAborted("alpha/native-runtime")).toBe(true);
+      nativeHeld.resolve(Response.json({
+        tasks: { status: "ok", coverage: "native_window", limitReached: false,
+          rows: [{ key: "a".repeat(64), status: "running", description: "不应写入乙会话的任务", agent: "stale" }] },
+        dag: { status: "empty" }, memory: { status: "empty" },
+      }));
+      await browser.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      if (width === 320) await browser.click("#details-button");
+      await wait(browser, `document.querySelector("#details-dialog[open]")`);
+      await browser.click("#runtime-open-subagents");
+      await wait(browser, `document.querySelector("#runtime-subagent").innerText.length > 0 && !document.querySelector("#runtime-subagent").innerText.includes("正在读取")`);
+      expect(await browser.evaluate(`document.querySelector("#runtime-subagent").innerText`)).not.toContain("不应写入乙会话的任务");
+      expect(detailReads.filter(entry => entry === "alpha/capabilities")).toHaveLength(2);
+    });
+  }, 20000);
+
+  browserTest(`palette-aware inspector tab marker preserves layout, focus, reduced motion and forced colors at ${width}px`, async () => {
+    await sidebar(width, async ({ browser }) => {
+      await browser.cdp("Emulation.setEmulatedMedia", { features: [
+        { name: "prefers-reduced-motion", value: "no-preference" }, { name: "forced-colors", value: "none" },
+      ] });
+      if (width === 320) await browser.click("#details-button");
+      await wait(browser, `document.querySelector("#runtime-metrics .metric-highlights")`);
+      await browser.evaluate(`Promise.all(document.querySelector("#details-dialog").getAnimations({ subtree: true }).map(a => a.finished))`);
+
+      const inspectTabs = () => browser.evaluate<{
+        track: string | undefined;
+        selectedId: string;
+        matchesBox: boolean;
+        beforeContent: string;
+        beforeDisplay: string;
+        beforePointer: string;
+        rows: number;
+        fits: boolean;
+        rects: number[][];
+      }>(`(() => {
+        const list = document.querySelector("#runtime-shortcuts");
+        const selected = list.querySelector('[role="tab"][aria-selected="true"]');
+        const css = getComputedStyle(list, "::before");
+        const tabs = [...list.querySelectorAll('[role="tab"]')];
+        const boxes = tabs.map(t => t.getBoundingClientRect());
+        const pane = document.querySelector("#details-dialog").getBoundingClientRect();
+        return {
+          track: list.dataset.tabTrack,
+          selectedId: selected.id,
+          matchesBox:
+            list.style.getPropertyValue("--tab-x") === selected.offsetLeft + "px" &&
+            list.style.getPropertyValue("--tab-y") === selected.offsetTop + "px" &&
+            list.style.getPropertyValue("--tab-w") === selected.offsetWidth + "px" &&
+            list.style.getPropertyValue("--tab-h") === selected.offsetHeight + "px",
+          beforeContent: css.content,
+          beforeDisplay: css.display,
+          beforePointer: css.pointerEvents,
+          rows: new Set(boxes.map(b => Math.round(b.top))).size,
+          fits: document.documentElement.scrollWidth === innerWidth &&
+            boxes.every(b => b.left >= pane.left - 1 && b.right <= pane.right + 1),
+          rects: boxes.map(b => [Math.round(b.left), Math.round(b.top), Math.round(b.width), Math.round(b.height)]),
+        };
+      })()`);
+
+      const initial = await inspectTabs();
+      expect(initial).toMatchObject({
+        track: "ready",
+        selectedId: "runtime-open-overview",
+        matchesBox: true,
+        beforeDisplay: "block",
+        beforePointer: "none",
+        rows: width === 320 ? 1 : 2,
+        fits: true,
+      });
+      expect(initial.beforeContent).not.toBe("none");
+
+      // Switch tab via keyboard and verify marker tracks without shifting layout or focus ring.
+      await browser.evaluate(`document.querySelector("#runtime-open-overview").focus()`);
+      await browser.press("ArrowRight");
+      const moved = await inspectTabs();
+      expect(moved.selectedId).toBe("runtime-open-background");
+      expect(moved.matchesBox).toBe(true);
+      expect(moved.rects).toEqual(initial.rects);
+      expect(await browser.evaluate(`[
+        document.activeElement.id,
+        document.activeElement.matches(":focus-visible"),
+        getComputedStyle(document.activeElement).outlineStyle
+      ]`)).toEqual(["runtime-open-background", true, "solid"]);
+
+      // Wait for finite motion to settle completely.
+      await browser.evaluate(`Promise.all(document.querySelector("#details-dialog").getAnimations({ subtree: true }).map(a => a.finished))`);
+      expect(await browser.evaluate(`document.querySelector("#details-dialog").getAnimations({ subtree: true }).length`)).toBe(0);
+
+      // Verify marker reflects all 5 palettes in both light and dark modes.
+      for (const mode of ["light", "dark"]) {
+        const markerColors = new Set<string>();
+        for (const palette of ["default", "sakura", "teal", "lavender", "glacier"]) {
+          const color = await browser.evaluate<string>(`(() => {
+            document.documentElement.dataset.theme = ${JSON.stringify(mode)};
+            document.documentElement.dataset.palette = ${JSON.stringify(palette)};
+            const css = getComputedStyle(document.querySelector("#runtime-shortcuts"), "::before");
+            return css.backgroundColor + "|" + css.borderTopColor;
+          })()`);
+          markerColors.add(color);
+        }
+        expect(markerColors.size).toBe(5);
+      }
+
+      // Reduced motion: instant snap, zero animations.
+      await browser.cdp("Emulation.setEmulatedMedia", { features: [
+        { name: "prefers-reduced-motion", value: "reduce" }, { name: "forced-colors", value: "none" },
+      ] });
+      await browser.press("ArrowRight");
+      const reduced = await inspectTabs();
+      expect(reduced.selectedId).toBe("runtime-open-subagents");
+      expect(reduced.matchesBox).toBe(true);
+      expect(reduced.track).toBe("ready");
+      expect(await browser.evaluate(`document.querySelector("#details-dialog").getAnimations({ subtree: true }).length`)).toBe(0);
+
+      // Forced colors: pseudo-element marker hidden, native highlight border intact, zero animations.
+      await browser.cdp("Emulation.setEmulatedMedia", { features: [
+        { name: "prefers-reduced-motion", value: "no-preference" }, { name: "forced-colors", value: "active" },
+      ] });
+      await browser.press("ArrowRight");
+      const forced = await inspectTabs();
+      expect(forced.selectedId).toBe("runtime-open-dag");
+      expect(forced.beforeDisplay).toBe("none");
+      expect(forced.rects).toEqual(initial.rects);
+      expect(await browser.evaluate(`document.querySelector("#details-dialog").getAnimations({ subtree: true }).length`)).toBe(0);
+    });
+  }, 20000);
+
+  browserTest(`metric flash stays quiet on load and identical refresh, flashes bounded real changes at ${width}px`, async () => {
+    await sidebar(width, async ({ browser, events, detailsReplies }) => {
+      await browser.cdp("Emulation.setEmulatedMedia", { features: [
+        { name: "prefers-reduced-motion", value: "no-preference" }, { name: "forced-colors", value: "none" },
+      ] });
+      // Track any element that ever receives data-metric-changed.
+      await browser.evaluate(`(() => {
+        window.metricFlashes = [];
+        window.metricsRenders = 0;
+        const host = document.querySelector("#runtime-metrics");
+        new MutationObserver(records => {
+          for (const rec of records) {
+            for (const added of rec.addedNodes) {
+              if (added instanceof Element && added.classList.contains("runtime-metrics")) {
+                window.metricsRenders++;
+                for (const node of added.querySelectorAll("[data-metric-changed]")) {
+                  window.metricFlashes.push(node.dataset.metric);
+                }
+              }
+            }
+            if (rec.type === "attributes" && rec.attributeName === "data-metric-changed" &&
+                rec.target instanceof HTMLElement && rec.target.hasAttribute("data-metric-changed")) {
+              window.metricFlashes.push(rec.target.dataset.metric);
+            }
+          }
+        }).observe(host, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-metric-changed"] });
+      })()`);
+
+      if (width === 320) await browser.click("#details-button");
+      await wait(browser, `document.querySelector("#runtime-metrics .metric-highlights")`);
+      await browser.evaluate(`Promise.all(document.querySelector("#details-dialog").getAnimations({ subtree: true }).map(a => a.finished))`);
+
+      // 1. Initial load: zero flashes.
+      expect(await browser.evaluate<string[]>(`window.metricFlashes`)).toEqual([]);
+      await browser.evaluate(`Promise.all(document.querySelector("#details-dialog").getAnimations({ subtree: true }).map(a => a.finished))`);
+
+      // 2. Identical refresh: zero flashes ("刷新原值不扫").
+      const rendersBefore = await browser.evaluate<number>(`window.metricsRenders`);
+      await browser.click("#details-refresh");
+      await wait(browser, `window.metricsRenders > ${rendersBefore}`);
+      expect(await browser.evaluate<string[]>(`window.metricFlashes`)).toEqual([]);
+      expect(await browser.evaluate(`document.querySelector("#runtime-metrics").getAnimations({ subtree: true }).map(a => a.animationName)`)).toEqual([]);
+
+      // 3. Real changed refresh (only cost changes): only cost tile flashes, and clears cleanly after finite animation.
+      detailsReplies.push(Response.json({
+        stats: { contextUsage: { tokens: 900, percent: 9, contextWindow: 10000 }, cost: 0.042 },
+        generationSpeed: { tokensPerSecond: 52.1, measuredAt: 2 },
+      }));
+      await browser.click("#details-refresh");
+      await wait(browser, `document.querySelector('[data-tone="cost"]').innerText.includes("0.042")`);
+      expect(await browser.evaluate<string[]>(`[...new Set(window.metricFlashes)]`)).toEqual(["tile:cost"]);
+      expect(await browser.evaluate<string[]>(`document.querySelector("#runtime-metrics")
+        .getAnimations({ subtree: true }).map(a => a.animationName)`)).toContain("metric-reading-flash");
+      if (process.env.OMO_SHELL_AUDIT_EVIDENCE) {
+        await browser.evaluate(`document.querySelector("#runtime-metrics").getAnimations({ subtree:true })
+          .filter(animation => animation.animationName === "metric-reading-flash")
+          .forEach(animation => { animation.pause(); animation.currentTime = 105; })`);
+        await Bun.write(`${process.env.OMO_SHELL_AUDIT_EVIDENCE}/inspector-metric-change-${width}.png`, await browser.screenshot());
+        await browser.evaluate(`document.querySelector("#runtime-metrics").getAnimations({ subtree:true })
+          .filter(animation => animation.animationName === "metric-reading-flash").forEach(animation => animation.play())`);
+      }
+      await wait(browser, `document.querySelectorAll("#runtime-metrics [data-metric-changed]").length === 0`);
+      expect(await browser.evaluate(`document.querySelector("#runtime-metrics").getAnimations({ subtree: true }).length`)).toBe(0);
+
+      // 4. Live speed change flashes only speed; signal loss on offline does NOT flash.
+      await browser.evaluate(`window.metricFlashes = []`);
+      events({ type: "generation_speed", generationSpeed: { tokensPerSecond: 68.5, measuredAt: 4 } });
+      await wait(browser, `document.querySelector("#runtime-metrics").textContent.includes("68.5 token/s")`);
+      expect(await browser.evaluate<string[]>(`[...new Set(window.metricFlashes)]`)).toEqual(["settings:最近流式 · Web 观测"]);
+      await wait(browser, `document.querySelectorAll("#runtime-metrics [data-metric-changed]").length === 0`);
+
+      await browser.evaluate(`window.metricFlashes = []`);
+      events({ type: "engine", engine: { online: false } });
+      await wait(browser, `document.querySelector("#runtime-metrics").textContent.includes("未测得")`);
+      expect(await browser.evaluate<string[]>(`window.metricFlashes`)).toEqual([]);
+
+      // 5. Bounded count when breakdown is open and many readings change simultaneously.
+      await browser.evaluate(`(() => {
+        const fold = document.querySelector("#runtime-metrics .metric-breakdown");
+        fold.open = true;
+        window.metricFlashes = [];
+      })()`);
+      detailsReplies.push(Response.json({
+        stats: {
+          contextUsage: { tokens: 5000, percent: 50, contextWindow: 10000 },
+          toolCalls: 12,
+          cost: 0.25,
+          userMessages: 7,
+          assistantMessages: 8,
+          tokens: { input: 1000, output: 2000, cacheRead: 3000, cacheWrite: 500, total: 6500 },
+          failures: { erroredRequests: 1 },
+        },
+        sessionMemory: { mainHeapBytes: 2048, kernelHeapBytes: 1024, kernelCount: 2 },
+      }));
+      await browser.click("#details-refresh");
+      await wait(browser, `document.querySelector('[data-tone="cost"]').innerText.includes("0.25")`);
+      const flashedCount = await browser.evaluate<number>(`new Set(window.metricFlashes).size`);
+      expect(flashedCount).toBeGreaterThan(0);
+      expect(flashedCount).toBeLessThanOrEqual(6);
+      await wait(browser, `document.querySelectorAll("#runtime-metrics [data-metric-changed]").length === 0`);
+
+      // 6. Reduced motion & forced colors: real change updates reading without flashing.
+      for (const features of [
+        [{ name: "prefers-reduced-motion", value: "reduce" }, { name: "forced-colors", value: "none" }],
+        [{ name: "prefers-reduced-motion", value: "no-preference" }, { name: "forced-colors", value: "active" }],
+      ]) {
+        const nextCost = features[0]!.value === "reduce" ? 0.51 : 0.77;
+        await browser.cdp("Emulation.setEmulatedMedia", { features });
+        await browser.evaluate(`window.metricFlashes = []`);
+        detailsReplies.push(Response.json({
+          stats: { contextUsage: { tokens: 5000, percent: 50, contextWindow: 10000 }, toolCalls: 12, cost: nextCost },
+        }));
+        await browser.click("#details-refresh");
+        await wait(browser, `document.querySelector('[data-tone="cost"]').innerText.includes(${JSON.stringify(String(nextCost))})`);
+        expect(await browser.evaluate<string[]>(`window.metricFlashes`)).toEqual([]);
+        expect(await browser.evaluate(`document.querySelector("#runtime-metrics").getAnimations({ subtree: true }).length`)).toBe(0);
+      }
+    });
+  }, 20000);
+}

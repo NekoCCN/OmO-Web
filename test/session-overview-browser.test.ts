@@ -106,13 +106,20 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
       await wait('document.activeElement.classList.contains("session-overview-preview-button")');
       const invalidRegistry = join(profile, "rpc-host-daemon", "0000000000000000");
       await mkdir(invalidRegistry, { recursive: true, mode: 0o700 });
+      await writeFile(join(invalidRegistry, "endpoint.json"), "{}", { mode: 0o600 });
       await click(row);
       await click("#session-overview-delete");
       await click("#session-overview-apply");
       await wait(`document.querySelector(${JSON.stringify(row)})?.closest("[data-delete-failed]")
         ?.querySelector(".session-overview-failure")?.textContent.includes("CLI registration failed validation")`);
+      const visualReceipt = `(() => {
+        const status = document.querySelector("#session-overview-status");
+        return [status.dataset.removal, getComputedStyle(status, "::after").animationName,
+          getComputedStyle(status).color === getComputedStyle(document.querySelector("[data-delete-failed] .session-overview-failure")).color];
+      })()`;
+      expect(await browser.evaluate(visualReceipt)).toEqual(["failed", "removal-receipt", true]);
       expect(await readFile(source, "utf8")).toBe(journal);
-      await rm(invalidRegistry, { recursive: true });
+      await rm(join(invalidRegistry, "endpoint.json"));
       await click(row);
       await click('#session-overview-tree input[aria-label="Held conversation"]');
       await click("#session-overview-delete");
@@ -128,11 +135,14 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
           getComputedStyle(row).borderInlineStartColor === getComputedStyle(reason).color;
       })()`)).toBe(true);
       if (evidence) await Bun.write(join(evidence, "deletion-mobile.png"), await browser.screenshot());
+      await browser.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+      expect(await browser.evaluate(visualReceipt)).toEqual(["failed", "none", true]);
       expect(await browser.evaluate('document.querySelector("#session-overview-status").textContent')).toContain("Deleted 1");
       expect(await browser.evaluate('document.querySelector(".session-overview-folder").textContent.endsWith(" · 1")')).toBe(true);
       expect(await browser.evaluate(`Boolean(document.querySelector(${JSON.stringify(row)}))`)).toBe(false);
       expect(await Bun.file(source).exists()).toBe(false);
       expect(await readFile(held, "utf8")).toContain("Held conversation");
+      expect(await Bun.file(join(invalidRegistry, "endpoint.json")).exists()).toBe(false);
       await appendFile(held, `${JSON.stringify({ type: "message", id: "added", parentId: "title",
         message: { role: "user", content: "Updated after listing" } })}\n`);
       const heldPreview = '.session-overview-preview-button[aria-label="Preview: Held conversation"]';
@@ -145,6 +155,7 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
       await wait('document.querySelector(".session-overview-folder")');
       await browser.click(".session-overview-folder");
       await wait(`document.querySelector(${JSON.stringify(heldPreview)})`);
+      expect(await browser.evaluate(`document.querySelector(${JSON.stringify(row)})`)).toBeNull();
       await click(heldPreview);
       await wait(displayed("Updated after listing"));
     } finally {

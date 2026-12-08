@@ -21,6 +21,8 @@ async function withMarkdown(run: (evaluate: Evaluate, browser: Bun.WebView) => P
     routes: {
       "/": () => new Response(Bun.file("public/index.html")),
       "/styles.css": () => new Response(Bun.file("public/styles.css")),
+      "/workbench.css": () => new Response(Bun.file("public/workbench.css")),
+      "/icons.svg": () => new Response(Bun.file("public/icons.svg")),
       "/app.js": () => new Response(script),
     },
   });
@@ -235,3 +237,97 @@ browserTest("live stream across a chunk boundary keeps math, reference and code 
     });
   });
 });
+
+browserTest("the writing cue follows actual text and streamed updates preserve selection and code focus", async () => {
+  await withMarkdown(async (evaluate, browser) => {
+    const evidence = process.env.OMO_MD_POLISH_EVIDENCE;
+    const result = await evaluate(async Transcript => {
+      const root = document.getElementById("messages");
+      const scroller = document.getElementById("transcript");
+      const empty = document.getElementById("no-messages");
+      const section = document.getElementById("active-session");
+      const welcome = document.getElementById("welcome");
+      if (!root || !scroller || !empty || !section || !welcome) throw new Error("Missing transcript markup");
+      section.hidden = false;
+      welcome.hidden = true;
+      const transcript = new Transcript(root, scroller, empty);
+      const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      const show = (content: unknown, live = true) => transcript.render([
+        { key: "input", message: { role: "user", content: "Review the release and show the check." } },
+        { key: "reply", message: { role: "assistant", content } },
+      ], live ? "reply" : "", new Map());
+      const active = () => root.querySelector(".prose[data-reply-live]");
+      show([{ type: "thinking", thinking: "Checking the release." }]);
+      await frame();
+      const thinkingOnly = !active() && root.querySelector<HTMLElement>(".message-writing")?.hidden;
+      const head = "## Release review\n\nThe **output** is readable";
+      show(head);
+      await frame();
+      const body = active();
+      const text = root.querySelector(".prose > p > strong")?.firstChild;
+      if (!text) throw new Error("Missing streamed paragraph");
+      const selection = document.getSelection();
+      selection?.setBaseAndExtent(text, 0, text, 6);
+      show(`${head} while streaming`);
+      await frame();
+      const append = [active() !== null && active() === body, selection?.toString()];
+      selection?.removeAllRanges();
+      const sample = `${head} while streaming.\n\n> Verify the bytes before publishing.\n\n| Platform | Result |\n|---|---|\n| Linux | Ready |\n| Windows | Pending |\n\n[Read the checklist](https://example.invalid/checklist) and run \`bun run check\`.\n\n\`\`\`sh\n`;
+      show(`${sample}bun run check`);
+      await frame();
+      const copy = root.querySelector<HTMLButtonElement>(".markdown-copy");
+      copy?.focus();
+      show(`${sample}bun run check\nbun test\n\`\`\``);
+      await frame();
+      const code = [document.activeElement === copy, root.querySelector("pre > code")?.textContent];
+      show(`${sample}bun run check\nbun test\n\`\`\``, false);
+      await frame();
+      return { thinkingOnly, append, code, settled: !active() };
+    });
+    if (evidence) {
+      for (const width of [1440, 390]) {
+        await browser.resize(width, 820);
+        for (const theme of ["light", "dark"]) for (const palette of ["default", "sakura", "teal", "lavender", "glacier"]) {
+          await browser.evaluate(`(async () => {
+            document.documentElement.dataset.theme = "${theme}";
+            document.documentElement.dataset.palette = "${palette}";
+            document.querySelector("#transcript").scrollTop = 0;
+            await document.fonts.ready;
+            await Promise.allSettled(document.getAnimations().filter(a =>
+              Number.isFinite(a.effect.getComputedTiming().endTime)).map(a => a.finished));
+          })()`);
+          expect(await browser.evaluate(`document.documentElement.scrollWidth`)).toBe(width);
+          await Bun.write(`${evidence}/reply-${width}-${theme}-${palette}.png`, await browser.screenshot());
+        }
+      }
+    }
+    expect(result).toEqual({
+      thinkingOnly: true, append: [true, "output"], code: [true, "bun run check\nbun test\n"], settled: true,
+    });
+    await browser.resize(390, 820);
+    await browser.evaluate(`(() => {
+      Object.defineProperty(navigator, "clipboard", { value: {
+        writeText(text) {
+          document.body.dataset.lastCopied = text;
+          return Promise.resolve();
+        }
+      } });
+      document.querySelector(".markdown-copy").focus();
+    })()`);
+    const button = `document.querySelector(".markdown-copy")`;
+    const size = (selector: string) => browser.evaluate<number[]>(`[${selector}.offsetWidth, ${selector}.offsetHeight]`);
+    const before = await size(button);
+    await browser.press("Enter");
+    expect(await browser.evaluate(`[${button}.dataset.copyResult, document.body.dataset.lastCopied, document.activeElement === ${button}]`))
+      .toEqual(["copied", "bun run check\nbun test\n", true]);
+    expect(await size(button)).toEqual(before);
+    expect(before[1]).toBeGreaterThanOrEqual(44);
+    if (evidence) await Bun.write(`${evidence}/reply-copy.png`, await browser.screenshot());
+    await browser.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    await browser.evaluate(`navigator.clipboard.writeText = () => Promise.reject(new DOMException("Clipboard unavailable"))`);
+    await browser.press("Enter");
+    expect(await browser.evaluate(`[${button}.dataset.copyResult, getComputedStyle(${button}, "::after").animationName, document.activeElement === ${button}]`))
+      .toEqual(["failed", "none", true]);
+    expect(await size(button)).toEqual(before);
+  });
+}, 45_000);

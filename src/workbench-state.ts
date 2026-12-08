@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { WebError } from "./protocol.ts";
+import type { WorkspaceRootEntry } from "./workspace-access.ts";
 
 const id = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/u);
 const theme = z.enum(["system", "light", "dark"]);
@@ -117,6 +118,9 @@ export class WorkbenchState {
           throw new WebError(500, "unsupported_workbench_schema", "不支持此工作台数据库版本。");
         }
         db.exec(`CREATE TABLE IF NOT EXISTS workspaces (path TEXT PRIMARY KEY NOT NULL, directory_key TEXT NOT NULL, updated_at INTEGER NOT NULL);`);
+        if (!columnsOf(db, "workspaces").has("removed")) {
+          db.exec("ALTER TABLE workspaces ADD COLUMN removed INTEGER NOT NULL DEFAULT 0 CHECK (removed IN (0, 1))");
+        }
         if (!columnsOf(db, "meta").has("forgotten_revision")) {
           db.exec("ALTER TABLE meta ADD COLUMN forgotten_revision INTEGER NOT NULL DEFAULT 0");
         }
@@ -206,22 +210,22 @@ export class WorkbenchState {
     })();
   }
 
-  workspaceRoots(): readonly { path: string; key: string }[] {
-    return this.#db.query<{ path: string; directory_key: string }, []>(
-      "SELECT path, directory_key FROM workspaces ORDER BY path").all()
-      .map(row => ({ path: row.path, key: row.directory_key }));
+  workspaceRoots(): readonly WorkspaceRootEntry[] {
+    return this.#db.query<{ path: string; directory_key: string; removed: number }, []>(
+      "SELECT path, directory_key, removed FROM workspaces ORDER BY path").all()
+      .map(row => ({ path: row.path, key: row.directory_key, ...(row.removed === 1 ? { removed: true as const } : {}) }));
   }
 
-  setWorkspaceRoots(entries: readonly { path: string; key: string }[]): void {
+  setWorkspaceRoots(entries: readonly WorkspaceRootEntry[]): void {
     const now = this.#now();
     this.#db.transaction(() => {
       this.#db.query("DELETE FROM workspaces").run();
-      const insert = this.#db.query("INSERT INTO workspaces (path, directory_key, updated_at) VALUES (?, ?, ?)");
-      for (const { path, key } of entries) insert.run(path, key, now);
+      const insert = this.#db.query("INSERT INTO workspaces (path, directory_key, updated_at, removed) VALUES (?, ?, ?, ?)");
+      for (const { path, key, removed } of entries) insert.run(path, key, now, removed ? 1 : 0);
     }).immediate();
   }
 
-  static loadWorkspaceRoots(dataDir: string): readonly { path: string; key: string }[] {
+  static loadWorkspaceRoots(dataDir: string): readonly WorkspaceRootEntry[] {
     const state = new WorkbenchState(dataDir, { gcIntervalMs: 0 });
     try { return state.workspaceRoots(); } finally { state.close(); }
   }

@@ -21,12 +21,10 @@ async function withTranscript(run: (evaluate: Evaluate, browser: Bun.WebView) =>
     },
   });
   await using browser = new Bun.WebView({ backend: { type: "chrome", path: chromium, url: false }, width: 1440, height: 900 });
-  if (language) {
-    await browser.navigate("about:blank");
-    await browser.cdp("Page.addScriptToEvaluateOnNewDocument", {
-      source: `localStorage.setItem("omo-web-language", ${JSON.stringify(language)});`,
-    });
-  }
+  await browser.navigate("about:blank");
+  await browser.cdp("Page.addScriptToEvaluateOnNewDocument", {
+    source: `if (location.origin === ${JSON.stringify(server.url.origin)}) localStorage.setItem("omo-web-language", ${JSON.stringify(language ?? "zh-CN")});`,
+  });
   await browser.navigate(server.url.href);
   const evaluate: Evaluate = browserRun => browser.evaluate(`import("/app.js").then(({ Transcript }) => (${browserRun.toString()})(Transcript))`);
   await run(evaluate, browser);

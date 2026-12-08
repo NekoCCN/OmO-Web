@@ -40,6 +40,7 @@ let nextDocument = 0;
 type MarkdownState = { readonly id: string; readonly text: string; readonly downloadBase?: string };
 const state = new WeakMap<HTMLElement, MarkdownState>();
 const markup = new WeakMap<Element, string>();
+const undecorated = new WeakMap<Element, string>();
 
 function spend(env: Env | undefined, length: number): boolean {
   if (!env || typeof env.remaining !== "number" || env.remaining < length) return false;
@@ -191,19 +192,28 @@ function scopeHeadings(fragment: DocumentFragment, id: string): void {
   }
 }
 
+function copyResult(button: HTMLButtonElement, result?: "copied" | "failed"): void {
+  if (result) button.dataset.copyResult = result;
+  else delete button.dataset.copyResult;
+  button.textContent = result === "copied" ? tr("已复制", "Copied")
+    : result === "failed" ? tr("复制失败", "Copy failed") : tr("复制代码", "Copy code");
+}
+
 function addCopyHandler(node: HTMLElement): void {
   node.addEventListener("click", async event => {
     const button = event.target;
     if (!(button instanceof HTMLButtonElement) || !button.matches(".markdown-copy")) return;
     const code = button.closest(".markdown-code")?.querySelector("pre > code");
     if (!code || button.getAttribute("aria-busy") === "true") return;
+    const text = code.textContent;
+    copyResult(button);
     button.setAttribute("aria-busy", "true");
     try {
-      await navigator.clipboard.writeText(code.textContent);
-      button.textContent = tr("已复制", "Copied");
+      await navigator.clipboard.writeText(text);
+      if (code.textContent === text) copyResult(button, "copied");
     } catch (error) {
       if (!(error instanceof DOMException || error instanceof TypeError)) throw error;
-      button.textContent = tr("复制失败", "Copy failed");
+      if (code.textContent === text) copyResult(button, "failed");
     } finally {
       button.removeAttribute("aria-busy");
     }
@@ -214,6 +224,29 @@ function updateBlock(node: HTMLElement, child: Element, index: number): void {
   const current = node.children[index];
   const html = child.outerHTML;
   if (current && markup.get(current) === html) return;
+  if (current?.localName === "p" && child.localName === "p" && current.childNodes.length === child.childNodes.length) {
+    const last = current.lastChild;
+    const next = child.lastChild;
+    if (last instanceof Text && next instanceof Text && next.data.startsWith(last.data) &&
+      Array.from(current.childNodes).every((part, i) => part === last || part.isEqualNode(child.childNodes[i]))) {
+      last.appendData(next.data.slice(last.length));
+      markup.set(current, html);
+      return;
+    }
+  }
+  if (current?.matches(".markdown-code") && child.matches(".markdown-code") &&
+    current.querySelector(".markdown-code-bar > span")?.textContent === child.querySelector(".markdown-code-bar > span")?.textContent) {
+    const code = current.querySelector("pre > code");
+    const next = child.querySelector("pre > code");
+    const copy = current.querySelector<HTMLButtonElement>(".markdown-copy");
+    if (code && next && copy) {
+      if (code.textContent !== next.textContent) copyResult(copy);
+      code.className = next.className;
+      code.replaceChildren(...next.childNodes);
+      markup.set(current, html);
+      return;
+    }
+  }
   markup.set(child, html);
   if (!current) { node.append(child); return; }
   const active = document.activeElement;
@@ -228,6 +261,7 @@ export function prose(text: string, node: HTMLElement = el("div", "prose"), down
   if (before?.text === text && before.downloadBase === downloadBase) return node;
   const id = before?.id ?? `omo-markdown-${++nextDocument}`;
   if (!before) addCopyHandler(node);
+  const linkBase = text.length <= markdownRichLimit ? downloadBase : undefined;
   const fragment = document.createDocumentFragment();
   if (text.length > markdownRichLimit) {
     fragment.append(el("p", "small muted", tr("正文过长，按纯文本显示。", "Long message displayed as plain text.")),
@@ -238,13 +272,24 @@ export function prose(text: string, node: HTMLElement = el("div", "prose"), down
     // fixed, bounded highlighter/MathML renderers enter the template.
     template.innerHTML = markdownIt.render(text, { docId: id, remaining: maxDecorated, downloadBase });
     scopeHeadings(template.content, id);
-    if (downloadBase) linkPlainFilePaths(template.content, downloadBase);
     fragment.append(template.content);
   }
   // Compare top-level blocks (ignoring parser-inserted whitespace). Unchanged
   // links, code scroll positions, and selected text survive live appends.
   const children = [...fragment.children];
-  for (const [index, child] of children.entries()) updateBlock(node, child, index);
+  for (const [index, child] of children.entries()) {
+    const current = node.children[index];
+    if (!linkBase) {
+      updateBlock(node, child, index);
+      if (node.children[index]) undecorated.delete(node.children[index]);
+      continue;
+    }
+    const source = child.outerHTML;
+    if (current && before?.downloadBase === linkBase && undecorated.get(current) === source) continue;
+    linkPlainFilePaths(child, linkBase);
+    updateBlock(node, child, index);
+    if (node.children[index]) undecorated.set(node.children[index], source);
+  }
   while (node.childElementCount > children.length) node.lastElementChild?.remove();
   state.set(node, { id, text, downloadBase });
   return node;

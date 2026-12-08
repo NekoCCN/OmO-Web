@@ -1,6 +1,7 @@
 import type { Api } from "./api.ts";
 import { RequestError } from "./api.ts";
 import { historyMarquee } from "./cli-history-marquee.ts";
+import { unverifiedDeletion } from "./cli-history-removal.ts";
 import { historyTime } from "./cli-history-tree.ts";
 import { byId, button, el, list, notice, object, str } from "./dom.ts";
 import { tr } from "./locale.ts";
@@ -19,39 +20,7 @@ function deletionReason(status?: string, reason?: string) {
     case "in_use": return tr("使用中，未删除", "In use — not deleted");
     case "stale": return tr("记录已变，请刷新", "Record changed. Refresh.");
     case "unsafe": return tr("记录未通过校验，未删除", "Record failed validation — not deleted");
-    case "unverified": {
-      switch (reason) {
-        case "terminal-unreachable": case "probe-expired":
-          return tr("CLI 未响应，未删除", "CLI did not respond — not deleted");
-        case "registry-changed":
-          return tr("CLI 注册正在变化，未删除", "CLI registrations changed — not deleted");
-        case "bucket-changed":
-          return tr("会话目录正在变化，未删除", "Session folder changed — not deleted");
-        case "registry-unreadable":
-          return tr("无法读取 CLI 注册表，未删除", "Could not read CLI registry — not deleted");
-        case "registry-unverified": case "registration-unverified":
-          return tr("CLI 注册未通过校验，未删除", "CLI registration failed validation — not deleted");
-        case "terminal-protocol":
-          return tr("CLI 状态回复无效，未删除", "Invalid CLI status response — not deleted");
-        case "terminal-mismatch":
-          return tr("CLI 会话身份不一致，未删除", "CLI session identity did not match — not deleted");
-        case "web-owners-unverified":
-          return tr("无法核对 Web 占用状态，未删除", "Could not check Web usage — not deleted");
-        case "scan-budget":
-          return tr("目录记录过多，未删除", "Too many records to check — not deleted");
-        case "request-ended":
-          return tr("请求已中止，未删除", "Request stopped — not deleted");
-        case "unsupported":
-          return tr("此主机不支持删除", "Deletion is not supported on this host");
-        case "mover-unverified":
-          return tr("无法核对移动进程，未删除", "Could not verify the move process — not deleted");
-        case "journal-unverified":
-          return tr("无法核对日志状态，未删除", "Could not verify journal state — not deleted");
-        case "no-profile": case "stopped":
-          return tr("CLI 记录服务不可用，未删除", "CLI history service unavailable — not deleted");
-        default: return tr("无法校验删除条件，未删除", "Could not verify deletion conditions — not deleted");
-      }
-    }
+    case "unverified": return unverifiedDeletion(reason);
     case "failed": return tr("移除失败，未删除", "Could not move the record — not deleted");
     default: return tr("删除结果未知，请刷新", "Deletion outcome unknown. Refresh.");
   }
@@ -270,6 +239,7 @@ export function bindSessionOverview(api: Api) {
   async function groups(page?: string) {
     more.disabled = true;
     const { signal } = run;
+    delete status.dataset.removal;
     notice(status, tr("读取目录…", "Loading folders…"));
     try {
       const data = await api.request(`${base}/groups${query(page)}`, undefined, signal);
@@ -329,6 +299,7 @@ export function bindSessionOverview(api: Api) {
     if (!requested.length || writing) return;
     const ids = [...requested];
     writing = true;
+    status.dataset.removal = "pending";
     confirmation.close();
     select(selected);
     for (const id of ids) markFailure(id, "");
@@ -349,10 +320,12 @@ export function bindSessionOverview(api: Api) {
       }
       const remaining = ids.length - removed;
       const count = tr(`已删除 ${removed} 项`, `Deleted ${removed}`);
+      status.dataset.removal = remaining ? "failed" : "done";
       notice(status, remaining ? tr(`${count} · ${remaining} 项未确认删除`, `${count} · ${remaining} not confirmed deleted`) : count);
     }).catch(error => {
       const message = requestFailure(error);
       for (const id of ids) markFailure(id, message);
+      status.dataset.removal = "failed";
       notice(status, message);
     })
       .finally(() => { writing = false; select(new Set()); refresh.focus(); });

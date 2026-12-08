@@ -56,6 +56,11 @@ export type DagNode = {
   readonly times: ExecutionTimes;
 };
 export type DagWaves = readonly (readonly DagNode[])[];
+export type DagTransitionKind = "running" | "completed" | "failed" | "blocked";
+export type DagStateTransition = {
+  readonly id: number;
+  readonly kind: DagTransitionKind;
+};
 export const dagNodeLabel = (node: Pick<DagNode, "id" | "label">) =>
   node.label || tr(`节点 ${node.id + 1}`, `Node ${node.id + 1}`);
 
@@ -106,7 +111,32 @@ type GraphEdge = {
   readonly to: number;
   readonly origin: EdgePosition;
   readonly destination: EdgePosition;
+  readonly live: boolean;
 };
+type EdgeGeometry = {
+  readonly d: string;
+  readonly startX: number;
+  readonly startY: number;
+  readonly endX: number;
+  readonly endY: number;
+};
+type MeasuredGraph = {
+  readonly horizontal: boolean;
+  readonly edges: ReadonlyMap<GraphEdge, EdgeGeometry>;
+};
+type ActiveEdgeFx = {
+  readonly edge: GraphEdge;
+  readonly element: SVGElement;
+  readonly kind: "path" | "arrival";
+};
+
+const pointerFxNames = new Set(["dag-plot-sweep", "dag-edge-sweep", "dag-route-trace", "dag-aura-ignite", "dag-node-lock"]);
+const transitionFxNames = new Set([
+  "dag-edge-complete", "dag-input-arrival", "dag-node-input-x", "dag-node-input-y",
+  "dag-node-complete", "dag-node-failed", "dag-node-blocked",
+]);
+const animationNameOf = (animation: Animation): string =>
+  "animationName" in animation && typeof animation.animationName === "string" ? animation.animationName : "";
 
 function crossWaveLanes(edges: readonly GraphEdge[]): ReadonlyMap<GraphEdge, number> {
   const lanes = new Map<GraphEdge, number>();
@@ -189,10 +219,14 @@ export function renderDagGraph(waves: DagWaves, modelOf: (node: DagNode) => Node
   map.setAttribute("role", "region");
   map.setAttribute("aria-label", tr("依赖图", "Dependency graph"));
   const canvas = el("div", "dag-graph-canvas");
+  const sweep = el("span", "dag-graph-sweep");
+  sweep.setAttribute("aria-hidden", "true");
+  sweep.append(el("span", "dag-graph-sweep-beam"));
   const scale = (value: number) => `calc(var(--s1) * ${value / unit})`;
   const count = new Intl.NumberFormat(uiLocale);
   const indexNumber = new Intl.NumberFormat(uiLocale, { minimumIntegerDigits: 2 });
   const positions = new Map<number, { node: DagNode; position: EdgePosition }>();
+  const cardsById = new Map<number, HTMLButtonElement>();
   const columns = waves.map((row, wave) => {
     const lane = el("div", "dag-graph-wave-lane");
     lane.setAttribute("aria-hidden", "true");
@@ -200,7 +234,13 @@ export function renderDagGraph(waves: DagWaves, modelOf: (node: DagNode) => Node
     const index = el("strong", "", tr("波次 ", "Wave "));
     index.append(el("span", "dag-graph-wave-index", indexNumber.format(wave + 1)));
     const done = row.filter(node => node.state === "completed").length;
-    heading.classList.toggle("dag-wave-running", row.some(node => node.state === "running"));
+    const hasRunning = row.some(node => node.state === "running");
+    const hasFailed = row.some(node => node.state === "failed");
+    const waveState = hasFailed ? "failed" : hasRunning ? "running" : done === row.length ? "completed" : "idle";
+    heading.classList.toggle("dag-wave-running", hasRunning);
+    heading.dataset.waveState = waveState;
+    lane.classList.toggle("dag-wave-lane-running", hasRunning);
+    lane.dataset.waveState = waveState;
     const progress = el("span", "dag-graph-wave-progress", tr(`已完成 ${count.format(done)}/${count.format(row.length)}`,
       `${count.format(done)}/${count.format(row.length)} complete`));
     heading.append(index, progress);
@@ -235,6 +275,7 @@ export function renderDagGraph(waves: DagWaves, modelOf: (node: DagNode) => Node
       if (model.value) card.append(reading);
       if (model.reasoning) card.append(reasoning);
       canvas.append(card);
+      cardsById.set(node.id, card);
       return { node, card };
     });
     return { lane, heading, index, progress, cards };
@@ -259,11 +300,24 @@ export function renderDagGraph(waves: DagWaves, modelOf: (node: DagNode) => Node
     arrow.setAttribute("refY", "4");
     arrow.setAttribute("orient", "auto");
     const tip = document.createElementNS(svgNS, "path");
-    tip.setAttribute("d", "M0 0 L6 4 L0 8 Z");
+    tip.setAttribute("d", "M0 0.5 L6 4 L0 7.5 L1.5 4 Z");
     arrow.append(tip);
     defs.append(arrow);
   }
-  svg.append(defs);
+  const auras = document.createElementNS(svgNS, "g");
+  auras.setAttribute("class", "dag-edge-auras");
+  auras.setAttribute("aria-hidden", "true");
+  const traces = document.createElementNS(svgNS, "g");
+  traces.setAttribute("class", "dag-edge-traces");
+  traces.setAttribute("aria-hidden", "true");
+  const portsLayer = document.createElementNS(svgNS, "g");
+  portsLayer.setAttribute("class", "dag-edge-ports");
+  const pointerLayer = document.createElementNS(svgNS, "g");
+  pointerLayer.setAttribute("class", "dag-edge-fx");
+  const transitionLayer = document.createElementNS(svgNS, "g");
+  transitionLayer.setAttribute("class", "dag-edge-transitions");
+  traces.append(portsLayer, pointerLayer, transitionLayer);
+  svg.append(defs, auras);
 
   const edges: GraphEdge[] = [];
   for (const { node, position } of positions.values()) for (const id of node.upstream) {
@@ -273,27 +327,227 @@ export function renderDagGraph(waves: DagWaves, modelOf: (node: DagNode) => Node
     path.dataset.from = String(id);
     path.dataset.to = String(node.id);
     path.setAttribute("marker-end", `url(#${marker})`);
+    const live = node.state === "running" || parent.node.state === "running";
+    if (live) path.setAttribute("data-live-edge", "");
     svg.append(path);
-    edges.push({ path, from: id, to: node.id, origin: parent.position, destination: position });
+    edges.push({ path, from: id, to: node.id, origin: parent.position, destination: position, live });
   }
+  svg.append(traces);
   const lanes = crossWaveLanes(edges);
   for (const edge of lanes.keys()) edge.path.setAttribute("data-cross-wave", "");
   const laneCount = lanes.size ? Math.max(...lanes.values()) + 1 : 0;
   canvas.prepend(svg);
+  canvas.append(sweep);
   map.append(canvas);
 
   let selected: number | undefined;
+  let measured: MeasuredGraph | undefined;
+  let pointerFeedback: AbortController | undefined;
+  let transitionFeedback: AbortController | undefined;
+  let pendingTransitions: readonly DagStateTransition[] | undefined;
+  let activePointerFx: ActiveEdgeFx[] = [];
+  let activeTransitionFx: ActiveEdgeFx[] = [];
+
+  function syncPersistentRoutes() {
+    const geometry = measured;
+    const auraNodes: SVGElement[] = [];
+    const portNodes: SVGElement[] = [];
+    if (geometry) {
+      for (const edge of edges) {
+        const path = geometry.edges.get(edge);
+        if (!path) continue;
+        const related = selected !== undefined && (edge.from === selected || edge.to === selected);
+        if (related) {
+          const direction = edge.to === selected ? "in" : "out";
+          const aura = document.createElementNS(svgNS, "path");
+          aura.setAttribute("class", "dag-edge-aura");
+          aura.dataset.direction = direction;
+          aura.setAttribute("d", path.d);
+          auraNodes.push(aura);
+          const port = document.createElementNS(svgNS, "circle");
+          port.setAttribute("class", "dag-edge-port");
+          port.dataset.direction = direction;
+          port.setAttribute("cx", String(path.startX));
+          port.setAttribute("cy", String(path.startY));
+          port.setAttribute("r", "2.75");
+          portNodes.push(port);
+        } else if (edge.live && selected === undefined && edges.length <= MAX_DAG_NODES) {
+          const aura = document.createElementNS(svgNS, "path");
+          aura.setAttribute("class", "dag-edge-aura dag-edge-aura--live");
+          aura.setAttribute("d", path.d);
+          auraNodes.push(aura);
+        }
+      }
+    }
+    auras.replaceChildren(...auraNodes);
+    portsLayer.replaceChildren(...portNodes);
+  }
+  function updateActiveFxGeometry(items: readonly ActiveEdgeFx[], geometry: MeasuredGraph) {
+    for (const item of items) {
+      const path = geometry.edges.get(item.edge);
+      if (!path) continue;
+      if (item.kind === "path") item.element.setAttribute("d", path.d);
+      else {
+        item.element.setAttribute("cx", String(path.endX));
+        item.element.setAttribute("cy", String(path.endY));
+      }
+    }
+  }
+  function hasRunningAnimations(target: Element, names: ReadonlySet<string>): boolean {
+    return target.getAnimations({ subtree: true }).some(animation =>
+      names.has(animationNameOf(animation)) && (animation.playState === "running" || animation.pending));
+  }
+  function watchChannel(target: Element, names: ReadonlySet<string>,
+    assign: (controller?: AbortController) => void, onDone: () => void) {
+    if (!hasRunningAnimations(target, names)) {
+      assign(undefined);
+      onDone();
+      return;
+    }
+    const controller = new AbortController();
+    assign(controller);
+    const finish = () => {
+      if (hasRunningAnimations(target, names)) return;
+      controller.abort();
+      assign(undefined);
+      onDone();
+    };
+    target.addEventListener("animationend", finish, { signal: controller.signal });
+    target.addEventListener("animationcancel", finish, { signal: controller.signal });
+  }
+  function clearPointerFeedback() {
+    pointerFeedback?.abort();
+    pointerFeedback = undefined;
+    activePointerFx = [];
+    map.removeAttribute("data-dag-open-sweep");
+    svg.removeAttribute("data-dag-route-feedback");
+    for (const node of canvas.querySelectorAll("[data-dag-node-feedback]")) node.removeAttribute("data-dag-node-feedback");
+    pointerLayer.replaceChildren();
+  }
+  function clearTransitionFeedback() {
+    transitionFeedback?.abort();
+    transitionFeedback = undefined;
+    pendingTransitions = undefined;
+    activeTransitionFx = [];
+    svg.removeAttribute("data-dag-state-transition");
+    for (const node of canvas.querySelectorAll("[data-dag-transition]")) node.removeAttribute("data-dag-transition");
+    transitionLayer.replaceChildren();
+  }
+  function clearFeedback() {
+    clearPointerFeedback();
+    clearTransitionFeedback();
+  }
+  function triggerOpenSweep() {
+    clearPointerFeedback();
+    const geometry = measured;
+    const wires: SVGElement[] = [];
+    if (geometry && edges.length <= MAX_DAG_NODES) {
+      for (const edge of edges) {
+        const path = geometry.edges.get(edge);
+        if (!path) continue;
+        const wire = document.createElementNS(svgNS, "path");
+        wire.setAttribute("class", "dag-edge-sweep");
+        wire.setAttribute("pathLength", "100");
+        wire.setAttribute("d", path.d);
+        wire.style.setProperty("--dag-wave", String(Math.min(edge.origin.wave, 4)));
+        wires.push(wire);
+        activePointerFx.push({ edge, element: wire, kind: "path" });
+      }
+    }
+    pointerLayer.replaceChildren(...wires);
+    map.setAttribute("data-dag-open-sweep", "");
+    watchChannel(map, pointerFxNames, controller => { pointerFeedback = controller; }, clearPointerFeedback);
+  }
+  function triggerRouteTrace(id: number) {
+    clearPointerFeedback();
+    const geometry = measured;
+    const wireNodes: SVGElement[] = [];
+    if (geometry) {
+      for (const edge of edges) {
+        if (edge.from !== id && edge.to !== id) continue;
+        const path = geometry.edges.get(edge);
+        if (!path) continue;
+        const trace = document.createElementNS(svgNS, "path");
+        trace.setAttribute("class", "dag-edge-trace");
+        trace.dataset.direction = edge.to === id ? "in" : "out";
+        trace.setAttribute("pathLength", "100");
+        trace.setAttribute("d", path.d);
+        wireNodes.push(trace);
+        activePointerFx.push({ edge, element: trace, kind: "path" });
+      }
+    }
+    pointerLayer.replaceChildren(...wireNodes);
+    svg.setAttribute("data-dag-route-feedback", "");
+    cardsById.get(id)?.setAttribute("data-dag-node-feedback", "");
+    watchChannel(canvas, pointerFxNames, controller => { pointerFeedback = controller; }, clearPointerFeedback);
+  }
+  function triggerStateTransitions(transitions: readonly DagStateTransition[]) {
+    clearTransitionFeedback();
+    if (!transitions.length) return;
+    const geometry = measured;
+    if (!geometry) {
+      pendingTransitions = [...transitions];
+      return;
+    }
+    const fxNodes: SVGElement[] = [];
+    const allowEdgeFx = edges.length <= MAX_DAG_NODES;
+    for (const transition of transitions) {
+      const card = cardsById.get(transition.id);
+      if (!card) continue;
+      card.dataset.dagTransition = transition.kind;
+      if (!allowEdgeFx) continue;
+      if (transition.kind === "running") {
+        for (const edge of edges) {
+          if (edge.to !== transition.id) continue;
+          const path = geometry.edges.get(edge);
+          if (!path) continue;
+          const arrival = document.createElementNS(svgNS, "circle");
+          arrival.setAttribute("class", "dag-edge-arrival");
+          arrival.dataset.transition = "running";
+          arrival.dataset.routeFrom = String(edge.from);
+          arrival.dataset.routeTo = String(edge.to);
+          arrival.setAttribute("cx", String(path.endX));
+          arrival.setAttribute("cy", String(path.endY));
+          arrival.setAttribute("r", "3.5");
+          fxNodes.push(arrival);
+          activeTransitionFx.push({ edge, element: arrival, kind: "arrival" });
+        }
+      } else if (transition.kind === "completed") {
+        for (const edge of edges) {
+          if (edge.from !== transition.id) continue;
+          const path = geometry.edges.get(edge);
+          if (!path) continue;
+          const route = document.createElementNS(svgNS, "path");
+          route.setAttribute("class", "dag-edge-transition");
+          route.dataset.transition = "completed";
+          route.dataset.routeFrom = String(edge.from);
+          route.dataset.routeTo = String(edge.to);
+          route.setAttribute("pathLength", "100");
+          route.setAttribute("d", path.d);
+          fxNodes.push(route);
+          activeTransitionFx.push({ edge, element: route, kind: "path" });
+        }
+      }
+    }
+    transitionLayer.replaceChildren(...fxNodes);
+    if (fxNodes.length) svg.setAttribute("data-dag-state-transition", "");
+    watchChannel(canvas, transitionFxNames, controller => { transitionFeedback = controller; }, clearTransitionFeedback);
+  }
   function highlightEdges(id?: number) {
     if (selected === id) return;
     selected = id;
+    map.toggleAttribute("data-has-selection", id !== undefined);
     const background: SVGPathElement[] = [], foreground: SVGPathElement[] = [];
     for (const { path, from, to } of edges) {
       const related = from === id || to === id;
       path.toggleAttribute("data-related", related);
+      if (related) path.dataset.direction = to === id ? "in" : "out";
+      else path.removeAttribute("data-direction");
       path.setAttribute("marker-end", `url(#${related ? selectedMarker : marker})`);
       (related ? foreground : background).push(path);
     }
-    svg.append(...background, ...foreground);
+    svg.append(auras, ...background, ...foreground, traces);
+    syncPersistentRoutes();
   }
 
   let canvasWidth = 0;
@@ -397,6 +651,11 @@ export function renderDagGraph(waves: DagWaves, modelOf: (node: DagNode) => Node
     const layout = `${expanded}:${availableWidth}:${availableHeight}:${px}`;
     if (layout === previousLayout) {
       placeHeadings();
+      if (measured && pendingTransitions) {
+        const queued = pendingTransitions;
+        pendingTransitions = undefined;
+        triggerStateTransitions(queued);
+      }
       return;
     }
     previousLayout = layout;
@@ -481,15 +740,19 @@ export function renderDagGraph(waves: DagWaves, modelOf: (node: DagNode) => Node
       } else compactY = waveBottom + waveGap;
     }
     const compactPorts = columns.map((): number[] => []);
+    const measuredEdges = new Map<GraphEdge, EdgeGeometry>();
     for (const edge of edges) {
       const from = boxes.get(edge.from), to = boxes.get(edge.to);
       const startPort = ports.start.get(edge), endPort = ports.end.get(edge);
       if (!from || !to || startPort === undefined || endPort === undefined) continue;
       const track = lanes.get(edge);
       let d: string;
+      let startX = 0, startY = 0, endX = 0, endY = 0;
       if (horizontal) {
         const x = from.x + cardWidth, y = from.y + startPort + (from.height - portHeight) / 2;
+        startX = x; startY = y;
         const end = to.x - unit, top = to.y + endPort + (to.height - portHeight) / 2;
+        endX = end; endY = top;
         const middle = (x + end) / 2;
         const shoulder = baseGap - 2 * unit;
         if (track === undefined) d = `M${x} ${y} C${middle} ${y} ${middle} ${top} ${end} ${top}`;
@@ -501,7 +764,9 @@ export function renderDagGraph(waves: DagWaves, modelOf: (node: DagNode) => Node
         }
       } else {
         const x = from.x + startPort, y = from.y + from.height;
+        startX = x; startY = y;
         const end = to.y - unit, left = to.x + endPort;
+        endX = left; endY = end;
         const compactBandHeight = compactHeadingHeights[edge.destination.wave] ?? compactHeading;
         const approach = end - compactBandHeight;
         const enter = to.y - compactBandHeight - waveGap;
@@ -528,8 +793,13 @@ export function renderDagGraph(waves: DagWaves, modelOf: (node: DagNode) => Node
             ` V${enter}${inlet(lane)}`;
         }
       }
+      measuredEdges.set(edge, { d, startX, startY, endX, endY });
       edge.path.setAttribute("d", d);
     }
+    measured = { horizontal, edges: measuredEdges };
+    syncPersistentRoutes();
+    if (activePointerFx.length) updateActiveFxGeometry(activePointerFx, measured);
+    if (activeTransitionFx.length) updateActiveFxGeometry(activeTransitionFx, measured);
     const width = horizontal ? 2 * inset + span(waves.length, cardWidth, waveGap) : verticalWidth;
     const height = horizontal ? horizontalHeight : verticalHeight;
     canvas.style.width = scale(width);
@@ -547,12 +817,21 @@ export function renderDagGraph(waves: DagWaves, modelOf: (node: DagNode) => Node
     map.scrollTo({ left: scrollLeft, top: scrollTop, behavior: "instant" });
     headingScroll = map.scrollLeft;
     placeHeadings();
+    if (pendingTransitions) {
+      const queued = pendingTransitions;
+      pendingTransitions = undefined;
+      triggerStateTransitions(queued);
+    }
   }
 
   const size = new ResizeObserver(fit);
   size.observe(map);
-  return { map, highlightEdges, fitCompact: fit, setWide: (wide: boolean) => {
-    map.toggleAttribute("data-wide", wide);
-    fit();
-  } };
+  return {
+    map, highlightEdges, triggerOpenSweep, triggerRouteTrace, triggerStateTransitions,
+    clearPointerFeedback, clearFeedback, fitCompact: fit,
+    setWide: (wide: boolean) => {
+      map.toggleAttribute("data-wide", wide);
+      fit();
+    },
+  };
 }

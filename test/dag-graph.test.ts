@@ -8,6 +8,9 @@ const cwd = "/fixture/dag-graph";
 const session = { id, cwd, name: "DAG fixture", active: true };
 const base = `/api/sessions/${id}`;
 const dagPath = `${base}/native-runtime/dag/${"a".repeat(64)}`;
+const historyKey = "f".repeat(64);
+const historyListPath: string = `${base}/native-runtime/dag-history`;
+const historyDagPath = `${base}/native-runtime/dag/${historyKey}`;
 const currentDagRead = `GET ${dagPath}?scope=current`;
 const run = { key: "a".repeat(64), status: "running", nodeCount: 6, createdAt: 1, updatedAt: 2 };
 const branch = {
@@ -65,6 +68,7 @@ type Fixture = {
   readonly theme?: string;
   readonly motion?: "reduce" | "no-preference";
   readonly releaseAudit?: boolean;
+  readonly historySnapshots?: (() => Promise<unknown> | unknown)[];
   readonly output?: (query: string) => Promise<unknown> | unknown;
   readonly action?: (body: Record<string, unknown>) => Promise<Response> | Response;
 };
@@ -77,6 +81,7 @@ async function withWorkbench(size: number, snapshots: (() => Promise<unknown> | 
   const requests: string[] = [];
   const name = fixture.releaseAudit ? auditGraph.name : workbenchGraph.name;
   let snapshotRead = 0;
+  let historyRead = 0;
   using server = Bun.serve({
     hostname: "127.0.0.1", port: 0, idleTimeout: 0,
     routes: {
@@ -109,6 +114,17 @@ async function withWorkbench(size: number, snapshots: (() => Promise<unknown> | 
         requests.push(`${request.method} ${url.pathname}${url.search}`);
         return Response.json(await (snapshots[snapshotRead++]?.() ?? { status: "malformed" }));
       },
+      ...(fixture.historySnapshots ? {
+        [historyListPath]: () => Response.json({
+          status: "ok", coverage: "native_window", limitReached: false,
+          rows: [{ key: historyKey, status: "completed", name: "Past release", nodeCount: 6, createdAt: 1, updatedAt: 2 }],
+        }),
+        [historyDagPath]: async (request: Request) => {
+          const url = new URL(request.url);
+          requests.push(`${request.method} ${url.pathname}${url.search}`);
+          return Response.json(await (fixture.historySnapshots?.[historyRead++]?.() ?? { status: "malformed" }));
+        },
+      } : {}),
       ...(fixture.output ? { [outputPath]: async (request: Request) => {
         const { search } = new URL(request.url);
         requests.push(`GET ${outputPath}${search}`);
@@ -933,13 +949,46 @@ for (const motion of ["no-preference", "reduce"] as const) {
         return [map.scrollLeft,map.scrollTop,document.querySelector("#details-scroll").scrollTop];
       })()`);
       await clickAt(browser, ".dag-canvas-open");
-      expect(await browser.evaluate(`(() => {
+      const expandedCheck = await browser.evaluate<{
+        focus: string; framed: boolean; dir: string;
+        animations: { name: string; iterations: number }[];
+        midBox: number[]; midScroll: number[];
+      }>(`(() => {
         const map = document.querySelector(".dag-graph-map");
         const card = map.querySelector('[data-node="5"][aria-pressed=true]');
         const cardBox = card.getBoundingClientRect(), mapBox = map.getBoundingClientRect();
-        return [document.activeElement.id, cardBox.left >= mapBox.left && cardBox.right <= mapBox.left + map.clientWidth + 1,
-          getComputedStyle(map).direction, map.getAnimations({subtree:true}).length];
-      })()`)).toEqual(["dag-canvas-back", true, "ltr", 0]);
+        const animations = map.getAnimations({subtree:true}).map(animation => ({
+          name: animation.animationName ?? "",
+          iterations: animation.effect?.getTiming().iterations ?? 0,
+        }));
+        return {
+          focus: document.activeElement.id,
+          framed: cardBox.left >= mapBox.left && cardBox.right <= mapBox.left + map.clientWidth + 1,
+          dir: getComputedStyle(map).direction,
+          animations,
+          midBox: [cardBox.left, cardBox.top, cardBox.width, cardBox.height],
+          midScroll: [map.scrollLeft, map.scrollTop],
+        };
+      })()`);
+      expect([expandedCheck.focus, expandedCheck.framed, expandedCheck.dir]).toEqual(["dag-canvas-back", true, "ltr"]);
+      if (motion === "reduce") {
+        expect(expandedCheck.animations).toEqual([]);
+      } else {
+        expect(expandedCheck.animations.map(a => a.name)).toContain("dag-plot-sweep");
+        expect(expandedCheck.animations.every(a => a.iterations === 1)).toBe(true);
+        const settledExpand = await browser.evaluate<{ box: number[]; scroll: number[]; remaining: number }>(`(async () => {
+          const map = document.querySelector(".dag-graph-map");
+          await Promise.all(map.getAnimations({subtree:true}).map(a => a.finished.catch(() => {})));
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const card = map.querySelector('[data-node="5"][aria-pressed=true]').getBoundingClientRect();
+          return {
+            box: [card.left, card.top, card.width, card.height],
+            scroll: [map.scrollLeft, map.scrollTop],
+            remaining: map.getAnimations({subtree:true}).length,
+          };
+        })()`);
+        expect(settledExpand).toEqual({ box: expandedCheck.midBox, scroll: expandedCheck.midScroll, remaining: 0 });
+      }
       await capture("dag-anchor-expanded");
       const previousLeft = await browser.evaluate(`(() => {
         const left = document.querySelector(".dag-graph-map").scrollLeft;
@@ -979,6 +1028,175 @@ for (const motion of ["no-preference", "reduce"] as const) {
       expect(requests).toEqual([currentDagRead, currentDagRead]);
     }, { height: 844, theme: "light", motion });
   });
+}
+
+for (const [width, height, theme] of [[1440, 900, "dark"], [1440, 900, "light"], [390, 844, "dark"]] as const) {
+  browserTest(`authored DAG sweep and directional route trace respect geometry, palettes, reduced motion and forced colors at ${width}×${height} (${theme})`, async () => {
+    const richGraph = {
+      ...workbenchGraph,
+      nodes: workbenchGraph.nodes.map(node =>
+        node.id === 3 ? { ...node, state: "failed" }
+        : node.id === 4 ? { ...node, state: "blocked" } : node),
+    };
+    await withWorkbench(width, [() => richGraph, () => richGraph], async browser => {
+      const evidence = process.env.EXECUTION_LANE_EVIDENCE;
+      const captureRaw = async (name: string) => {
+        if (!evidence) return;
+        await Bun.write(`${evidence}/${name}-${width}x${height}-${theme}.png`, await browser.screenshot());
+      };
+      await visible(browser, '.dag-graph-node[data-node="1"]');
+
+      // 1. Compact pointer selection runs directional in/out trace without moving cards.
+      await browser.evaluate(`document.querySelector('.dag-graph-node[data-node="1"]').scrollIntoView({ block: "center", inline: "center", behavior: "instant" })`);
+      await raf(browser);
+      const compactBefore = await browser.evaluate<number[]>(`(() => {
+        const box = document.querySelector('.dag-graph-node[data-node="1"]').getBoundingClientRect();
+        return [box.left, box.top, box.width, box.height];
+      })()`);
+      await clickAt(browser, '.dag-graph-node[data-node="1"]', false);
+      const compactMid = await browser.evaluate<{
+        directions: string[]; outDelayed: boolean; lockRan: boolean;
+        box: number[]; iterations: number[];
+      }>(`(() => {
+        const map = document.querySelector(".dag-graph-map");
+        const traces = [...map.querySelectorAll(".dag-edge-trace")];
+        const animations = map.getAnimations({subtree:true});
+        const inTrace = traces.find(el => el.dataset.direction === "in")?.getAnimations()[0];
+        const outTrace = traces.find(el => el.dataset.direction === "out")?.getAnimations()[0];
+        const box = map.querySelector('.dag-graph-node[data-node="1"]').getBoundingClientRect();
+        return {
+          directions: traces.map(el => el.dataset.direction).sort(),
+          outDelayed: (outTrace?.effect?.getTiming().delay ?? 0) > (inTrace?.effect?.getTiming().delay ?? 0),
+          lockRan: animations.some(a => a.animationName === "dag-node-lock"),
+          box: [box.left, box.top, box.width, box.height],
+          iterations: animations.map(a => a.effect?.getTiming().iterations ?? 0),
+        };
+      })()`);
+      expect(compactMid.directions).toEqual(["in", "out"]);
+      expect(compactMid.outDelayed).toBe(true);
+      expect(compactMid.lockRan).toBe(true);
+      expect(compactMid.box).toEqual(compactBefore);
+      expect(compactMid.iterations.every(i => i === 1)).toBe(true);
+
+      // 2. Intentional pointer expand triggers the plot sweep + edge sweep with zero geometry shift.
+      await clickAt(browser, ".dag-canvas-open");
+      const openMid = await browser.evaluate<{
+        names: string[]; iterations: number[];
+        box: number[]; scroll: number[];
+      }>(`(() => {
+        const map = document.querySelector(".dag-graph-map");
+        const animations = map.getAnimations({subtree:true});
+        const card = map.querySelector('.dag-graph-node[data-node="1"]').getBoundingClientRect();
+        return {
+          names: animations.map(a => a.animationName ?? ""),
+          iterations: animations.map(a => a.effect?.getTiming().iterations ?? 0),
+          box: [card.left, card.top, card.width, card.height],
+          scroll: [map.scrollLeft, map.scrollTop],
+        };
+      })()`);
+      expect(openMid.names).toContain("dag-plot-sweep");
+      expect(openMid.names).toContain("dag-edge-sweep");
+      expect(openMid.iterations.every(i => i === 1)).toBe(true);
+      if (width === 1440 && theme === "dark") await captureRaw("dag-motion-open-mid");
+      const openSettled = await browser.evaluate<{ box: number[]; scroll: number[]; remaining: number }>(`(async () => {
+        const map = document.querySelector(".dag-graph-map");
+        await Promise.all(map.getAnimations({subtree:true}).map(a => a.finished.catch(() => {})));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const card = map.querySelector('.dag-graph-node[data-node="1"]').getBoundingClientRect();
+        return {
+          box: [card.left, card.top, card.width, card.height],
+          scroll: [map.scrollLeft, map.scrollTop],
+          remaining: map.getAnimations({subtree:true}).length,
+        };
+      })()`);
+      expect(openSettled).toEqual({ box: openMid.box, scroll: openMid.scroll, remaining: 0 });
+
+      // 3. Pointer selection of fan-in node 5 traces all 3 incoming routes and settles cleanly.
+      if (width === 390) {
+        await browser.evaluate(`document.querySelector(".dag-graph-map").scrollTo({ left: 9999, top: 0, behavior: "instant" })`);
+        await raf(browser);
+      }
+      await clickAt(browser, '.dag-graph-node[data-node="5"]', false);
+      const fanInMid = await browser.evaluate<{
+        inCount: number; portCount: number; names: string[];
+      }>(`(() => {
+        const map = document.querySelector(".dag-graph-map");
+        return {
+          inCount: map.querySelectorAll('.dag-edge-trace[data-direction="in"]').length,
+          portCount: map.querySelectorAll(".dag-edge-port").length,
+          names: map.getAnimations({subtree:true}).map(a => a.animationName ?? ""),
+        };
+      })()`);
+      expect(fanInMid.inCount).toBe(3);
+      expect(fanInMid.portCount).toBe(3);
+      expect(fanInMid.names).toContain("dag-route-trace");
+      expect(fanInMid.names).toContain("dag-aura-ignite");
+      expect(fanInMid.names).toContain("dag-node-lock");
+      if (width === 1440) await captureRaw("dag-motion-fanin-mid");
+      const fanInSettled = await browser.evaluate<number>(`(async () => {
+        const map = document.querySelector(".dag-graph-map");
+        await Promise.all(map.getAnimations({subtree:true}).map(a => a.finished.catch(() => {})));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return map.getAnimations({subtree:true}).length;
+      })()`);
+      expect(fanInSettled).toBe(0);
+      if (width === 1440) await captureRaw("dag-rich-states");
+
+      // 4. Palette awareness: sakura and teal visibly re-tint the plotting field.
+      const paletteFields = await browser.evaluate<string[]>(`(() => {
+        const map = document.querySelector(".dag-graph-map");
+        const read = palette => {
+          if (palette) document.documentElement.dataset.palette = palette;
+          else delete document.documentElement.dataset.palette;
+          return getComputedStyle(map).backgroundColor;
+        };
+        const out = [read(""), read("sakura"), read("teal")];
+        read("");
+        return out;
+      })()`);
+      expect(new Set(paletteFields).size).toBe(3);
+
+      // 5. Refresh remains completely stationary with exact scroll and selection.
+      const beforeRefresh = await browser.evaluate<number[]>(`(() => {
+        const map = document.querySelector(".dag-graph-map");
+        window.savedRichMap = map;
+        const loc = [map.scrollLeft, map.scrollTop];
+        document.querySelector("#details-refresh").click();
+        return loc;
+      })()`);
+      await browser.evaluate(`new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Rich graph refresh did not settle")), 4000);
+        const observer = new MutationObserver(check);
+        function check() {
+          if (window.savedRichMap.isConnected || !document.querySelector('.dag-graph-node[data-node="5"][aria-pressed="true"]')) return;
+          clearTimeout(timer); observer.disconnect(); resolve(true);
+        }
+        observer.observe(document.querySelector("#runtime-dag"), { subtree: true, childList: true, attributes: true });
+        check();
+      })`);
+      expect(await browser.evaluate(`(() => {
+        const flow = document.querySelector("#runtime-dag");
+        const map = flow.querySelector(".dag-graph-map");
+        return [map.scrollLeft, map.scrollTop, flow.getAnimations({subtree:true}).length];
+      })()`)).toEqual([...beforeRefresh, 0]);
+
+      // 6. Forced colors hides decorative sweep/FX layers and runs zero animations.
+      await browser.cdp("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
+      if (width === 390) {
+        await browser.evaluate(`document.querySelector(".dag-graph-map").scrollTo({ left: 0, top: 0, behavior: "instant" })`);
+        await raf(browser);
+      }
+      await clickAt(browser, '.dag-graph-node[data-node="0"]', false);
+      expect(await browser.evaluate(`(() => {
+        const map = document.querySelector(".dag-graph-map");
+        return [
+          map.getAnimations({subtree:true}).length,
+          getComputedStyle(map.querySelector(".dag-graph-sweep")).display,
+          getComputedStyle(map.querySelector(".dag-edge-traces")).display,
+        ];
+      })()`)).toEqual([0, "none", "none"]);
+    }, { height, theme, motion: "no-preference", output: () => ({ status: "ok", rows: [] }) });
+  }, 20_000);
 }
 
 for (const size of [320, 400]) {
@@ -1127,3 +1345,301 @@ browserTest("invalid topology draws no edges and the old fenced response cannot 
       }
     });
 }, 15_000);
+
+function transitionGraph(states: readonly string[]) {
+  return {
+    ...workbenchGraph,
+    nodes: workbenchGraph.nodes.map((node, index) => ({ ...node, state: states[index] ?? node.state })),
+  };
+}
+
+for (const [width, height, theme, wide] of [
+  [1440, 900, "dark", true],
+  [390, 844, "light", false],
+  [320, 640, "dark", false],
+] as const) {
+  browserTest(`animates only observed current visible run transitions without layout shift at ${width}×${height} (${theme})`, async () => {
+    const initial = transitionGraph(["completed", "running", "pending", "queued", "pending", "pending"]);
+    const waveTwo = transitionGraph(["completed", "completed", "running", "running", "blocked", "pending"]);
+    const waveThree = transitionGraph(["completed", "completed", "failed", "completed", "blocked", "pending"]);
+    await withWorkbench(width, [() => initial, () => waveTwo, () => waveThree, () => waveThree], async browser => {
+      await visible(browser, '.dag-graph-node[data-node="5"]');
+      if (wide) {
+        await clickAt(browser, ".dag-canvas-open");
+        await browser.evaluate(`(async () => {
+          const map = document.querySelector(".dag-graph-map");
+          await Promise.all(map.getAnimations({ subtree: true }).map(a => a.finished.catch(() => {})));
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        })()`);
+      }
+      // Initial load never replays transition effects.
+      expect(await browser.evaluate(`(() => {
+        const map = document.querySelector(".dag-graph-map");
+        return [
+          map.getAnimations({ subtree: true }).length,
+          map.querySelectorAll("[data-dag-transition], .dag-edge-transition, .dag-edge-arrival").length,
+        ];
+      })()`)).toEqual([0, 0]);
+
+      // Keep a selected node and non-zero scroll (when scrollable) to verify precision contracts across refresh.
+      await clickAt(browser, '.dag-graph-node[data-node="0"]', !wide);
+      await browser.evaluate(`(async () => {
+        const map = document.querySelector(".dag-graph-map");
+        await Promise.all(map.getAnimations({ subtree: true }).map(a => a.finished.catch(() => {})));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        if (map.scrollWidth > map.clientWidth) map.scrollLeft = 24;
+      })()`);
+      const before = await browser.evaluate<{ scroll: number[]; box: number[]; horizontal: boolean }>(`(() => {
+        const map = document.querySelector(".dag-graph-map");
+        const card = map.querySelector('.dag-graph-node[data-node="0"]');
+        return {
+          scroll: [map.scrollLeft, map.scrollTop],
+          box: [card.offsetLeft, card.offsetTop, card.offsetWidth, card.offsetHeight],
+          horizontal: map.hasAttribute("data-horizontal"),
+        };
+      })()`);
+
+      const refreshAndCapture = () => browser.evaluate<{
+        scroll: number[];
+        box: number[];
+        rect: number[];
+        selected: string | null;
+        baseEdges: number;
+        nodeTransitions: [string, string][];
+        completedRoutes: string[];
+        completedMatchesMeasured: boolean;
+        arrivals: string[];
+        arrivalAtPort: boolean;
+        animationNames: string[];
+        iterations: number[];
+      }>(`new Promise((resolve, reject) => {
+        const prevMap = document.querySelector(".dag-graph-map");
+        const timer = setTimeout(() => reject(new Error("Transition refresh did not settle")), 4000);
+        const observer = new MutationObserver(() => {
+          const map = document.querySelector("#runtime-dag-current .dag-graph-map");
+          if (!map || map === prevMap || !map.querySelector('.dag-graph-node[data-node="0"][aria-pressed="true"]')) return;
+          clearTimeout(timer);
+          observer.disconnect();
+          const card0 = map.querySelector('.dag-graph-node[data-node="0"]');
+          const rect0 = card0.getBoundingClientRect();
+          const completed = [...map.querySelectorAll('.dag-edge-transition[data-transition="completed"]')];
+          const arrivals = [...map.querySelectorAll('.dag-edge-arrival[data-transition="running"]')];
+          const basePath = (from, to) => map.querySelector('path[data-from="' + from + '"][data-to="' + to + '"]');
+          const completedMatchesMeasured = completed.every(el => {
+            const base = basePath(el.dataset.routeFrom, el.dataset.routeTo);
+            return Boolean(base && base.getAttribute("d") === el.getAttribute("d"));
+          });
+          const arrivalAtPort = arrivals.every(el => {
+            const base = basePath(el.dataset.routeFrom, el.dataset.routeTo);
+            if (!base) return false;
+            const end = base.getPointAtLength(base.getTotalLength());
+            return Math.abs(Number(el.getAttribute("cx")) - end.x) < 0.01 &&
+              Math.abs(Number(el.getAttribute("cy")) - end.y) < 0.01;
+          });
+          const animations = map.getAnimations({ subtree: true });
+          resolve({
+            scroll: [map.scrollLeft, map.scrollTop],
+            box: [card0.offsetLeft, card0.offsetTop, card0.offsetWidth, card0.offsetHeight],
+            rect: [rect0.left, rect0.top, rect0.width, rect0.height],
+            selected: map.querySelector('.dag-graph-node[aria-pressed="true"]')?.dataset.node ?? null,
+            baseEdges: map.querySelectorAll("path[data-from]").length,
+            nodeTransitions: [...map.querySelectorAll(".dag-graph-node[data-dag-transition]")]
+              .map(node => [node.dataset.node, node.dataset.dagTransition]),
+            completedRoutes: completed.map(el => el.dataset.routeFrom + "->" + el.dataset.routeTo),
+            completedMatchesMeasured,
+            arrivals: arrivals.map(el => el.dataset.routeFrom + "->" + el.dataset.routeTo),
+            arrivalAtPort,
+            animationNames: animations.map(a => a.animationName ?? "").sort(),
+            iterations: animations.map(a => a.effect?.getTiming().iterations ?? 0),
+          });
+        });
+        observer.observe(document.querySelector("#runtime-dag-current"), { subtree: true, childList: true, attributes: true });
+        document.querySelector("#details-refresh").click();
+      })`);
+
+      // Refresh 1: 1 running->completed (actual outgoing 1->5), 2 pending->running (input 0->2),
+      // 3 queued->running (node input, no incoming edge), 4 pending->blocked (node only).
+      const first = await refreshAndCapture();
+      expect(first.scroll).toEqual(before.scroll);
+      expect(first.box).toEqual(before.box);
+      expect(first.selected).toBe("0");
+      expect(first.baseEdges).toBe(5);
+      expect(first.nodeTransitions).toEqual([["1", "completed"], ["2", "running"], ["3", "running"], ["4", "blocked"]]);
+      expect(first.completedRoutes).toEqual(["1->5"]);
+      expect(first.completedMatchesMeasured).toBe(true);
+      expect(first.arrivals).toEqual(["0->2"]);
+      expect(first.arrivalAtPort).toBe(true);
+      expect(first.animationNames).toContain("dag-edge-complete");
+      expect(first.animationNames).toContain("dag-input-arrival");
+      expect(first.animationNames).toContain(before.horizontal ? "dag-node-input-x" : "dag-node-input-y");
+      expect(first.animationNames).toContain("dag-node-blocked");
+      expect(first.iterations.every(i => i === 1)).toBe(true);
+      if (process.env.EXECUTION_LANE_EVIDENCE) {
+        await browser.evaluate(`document.querySelector(".dag-graph-map").getAnimations({ subtree:true })
+          .filter(animation => Number.isFinite(animation.effect.getComputedTiming().endTime))
+          .forEach(animation => { animation.pause(); animation.currentTime = 180; })`);
+        await Bun.write(`${process.env.EXECUTION_LANE_EVIDENCE}/dag-status-wave-${width}-${theme}.png`, await browser.screenshot());
+        await browser.evaluate(`document.querySelector(".dag-graph-map").getAnimations({ subtree:true })
+          .filter(animation => animation.playState === "paused").forEach(animation => animation.play())`);
+      }
+
+      // Transient FX settles cleanly with zero layout shift and zero leftover attributes or SVG primitives.
+      expect(await browser.evaluate(`(async () => {
+        const map = document.querySelector(".dag-graph-map");
+        await Promise.all(map.getAnimations({ subtree: true }).map(a => a.finished.catch(() => {})));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const rect0 = map.querySelector('.dag-graph-node[data-node="0"]').getBoundingClientRect();
+        return {
+          rect: [rect0.left, rect0.top, rect0.width, rect0.height],
+          remaining: map.getAnimations({ subtree: true }).length,
+          leftovers: map.querySelectorAll("[data-dag-transition], .dag-edge-transition, .dag-edge-arrival").length,
+          stateAttr: map.querySelector(".dag-graph-edges").hasAttribute("data-dag-state-transition"),
+        };
+      })()`)).toEqual({ rect: first.rect, remaining: 0, leftovers: 0, stateAttr: false });
+
+      // Refresh 2: 2 running->failed (has edges 0->2 and 2->5, yet ONLY marked at node),
+      // 3 running->completed (leaf node with 0 outgoing edges -> no invented route pulse).
+      const second = await refreshAndCapture();
+      expect(second.scroll).toEqual(before.scroll);
+      expect(second.baseEdges).toBe(5);
+      expect(second.nodeTransitions).toEqual([["2", "failed"], ["3", "completed"]]);
+      expect(second.completedRoutes).toEqual([]);
+      expect(second.arrivals).toEqual([]);
+      expect(second.animationNames).toContain("dag-node-failed");
+      expect(second.animationNames).not.toContain("dag-edge-complete");
+      expect(second.animationNames).not.toContain("dag-input-arrival");
+      expect(second.iterations.every(i => i === 1)).toBe(true);
+      await browser.evaluate(`(async () => {
+        const map = document.querySelector(".dag-graph-map");
+        await Promise.all(map.getAnimations({ subtree: true }).map(a => a.finished.catch(() => {})));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      })()`);
+
+      // Refresh 3: ordinary refresh with identical states stays completely still.
+      const third = await refreshAndCapture();
+      expect(third.nodeTransitions).toEqual([]);
+      expect(third.completedRoutes).toEqual([]);
+      expect(third.arrivals).toEqual([]);
+      expect(third.animationNames).toEqual([]);
+    }, { height, theme, motion: "no-preference" });
+  }, 20_000);
+}
+
+browserTest("never replays transition effects on tab return, collapse/reopen, modal reopen, or historical runs", async () => {
+  const s1 = transitionGraph(["completed", "running", "pending", "queued", "pending", "pending"]);
+  const s2 = transitionGraph(["completed", "completed", "running", "running", "blocked", "pending"]);
+  const s3 = transitionGraph(["completed", "completed", "failed", "completed", "blocked", "pending"]);
+  const s4 = transitionGraph(["completed", "completed", "failed", "completed", "failed", "running"]);
+  const h1 = transitionGraph(["completed", "running", "pending", "queued", "pending", "pending"]);
+  const h2 = transitionGraph(["completed", "completed", "running", "failed", "blocked", "completed"]);
+  await withWorkbench(390, [() => s1, () => s2, () => s3, () => s4], async browser => {
+    await visible(browser, '#runtime-dag-current .dag-graph-node[data-node="1"][data-state="running"]');
+
+    // 1. Tab switch away and return must not replay transitions that occurred off-panel.
+    await clickAt(browser, "#runtime-open-overview");
+    await clickAt(browser, "#runtime-open-dag");
+    await visible(browser, '#runtime-dag-current .dag-graph-node[data-node="1"][data-state="completed"]');
+    expect(await browser.evaluate(`(() => {
+      const map = document.querySelector("#runtime-dag-current .dag-graph-map");
+      return [
+        map.getAnimations({ subtree: true }).length,
+        map.querySelectorAll("[data-dag-transition], .dag-edge-transition, .dag-edge-arrival").length,
+      ];
+    })()`)).toEqual([0, 0]);
+
+    // 2. Collapsing the run, refreshing while closed, and reopening must not replay.
+    await clickAt(browser, "#runtime-dag-current .dag-run > summary");
+    expect(await browser.evaluate(`document.querySelector("#runtime-dag-current .dag-run").open`)).toBe(false);
+    await clickAt(browser, "#details-refresh");
+    await raf(browser);
+    await clickAt(browser, "#runtime-dag-current .dag-run > summary");
+    await visible(browser, '#runtime-dag-current .dag-graph-node[data-node="2"][data-state="failed"]');
+    expect(await browser.evaluate(`(() => {
+      const map = document.querySelector("#runtime-dag-current .dag-graph-map");
+      return [
+        map.getAnimations({ subtree: true }).length,
+        map.querySelectorAll("[data-dag-transition], .dag-edge-transition, .dag-edge-arrival").length,
+      ];
+    })()`)).toEqual([0, 0]);
+
+    // 3. Closing and reopening the details modal must not replay.
+    await clickAt(browser, "#details-dialog [data-close]");
+    expect(await browser.evaluate(`document.querySelector("#details-dialog").open`)).toBe(false);
+    await clickAt(browser, "#details-button");
+    await clickAt(browser, "#runtime-open-dag");
+    await visible(browser, "#runtime-dag-current .dag-run > summary");
+    await clickAt(browser, "#runtime-dag-current .dag-run > summary");
+    await visible(browser, '#runtime-dag-current .dag-graph-node[data-node="5"][data-state="running"]');
+    expect(await browser.evaluate(`(() => {
+      const map = document.querySelector("#runtime-dag-current .dag-graph-map");
+      return [
+        map.getAnimations({ subtree: true }).length,
+        map.querySelectorAll("[data-dag-transition], .dag-edge-transition, .dag-edge-arrival").length,
+      ];
+    })()`)).toEqual([0, 0]);
+
+    // 4. Historical runs never emit transition FX on initial open or refresh.
+    await clickAt(browser, "#runtime-dag-history > summary");
+    await visible(browser, "#runtime-dag-history .dag-run > summary");
+    await clickAt(browser, "#runtime-dag-history .dag-run > summary");
+    await visible(browser, '#runtime-dag-history .dag-graph-node[data-node="1"][data-state="running"]');
+    expect(await browser.evaluate(`(() => {
+      const map = document.querySelector("#runtime-dag-history .dag-graph-map");
+      return [
+        map.getAnimations({ subtree: true }).length,
+        map.querySelectorAll("[data-dag-transition], .dag-edge-transition, .dag-edge-arrival").length,
+      ];
+    })()`)).toEqual([0, 0]);
+    const historyRefresh = await browser.evaluate<number[]>(`new Promise((resolve, reject) => {
+      const prev = document.querySelector("#runtime-dag-history .dag-graph-map");
+      const timer = setTimeout(() => reject(new Error("History refresh did not settle")), 4000);
+      const observer = new MutationObserver(() => {
+        const map = document.querySelector("#runtime-dag-history .dag-graph-map");
+        if (!map || map === prev || !map.querySelector('.dag-graph-node[data-node="1"][data-state="completed"]')) return;
+        clearTimeout(timer);
+        observer.disconnect();
+        resolve([
+          map.getAnimations({ subtree: true }).length,
+          map.querySelectorAll("[data-dag-transition], .dag-edge-transition, .dag-edge-arrival").length,
+        ]);
+      });
+      observer.observe(document.querySelector("#runtime-dag-history"), { subtree: true, childList: true, attributes: true });
+      document.querySelector("#details-refresh").click();
+    })`);
+    expect(historyRefresh).toEqual([0, 0]);
+  }, { height: 844, theme: "light", motion: "no-preference", historySnapshots: [() => h1, () => h2] });
+}, 20_000);
+
+for (const [width, height] of [[390, 844], [1440, 900]] as const) {
+  browserTest(`suppresses observed DAG transition effects under reduced motion at ${width}×${height}`, async () => {
+    const initial = transitionGraph(["completed", "running", "pending", "queued", "pending", "pending"]);
+    const updated = transitionGraph(["completed", "completed", "running", "running", "blocked", "failed"]);
+    await withWorkbench(width, [() => initial, () => updated], async browser => {
+      await visible(browser, '.dag-graph-node[data-node="1"][data-state="running"]');
+      if (width === 1440) await clickAt(browser, ".dag-canvas-open");
+      await clickAt(browser, '.dag-graph-node[data-node="0"]', width !== 1440);
+      const reduced = await browser.evaluate(`new Promise((resolve, reject) => {
+        const prev = document.querySelector(".dag-graph-map");
+        const timer = setTimeout(() => reject(new Error("Reduced-motion refresh did not settle")), 4000);
+        const observer = new MutationObserver(() => {
+          const map = document.querySelector("#runtime-dag-current .dag-graph-map");
+          if (!map || map === prev || !map.querySelector('.dag-graph-node[data-node="1"][data-state="completed"]')) return;
+          clearTimeout(timer);
+          observer.disconnect();
+          resolve([
+            matchMedia("(prefers-reduced-motion: reduce)").matches,
+            map.getAnimations({ subtree: true }).length,
+            map.querySelectorAll("[data-dag-transition], .dag-edge-transition, .dag-edge-arrival").length,
+            map.querySelector('.dag-graph-node[data-node="2"]').dataset.state,
+            map.querySelector('.dag-graph-node[data-node="4"]').dataset.state,
+            map.querySelector('.dag-graph-node[data-node="5"]').dataset.state,
+            map.querySelector('.dag-graph-node[aria-pressed="true"]')?.dataset.node ?? null,
+          ]);
+        });
+        observer.observe(document.querySelector("#runtime-dag-current"), { subtree: true, childList: true, attributes: true });
+        document.querySelector("#details-refresh").click();
+      })`);
+      expect(reduced).toEqual([true, 0, 0, "running", "blocked", "failed", "0"]);
+    }, { height, theme: "dark", motion: "reduce" });
+  }, 15_000);
+}

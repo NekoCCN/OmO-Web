@@ -8,6 +8,152 @@ import { thinkingLabels } from "./session-sidebar.ts";
 import type { GenerationSpeed } from "../stream-speed.ts";
 import { tr, uiLocale } from "./locale.ts";
 
+export type DetailsReadKind =
+  | "stats"
+  | "branch"
+  | "memory"
+  | "runtime"
+  | "activity"
+  | "capabilities"
+  | "todoHistory"
+  | "dagHistory";
+
+export type DetailsScopeKind = "dag" | "dagHistoryRows";
+export type DetailsHandleKind = DetailsReadKind | DetailsScopeKind;
+
+export type DetailsRead = {
+  readonly signal: AbortSignal;
+  readonly timed: (timeoutMs: number) => AbortSignal;
+  readonly isCurrent: () => boolean;
+  readonly finish: () => boolean;
+};
+
+export type DetailsScope = {
+  readonly signal: AbortSignal;
+  readonly isCurrent: () => boolean;
+};
+
+export type DetailsLifecycle = {
+  readonly open: () => number;
+  readonly close: (cleanup?: () => void) => void;
+  readonly generation: () => number;
+  readonly active: (kind: DetailsHandleKind) => boolean;
+  readonly read: (kind: DetailsReadKind, isVisible: () => boolean) => DetailsRead;
+  readonly scope: (kind: DetailsScopeKind, isVisible?: () => boolean) => DetailsScope;
+  readonly cancel: (...kinds: readonly DetailsHandleKind[]) => void;
+  readonly cancelAll: () => void;
+};
+
+export function createDetailsLifecycle(isOpen: () => boolean): DetailsLifecycle {
+  let generation = 0;
+  const handles = new Map<DetailsHandleKind, AbortController>();
+
+  const cancel = (...kinds: readonly DetailsHandleKind[]): void => {
+    for (const kind of kinds) {
+      const controller = handles.get(kind);
+      if (!controller) continue;
+      handles.delete(kind);
+      controller.abort();
+    }
+  };
+
+  const cancelAll = (): void => {
+    for (const kind of [...handles.keys()]) cancel(kind);
+  };
+
+  const begin = (kind: DetailsHandleKind, isVisible: () => boolean) => {
+    cancel(kind);
+    const controller = new AbortController();
+    const token = generation;
+    handles.set(kind, controller);
+    const isCurrent = () => token === generation && handles.get(kind) === controller &&
+      !controller.signal.aborted && isOpen() && isVisible();
+    return { controller, isCurrent };
+  };
+
+  return {
+    open() {
+      cancelAll();
+      return ++generation;
+    },
+    close(cleanup) {
+      generation++;
+      cancelAll();
+      cleanup?.();
+    },
+    generation: () => generation,
+    active: kind => handles.has(kind),
+    read(kind, isVisible) {
+      const { controller, isCurrent } = begin(kind, isVisible);
+      return {
+        signal: controller.signal,
+        timed: timeoutMs => AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]),
+        isCurrent,
+        finish() {
+          if (handles.get(kind) !== controller) return false;
+          handles.delete(kind);
+          return true;
+        },
+      };
+    },
+    scope(kind, isVisible = () => true) {
+      const { controller, isCurrent } = begin(kind, isVisible);
+      return { signal: controller.signal, isCurrent };
+    },
+    cancel,
+    cancelAll,
+  };
+}
+
+export function bindDetailsTabMarker(inspector: HTMLDialogElement, tablist: HTMLElement) {
+  let positioned = false;
+  let clearTimer = 0;
+
+  const stopMoving = (): void => {
+    clearTimeout(clearTimer);
+    clearTimer = 0;
+    if (tablist.dataset.tabTrack === "move") tablist.dataset.tabTrack = "ready";
+  };
+
+  const sync = (animate = false): void => {
+    const selected = tablist.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    if (!inspector.open || !selected || !selected.offsetWidth || !selected.offsetHeight) {
+      stopMoving();
+      delete tablist.dataset.tabTrack;
+      positioned = false;
+      return;
+    }
+    const motion = animate && positioned &&
+      matchMedia("(prefers-reduced-motion: no-preference)").matches &&
+      !matchMedia("(forced-colors: active)").matches;
+    if (motion) {
+      tablist.dataset.tabTrack = "move";
+      clearTimeout(clearTimer);
+      clearTimer = window.setTimeout(stopMoving, 260);
+    } else {
+      stopMoving();
+      tablist.dataset.tabTrack = "ready";
+    }
+    tablist.style.setProperty("--tab-x", `${selected.offsetLeft}px`);
+    tablist.style.setProperty("--tab-y", `${selected.offsetTop}px`);
+    tablist.style.setProperty("--tab-w", `${selected.offsetWidth}px`);
+    tablist.style.setProperty("--tab-h", `${selected.offsetHeight}px`);
+    positioned = true;
+  };
+
+  const reset = (): void => {
+    stopMoving();
+    delete tablist.dataset.tabTrack;
+    positioned = false;
+  };
+
+  const sizes = new ResizeObserver(() => sync(false));
+  sizes.observe(tablist);
+  for (const tab of tablist.querySelectorAll('[role="tab"]')) sizes.observe(tab);
+  new MutationObserver(() => sync(false)).observe(inspector, { attributes: true, attributeFilter: ["data-dag-wide"] });
+  return { sync, reset };
+}
+
 type Controls = {
   readonly insertCommand: (value: string) => void;
 };
@@ -26,13 +172,17 @@ function appendUnreported(cell: HTMLElement): void {
   cell.append(dash, el("span", "sr-only", NO_SIGNAL));
 }
 
-function values(pairs: readonly (readonly [string, string])[], sharedUnavailable = false): HTMLElement {
+function values(pairs: readonly (readonly [string, string])[], sharedUnavailable = false, metricGroupKey?: string): HTMLElement {
   const result = el("dl", "details-list small numerical");
   for (const [label, value] of pairs) if (value) {
     const unreported = value === NO_SIGNAL || value === NOT_REPORTED || value === NO_NUMBER;
     const cell = el("dd", unreported ? "metric-unreported" : "");
     if (sharedUnavailable && value === NO_SIGNAL) appendUnreported(cell);
     else cell.textContent = value;
+    if (metricGroupKey) {
+      cell.dataset.metric = `${metricGroupKey}:${label}`;
+      cell.dataset.metricValue = unreported || value === NOT_MEASURED ? "" : value;
+    }
     result.append(el("dt", "", label), cell);
   }
   return result.childElementCount ? result : el("p", "small muted", tr("暂无数据。", "No data available."));
@@ -51,16 +201,58 @@ function overviewFold(key: string, label: string, ...children: Node[]): HTMLDeta
   return details;
 }
 
-function metricGroup(title: string, rows: readonly (readonly [string, string])[]): HTMLElement {
+function metricGroup(title: string, rows: readonly (readonly [string, string])[], metricGroupKey?: string): HTMLElement {
   const group = el("div", "metric-group stack");
-  group.append(el("p", "metric-label small", title), values(rows, true));
+  group.append(el("p", "metric-label small", title), values(rows, true, metricGroupKey));
   return group;
 }
 
 const NO_SIGNAL = tr("尚无数据（原生未报告）", "Not reported by the native host");
 const NOT_REPORTED = tr("未报告", "Not reported");
 const NO_NUMBER = tr("已报告，无数值", "Reported without a value");
+const NOT_MEASURED = tr("未测得", "Not measured");
 const NO_SIGNAL_KEY = tr("— 表示原生未报告", "— means the native host did not report a value");
+const MAX_METRIC_FLASHES = 6;
+const METRIC_FLASH_CLEANUP_MS = 650;
+
+function readMetricReadings(section: Element): Map<string, string> {
+  const readings = new Map<string, string>();
+  for (const node of section.querySelectorAll<HTMLElement>("[data-metric]")) {
+    const key = node.dataset.metric;
+    if (key) readings.set(key, node.dataset.metricValue ?? "");
+  }
+  return readings;
+}
+
+function flashChangedMetrics(section: HTMLElement, previous: ReadonlyMap<string, string>): void {
+  if (!section.isConnected || section.closest("[hidden]")) return;
+  if (!matchMedia("(prefers-reduced-motion: no-preference)").matches ||
+      matchMedia("(forced-colors: active)").matches) return;
+  let flashed = 0;
+  for (const node of section.querySelectorAll<HTMLElement>("[data-metric]")) {
+    if (flashed >= MAX_METRIC_FLASHES) break;
+    if (node.closest("details:not([open])")) continue;
+    const key = node.dataset.metric;
+    const nextValue = node.dataset.metricValue ?? "";
+    if (!key || !nextValue) continue;
+    const prevValue = previous.get(key) ?? "";
+    if (prevValue === nextValue) continue;
+    node.dataset.metricChanged = "";
+    flashed++;
+    const clear = () => {
+      clearTimeout(timer);
+      node.removeEventListener("animationend", onDone);
+      node.removeEventListener("animationcancel", onDone);
+      delete node.dataset.metricChanged;
+    };
+    const onDone = (event: AnimationEvent) => {
+      if (event.target === node && event.animationName === "metric-reading-flash") clear();
+    };
+    const timer = window.setTimeout(clear, METRIC_FLASH_CLEANUP_MS);
+    node.addEventListener("animationend", onDone);
+    node.addEventListener("animationcancel", onDone);
+  }
+}
 
 function formatBytes(value: unknown): string {
   const n = num(value);
@@ -133,8 +325,18 @@ function activity(data: Wire, state: Wire, speed?: GenerationSpeed): HTMLElement
   ] as const) {
     const tile = el("div", "metric-tile");
     tile.dataset.tone = tone;
+    tile.dataset.metric = `tile:${tone}`;
+    tile.dataset.metricValue = value;
     const reading = el("dd", value ? "" : "metric-unreported", value);
     if (!value) appendUnreported(reading);
+    const fraction = tone === "context" && context.status === "ok" && context.percent !== undefined
+      ? context.percent / 100 : tone === "cache" ? latest : undefined;
+    if (fraction !== undefined) {
+      const marker = el("meter", "metric-gauge");
+      marker.value = Math.min(fraction, 1);
+      marker.inert = true;
+      reading.append(marker);
+    }
     tile.append(el("dt", "", label), reading);
     highlights.append(tile);
   }
@@ -151,18 +353,18 @@ function activity(data: Wire, state: Wire, speed?: GenerationSpeed): HTMLElement
     [tr("模型", "Model"), [str(model.provider), str(model.name) || str(model.id)].filter(Boolean).join(" · ") || NO_SIGNAL],
     [tr("生效思考档", "Active thinking level"), (Object.hasOwn(thinkingLabels, level) ? thinkingLabels[level] : level) || NO_SIGNAL],
     [tr("快速模式", "Fast mode"), bool(settings.fastMode) || NO_SIGNAL],
-    [tr("最近流式 · Web 观测", "Latest streaming speed (Web)"), speed ? `${speed.tokensPerSecond < .01 ? `<${number.format(.01)}` : number.format(speed.tokensPerSecond)} token/s` : tr("未测得", "Not measured")],
-  ]));
+    [tr("最近流式 · Web 观测", "Latest streaming speed (Web)"), speed ? `${speed.tokensPerSecond < .01 ? `<${number.format(.01)}` : number.format(speed.tokensPerSecond)} token/s` : NOT_MEASURED],
+  ], "settings"));
   const breakdown = overviewFold("metrics", tr("完整运行明细", "Full runtime details"),
     metricGroup(tr("上下文与缓存", "Context and cache"), [
       [tr("上下文已用（原生）", "Context used (native)"), contextText || NO_SIGNAL],
       [tr("上下文窗口", "Context window"), contextWindow ? tr(`${contextWindow} token`, `${contextWindow} tokens`) : NO_SIGNAL],
       [tr("缓存命中率（原生最新）", "Latest cache hit rate (native)"), cacheText || (cache.status === "ok" ? NO_NUMBER : NO_SIGNAL)],
       [tr("缓存累计命中率", "Cumulative cache hit rate"), formatRate(cumulative) || (cache.status === "ok" ? NO_NUMBER : NO_SIGNAL)],
-    ]),
+    ], "context"),
     metricGroup(tr("其他设置", "Other settings"), [
       [tr("自动压缩", "Auto-compaction"), bool(settings.autoCompactionEnabled) || NO_SIGNAL],
-    ]),
+    ], "other"),
     metricGroup(tr("流量与费用", "Usage and cost"), [
       [tr("用户消息", "User messages"), format(stats.userMessages)],
       [tr("助手消息", "Assistant messages"), format(stats.assistantMessages)],
@@ -175,12 +377,12 @@ function activity(data: Wire, state: Wire, speed?: GenerationSpeed): HTMLElement
       [tr("总 token", "Total tokens"), format(tokens.total ?? tokens.totalTokens)],
       [tr("估算费用", "Estimated cost"), costText],
       [tr("失败请求", "Failed requests"), format(failures.erroredRequests)],
-    ]),
+    ], "usage"),
     metricGroup(tr("原生内存", "Native memory"), [
       [tr("OmO 宿主主堆（引擎共享）", "OmO host heap (shared by the engine)"), mainHeap !== undefined ? formatBytes(mainHeap) : NO_SIGNAL],
       [tr("本会话内核堆", "Session kernel heap"), kernelHeap !== undefined ? formatBytes(kernelHeap) : (memoryKnown ? NOT_REPORTED : NO_SIGNAL)],
       [tr("本会话内核数", "Session kernel count"), kernelCount !== undefined ? format(kernelCount) : (memoryKnown ? NOT_REPORTED : NO_SIGNAL)],
-    ]));
+    ], "memory"));
   breakdown.classList.add("metric-breakdown");
   section.append(breakdown);
   if (highlights.querySelector(".metric-unreported")) {
@@ -447,8 +649,10 @@ function branchMemory(runtime: Wire): Node[] {
 }
 
 export function refreshDetailsActivity(data: Wire, state: Wire, speed?: GenerationSpeed): void {
-  const previous = byId("runtime-metrics", HTMLElement).querySelector(".runtime-metrics");
+  const metrics = byId("runtime-metrics", HTMLElement);
+  const previous = metrics.querySelector(".runtime-metrics");
   if (!previous) return;
+  const previousReadings = readMetricReadings(previous);
   const next = activity(data, state, speed);
   const fold = previous.querySelector("details");
   const nextFold = next.querySelector("details");
@@ -456,24 +660,29 @@ export function refreshDetailsActivity(data: Wire, state: Wire, speed?: Generati
   const focusKey = focused instanceof HTMLElement && previous.contains(focused) ? focused.dataset.overviewFocus : undefined;
   if (fold && nextFold) nextFold.open = fold.open;
   previous.replaceWith(next);
+  flashChangedMetrics(next, previousReadings);
   if (focusKey) next.querySelector<HTMLElement>(`[data-overview-focus="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
 }
 
 export function renderDetails(data: Wire, state: Wire, options: Wire, controls: Controls, tree: HTMLElement, queue: HTMLElement, speed?: GenerationSpeed): void {
   const metrics = byId("runtime-metrics", HTMLElement);
+  const previous = metrics.querySelector(".runtime-metrics");
+  const previousReadings = previous ? readMetricReadings(previous) : undefined;
   const focused = document.activeElement;
   const focusKey = focused instanceof HTMLElement && metrics.contains(focused) ? focused.dataset.overviewFocus : undefined;
   const openedOverview = new Set([...metrics.querySelectorAll<HTMLDetailsElement>("details[open]")].map(node => node.dataset.overviewDisclosure));
   for (const child of [...metrics.children]) if (child !== tree && child !== queue) child.remove();
   if (queue.parentElement !== metrics) metrics.prepend(queue);
-  metrics.prepend(activity(data, state, speed));
+  const next = activity(data, state, speed);
+  metrics.prepend(next);
   queue.after(commandPanel(options, controls));
   metrics.querySelectorAll<HTMLDetailsElement>("details[data-overview-disclosure]").forEach(node => {
     node.open = openedOverview.has(node.dataset.overviewDisclosure);
   });
+  if (previousReadings) flashChangedMetrics(next, previousReadings);
   if (focusKey !== undefined && document.activeElement !== focused) {
-    const next = metrics.querySelector<HTMLElement>(`[data-overview-focus="${CSS.escape(focusKey)}"]:not(:disabled)`);
-    (next?.getClientRects().length ? next : metrics).focus({ preventScroll: true });
+    const target = metrics.querySelector<HTMLElement>(`[data-overview-focus="${CSS.escape(focusKey)}"]:not(:disabled)`);
+    (target?.getClientRects().length ? target : metrics).focus({ preventScroll: true });
   }
 }
 

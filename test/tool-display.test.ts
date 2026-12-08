@@ -88,6 +88,186 @@ async function capture(browser: Bun.WebView, name: string): Promise<void> {
   if (evidence) await Bun.write(join(evidence, `${name}.png`), await browser.screenshot());
 }
 
+browserTest("rapid palette changes keep the newest veil and ignore child animation events", async () => {
+  await withWorkbench(390, [{ role: "user", content: "Keep the current view." }], async browser => {
+    const state = await browser.evaluate(`(async () => {
+      const palette = document.querySelector("#palette");
+      const root = document.documentElement;
+      const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+      const select = index => {
+        palette.selectedIndex = index;
+        palette.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+      select(1);
+      await pause(250);
+      select(2);
+      palette.dispatchEvent(new AnimationEvent("animationend", { animationName: "other", bubbles: true }));
+      await pause(210);
+      const newest = root.hasAttribute("data-appearance-fade") && root.dataset.palette === palette.options[2].value;
+      await pause(220);
+      return [newest, root.hasAttribute("data-appearance-fade")];
+    })()`);
+    expect(state).toEqual([true, false]);
+    await browser.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    expect(await browser.evaluate(`(() => {
+      const palette = document.querySelector("#palette");
+      palette.selectedIndex = 1;
+      palette.dispatchEvent(new Event("change", { bubbles: true }));
+      return document.documentElement.hasAttribute("data-appearance-fade");
+    })()`)).toBe(false);
+  }, "en");
+}, 20_000);
+
+browserTest("new replies do not pull a reader off old content, and return to latest restores following", async () => {
+  const history = Array.from({ length: 30 }, (_, i) => ({
+    id: `past-${i}`, role: i % 2 ? "assistant" : "user", content: `Earlier entry ${i}: ${"A paragraph of retained text. ".repeat(7)}`,
+  }));
+  await withWorkbench(390, history, async (browser, emit) => {
+    const scroller = `document.querySelector("#transcript")`;
+    const jump = `document.querySelector("#transcript-latest")`;
+    const bottom = `${scroller}.scrollHeight - ${scroller}.scrollTop - ${scroller}.clientHeight`;
+    await browser.evaluate(`${scroller}.scrollTop = 0`);
+    expect(await browser.evaluate(`(${jump})?.hidden`)).toBe(true);
+    const columns = `(() => {
+      const x = selector => document.querySelector(selector).getBoundingClientRect().width;
+      return [x("#transcript"), x("#composer-shell"), x("#prompt"), x(".workspace-head")];
+    })()`;
+    const widthBefore = await browser.evaluate(columns);
+    const reply = (value: string) => ({ ...assistant(text(value)), id: "new-live-reply" });
+    emit({ type: "agent_start" });
+    emit({ type: "message_start", message: reply("New answer starts here.") });
+    emit({ type: "message_update", message: reply("New answer starts here.") });
+    await waitFor(browser, `(${jump})?.hidden === false`);
+    expect(await browser.evaluate(`${scroller}.scrollTop`)).toBe(0);
+    expect(await browser.evaluate(columns)).toEqual(widthBefore);
+    const target = await browser.evaluate<{ button: number[]; area: number[]; hit: boolean }>(`(() => {
+      const button = ${jump}.getBoundingClientRect(), area = ${scroller}.getBoundingClientRect();
+      return { button: [button.left, button.top, button.right, button.bottom], area: [area.left, area.top, area.right, area.bottom],
+        hit: ${jump}.contains(document.elementFromPoint(button.x + button.width / 2, button.y + button.height / 2)) };
+    })()`);
+    const { button: [left, top, right, end], area: [floor, ceiling, edge, bottomEdge], hit } = target;
+    expect(end - top, JSON.stringify(target)).toBeGreaterThanOrEqual(44);
+    expect(end <= bottomEdge && right <= edge && left >= floor && top >= ceiling && hit, JSON.stringify(target)).toBe(true);
+    await browser.evaluate(`window.latestButton = ${jump}`);
+    emit({ type: "message_update", message: reply("New answer starts here. More detail down below.") });
+    await waitFor(browser, `document.querySelector("#messages").textContent.includes("More detail down below")`);
+    expect(await browser.evaluate(`${jump} === window.latestButton && ${scroller}.scrollTop === 0`)).toBe(true);
+    if (evidence) {
+      await browser.evaluate(`Promise.allSettled(document.getAnimations().filter(a =>
+        Number.isFinite(a.effect.getComputedTiming().endTime)).map(a => a.finished))`);
+      await capture(browser, "reply-return-to-latest-phone");
+    }
+    await browser.evaluate(`${jump}.focus()`);
+    await browser.press("Enter");
+    expect(await browser.evaluate(`[${jump}.hidden, ${bottom} < 2, document.activeElement === ${scroller}]`)).toEqual([true, true, true]);
+    await browser.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    emit({ type: "message_update", message: reply(`New answer starts here. More detail down below. ${"Continued answer. ".repeat(60)}`) });
+    await waitFor(browser, `document.querySelector("#messages").textContent.includes("Continued answer")`);
+    expect(await browser.evaluate(`[${jump}.hidden, ${bottom} < 2]`)).toEqual([true, true]);
+  }, "en");
+}, 20_000);
+
+browserTest("live turn feedback distinguishes thinking, tool execution and writing through settlement", async () => {
+  const observed: { phases: string[]; bounds: (readonly number[])[]; firstThinking: boolean }[] = [];
+  for (const width of [1440, 390]) {
+    await withWorkbench(width, [{ id: "input", role: "user", content: "Check the build before responding." }], async (browser, emit) => {
+      const scheme = { name: "prefers-color-scheme", value: width === 390 ? "dark" : "light" };
+      await browser.cdp("Emulation.setEmulatedMedia", { features: [scheme] });
+      const feedback = `document.querySelector("#activity-row")`;
+      const scene = `document.querySelector("#active-session")`;
+      expect(await browser.evaluate(`getComputedStyle(${scene}, "::before").animationName`)).toBe("session-console-pass");
+      if (evidence) {
+        const paused = await browser.evaluate(`(() => {
+          const reveal = ${scene}.getAnimations({subtree:true}).find(animation => animation.animationName === "session-console-pass");
+          if (!reveal) return false;
+          reveal.pause();
+          reveal.currentTime = 240;
+          return true;
+        })()`);
+        if (paused) {
+          await capture(browser, `feedback-${width}-entry`);
+          await browser.evaluate(`${scene}.getAnimations({subtree:true}).find(animation => animation.animationName === "session-console-pass")?.play()`);
+        }
+      }
+      const phases: string[] = [];
+      const bounds: (readonly number[])[] = [];
+      const inspect = async (name: string) => {
+        const info = await browser.evaluate<{ phase: string; size: [number, number]; inView: boolean; motion: string[] }>(`(() => {
+          const row = ${feedback}, {x, y, width, height, right, bottom} = row.getBoundingClientRect();
+          return { phase: row.dataset.kind ?? "", size: [width, height],
+            motion: row.getAnimations({subtree:true}).map(animation => animation.animationName),
+            inView: x >= 0 && y >= 0 && right <= innerWidth && bottom <= innerHeight };
+        })()`);
+        phases.push(info.phase);
+        bounds.push(info.size);
+        expect(info.inView).toBe(true);
+        expect(info.motion).toContain(name === "thinking" ? "activity-think" : name === "tool" ? "activity-call" : "activity-write");
+        const ended = await browser.evaluate(`Promise.allSettled(${feedback}.getAnimations({subtree:true})
+          .filter(animation => Number.isFinite(animation.effect.getComputedTiming().endTime)).map(animation => animation.finished))
+          .then(() => ${feedback}.getAnimations({subtree:true}).length)`);
+        expect(ended).toBe(0);
+        expect(await browser.evaluate(`document.querySelectorAll("#messages .reply-signal").length`)).toBe(name === "writing" ? 1 : 0);
+        await capture(browser, `feedback-${width}-${name}`);
+      };
+
+      emit({ type: "agent_start" });
+      emit({ type: "message_start", message: assistant() });
+      emit({ type: "message_update", message: assistant({ type: "thinking", thinking: "Checking what to run." }) });
+      await waitFor(browser, `Boolean(document.querySelector("#messages details[data-thinking]"))`);
+      const firstThinking = await browser.evaluate<boolean>(`Boolean(document.querySelector("#messages details[data-thinking-live]"))`);
+      await inspect("thinking");
+
+      const tool = { toolCallId: "check-build", toolName: "bash" };
+      emit({ type: "message_end", message: assistant({ type: "thinking", thinking: "Checking what to run." }, call(tool.toolCallId, tool.toolName, { command: "bun run check" })) });
+      emit({ type: "tool_execution_start", ...tool, args: { command: "bun run check" } });
+      await waitFor(browser, `document.querySelector(".tool-details")?.dataset.state === "running"`);
+      await inspect("tool");
+
+      emit({ type: "tool_execution_end", ...tool, result: { content: [text("All checks passed.")] } });
+      const reply = { ...assistant(text("The build checks passed.")), id: "reply-fixture" };
+      emit({ type: "message_start", message: { ...reply, content: [] } });
+      emit({ type: "message_update", message: reply });
+      await waitFor(browser, `document.querySelector("#messages").textContent.includes("The build checks passed.")`);
+      await inspect("writing");
+      await browser.evaluate(`window.replySignal = document.querySelector("#messages .reply-signal")`);
+      const continued = { ...reply, content: [text("The build checks passed. The output is ready.")] };
+      emit({ type: "message_update", message: continued });
+      await waitFor(browser, `document.querySelector("#messages").textContent.includes("The output is ready.")`);
+      expect(await browser.evaluate(`document.querySelector("#messages .reply-signal") === window.replySignal`)).toBe(true);
+      if (width === 1440) {
+        const gap = await browser.evaluate<number>(`(() => {
+          const writing = document.querySelector("#messages .message-writing:not([hidden])");
+          const identity = writing.closest(".message-identity");
+          const prose = writing.closest("article").querySelector(".prose");
+          return prose.getBoundingClientRect().left + parseFloat(getComputedStyle(prose).paddingInlineStart)
+            - identity.getBoundingClientRect().right;
+        })()`);
+        expect(gap).toBeGreaterThanOrEqual(4);
+      }
+      await browser.cdp("Emulation.setEmulatedMedia", { features: [scheme, { name: "prefers-reduced-motion", value: "reduce" }] });
+      expect(await browser.evaluate(`${feedback}.getAnimations({subtree:true}).length`)).toBe(0);
+      expect(await browser.evaluate(`getComputedStyle(${scene}, "::before").animationName`)).toBe("none");
+      expect(await browser.evaluate(`${feedback}.dataset.kind`)).toBe("writing");
+      expect(await browser.evaluate(`getComputedStyle(window.replySignal, "::after").animationName`)).toBe("none");
+      await capture(browser, `feedback-${width}-reduced`);
+
+      emit({ type: "message_end", message: continued });
+      emit({ type: "agent_settled" });
+      await waitFor(browser, `!${feedback}.hasAttribute("data-phase") && document.querySelector("#stop").hidden
+        && !document.querySelector("#messages .reply-signal")`);
+      expect(await browser.evaluate(`${feedback}.getAnimations({subtree:true}).length`)).toBe(0);
+      await capture(browser, `feedback-${width}-settled`);
+      observed.push({ phases, bounds, firstThinking });
+    }, "en");
+  }
+  for (const { phases, bounds, firstThinking } of observed) {
+    expect(phases).toEqual(["thinking", "tool", "writing"]);
+    expect(firstThinking).toBe(true);
+    expect(bounds[1]).toEqual(bounds[0]);
+    expect(bounds[2]).toEqual(bounds[0]);
+  }
+}, 30_000);
+
 browserTest("late partial tool execution events cannot replace a settled card below a later reply", async () => {
   await withWorkbench(1440, [{ id: "input", role: "user", content: "Run the check." }], async (browser, emit) => {
     const tool = { toolCallId: "late-tool", toolName: "bash" };

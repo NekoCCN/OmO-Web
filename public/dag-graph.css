@@ -11,24 +11,95 @@
 }
 
 .dag-graph-map {
+  --dag-field-bg: color-mix(in oklab, var(--page) 78%, var(--accent-tint));
+  --dag-field-glow: color-mix(in srgb, var(--accent-bg) 16%, transparent);
+  --dag-field-vignette: color-mix(in srgb, var(--console-base) 11%, transparent);
+  --dag-grid-minor: color-mix(in srgb, var(--accent) 11%, transparent);
+  --dag-grid-major: color-mix(in srgb, var(--accent) 23%, transparent);
+  --dag-grid-pip: color-mix(in srgb, var(--accent) 42%, transparent);
+  --dag-frame-border: color-mix(in srgb, var(--console-base) 40%, var(--edge));
+  --dag-frame-inner: color-mix(in srgb, var(--console-signal) 42%, transparent);
+  --dag-frame-shadow: inset 0 1px 0 var(--dag-frame-inner), inset 0 10px 24px color-mix(in srgb, var(--console-base) 11%, transparent);
+  --dag-lane-bg: linear-gradient(180deg, color-mix(in srgb, var(--surface) 64%, transparent), color-mix(in srgb, var(--inset) 44%, transparent));
+  --dag-lane-border: color-mix(in srgb, var(--accent) 22%, var(--line));
+  --dag-lane-running-bg: linear-gradient(180deg, color-mix(in srgb, var(--accent-tint) 82%, transparent), color-mix(in srgb, var(--accent-tint) 24%, transparent));
+  --dag-lane-running-border: color-mix(in srgb, var(--accent) 48%, var(--edge));
+  --dag-edge-ink: color-mix(in srgb, var(--console-base) 42%, var(--edge));
+  --dag-edge-selected-ink: var(--accent);
+  --dag-edge-aura-in: color-mix(in srgb, var(--accent-bg) 34%, transparent);
+  --dag-edge-aura-out: color-mix(in srgb, var(--accent-bg) 42%, var(--console-signal));
+  --dag-edge-live-aura: color-mix(in srgb, var(--accent-bg) 22%, transparent);
+  --dag-edge-trace-ink: color-mix(in oklab, var(--console-signal) 65%, #ffffff);
+  --dag-sweep-core: color-mix(in srgb, var(--accent-bg) 74%, var(--console-signal));
+  --dag-sweep-wash: color-mix(in srgb, var(--accent-bg) 22%, transparent);
+  --dag-node-shadow: 0 2px 6px color-mix(in srgb, var(--console-base) 12%, transparent);
+  --dag-node-wide-shadow: 0 6px 18px color-mix(in srgb, var(--console-base) 15%, transparent);
+  --dag-node-top-sheen: color-mix(in srgb, #ffffff 68%, transparent);
+  --dag-transition-running: color-mix(in oklab, var(--accent-bg) 68%, var(--console-signal));
+  --dag-transition-completed: color-mix(in oklab, var(--success) 76%, var(--console-signal));
+  --dag-transition-failed: var(--error);
+  --dag-transition-blocked: var(--warning-edge);
   max-block-size: min(var(--code-height), 55dvh);
   overflow: auto;
   overflow-anchor: none;
   overscroll-behavior-inline: contain;
-  border: var(--stroke) solid var(--line);
-  border-radius: var(--r1);
-  background: var(--page);
+  border: var(--stroke) solid var(--dag-frame-border);
+  border-radius: var(--r2);
+  background-color: var(--dag-field-bg);
+  background-image:
+    radial-gradient(ellipse 85% 65% at 14% 0%, var(--dag-field-glow), transparent 72%),
+    linear-gradient(to right, var(--dag-grid-major) var(--stroke), transparent var(--stroke)),
+    linear-gradient(to bottom, var(--dag-grid-major) var(--stroke), transparent var(--stroke)),
+    linear-gradient(to right, var(--dag-grid-minor) var(--stroke), transparent var(--stroke)),
+    linear-gradient(to bottom, var(--dag-grid-minor) var(--stroke), transparent var(--stroke));
+  background-size: 100% 100%, var(--s8) var(--s8), var(--s8) var(--s8), var(--s4) var(--s4), var(--s4) var(--s4);
+  background-attachment: local;
+  box-shadow: var(--dag-frame-shadow);
+}
+
+:root[data-theme="dark"] .dag-graph-map {
+  --dag-field-bg: color-mix(in oklab, var(--console-base) 76%, var(--page));
+  --dag-field-glow: color-mix(in srgb, var(--console-edge) 60%, transparent);
+  --dag-field-vignette: color-mix(in srgb, #030510 56%, transparent);
+  --dag-grid-minor: color-mix(in srgb, var(--console-signal) 8%, transparent);
+  --dag-grid-major: color-mix(in srgb, var(--console-signal) 19%, transparent);
+  --dag-grid-pip: color-mix(in srgb, var(--console-signal) 48%, transparent);
+  --dag-frame-border: color-mix(in srgb, var(--console-signal) 36%, var(--console-edge));
+  --dag-frame-inner: color-mix(in srgb, var(--console-signal) 26%, transparent);
+  --dag-frame-shadow: inset 0 1px 0 var(--dag-frame-inner), inset 0 18px 36px color-mix(in srgb, #030510 56%, transparent), 0 8px 24px color-mix(in srgb, #030510 38%, transparent);
+  --dag-lane-bg: linear-gradient(180deg, color-mix(in srgb, var(--console-edge) 38%, transparent), color-mix(in srgb, var(--console-base) 28%, transparent));
+  --dag-lane-border: color-mix(in srgb, var(--console-signal) 20%, var(--line));
+  --dag-lane-running-bg: linear-gradient(180deg, color-mix(in srgb, var(--accent-bg) 24%, transparent), color-mix(in srgb, var(--console-edge) 18%, transparent));
+  --dag-lane-running-border: color-mix(in srgb, var(--console-signal) 46%, var(--edge));
+  --dag-edge-ink: color-mix(in srgb, var(--console-signal) 38%, var(--edge));
+  --dag-edge-selected-ink: var(--console-signal);
+  --dag-edge-aura-in: color-mix(in srgb, var(--accent) 46%, transparent);
+  --dag-edge-aura-out: color-mix(in srgb, var(--console-signal) 56%, transparent);
+  --dag-edge-live-aura: color-mix(in srgb, var(--console-signal) 24%, transparent);
+  --dag-edge-trace-ink: #ffffff;
+  --dag-sweep-core: var(--console-signal);
+  --dag-sweep-wash: color-mix(in srgb, var(--console-signal) 26%, transparent);
+  --dag-node-shadow: 0 3px 10px color-mix(in srgb, #030510 44%, transparent);
+  --dag-node-wide-shadow: 0 10px 26px color-mix(in srgb, #030510 54%, transparent);
+  --dag-node-top-sheen: color-mix(in srgb, var(--console-signal) 20%, transparent);
+  --dag-transition-running: var(--console-signal);
+  --dag-transition-completed: color-mix(in oklab, var(--success) 82%, #ffffff);
+  --dag-transition-failed: var(--error);
+  --dag-transition-blocked: var(--warning);
 }
 
 .dag-graph-map[data-wide] {
-  --dag-plot-dot: color-mix(in srgb, var(--edge) 53%, transparent);
-  --dag-plot-rule: color-mix(in srgb, var(--line) 62%, transparent);
   max-block-size: 48dvh;
-  border-color: var(--edge);
+  border-color: var(--dag-frame-border);
   background-image:
-    radial-gradient(circle, var(--dag-plot-dot) var(--stroke), transparent var(--stroke)),
-    linear-gradient(to bottom, var(--dag-plot-rule) var(--stroke), transparent var(--stroke));
-  background-size: var(--s4) var(--s4), 100% var(--s8);
+    radial-gradient(ellipse 74% 56% at 16% 0%, var(--dag-field-glow), transparent 72%),
+    radial-gradient(ellipse 70% 62% at 88% 100%, var(--dag-field-vignette), transparent 74%),
+    radial-gradient(circle, var(--dag-grid-pip) 1.25px, transparent 1.25px),
+    linear-gradient(to right, var(--dag-grid-major) var(--stroke), transparent var(--stroke)),
+    linear-gradient(to bottom, var(--dag-grid-major) var(--stroke), transparent var(--stroke)),
+    linear-gradient(to right, var(--dag-grid-minor) var(--stroke), transparent var(--stroke)),
+    linear-gradient(to bottom, var(--dag-grid-minor) var(--stroke), transparent var(--stroke));
+  background-size: 100% 100%, 100% 100%, var(--s8) var(--s8), var(--s8) var(--s8), var(--s8) var(--s8), var(--s4) var(--s4), var(--s4) var(--s4);
   background-attachment: local;
 }
 .dag-graph-map[data-wide] > .dag-graph-canvas { isolation: isolate; }
@@ -52,9 +123,23 @@
   margin-inline: auto;
 }
 
+.dag-graph-sweep {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.dag-graph-sweep-beam {
+  position: absolute;
+  inset: -18% auto -18% -36%;
+  inline-size: 36%;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .dag-graph-edges {
-  --dag-edge-ink: var(--edge);
-  --dag-edge-selected-ink: var(--accent);
   position: absolute;
   inset: 0;
   z-index: 1;
@@ -66,27 +151,224 @@
 .dag-graph-edges > path {
   fill: none;
   stroke: var(--dag-edge-ink);
-  stroke-width: var(--stroke);
+  stroke-width: calc(var(--stroke) * 1.35);
   stroke-linejoin: round;
+  stroke-linecap: round;
 }
 .dag-graph-map[data-wide] .dag-graph-edges > path { stroke-width: var(--focus); }
 .dag-graph-edges > path[data-cross-wave] { stroke-dasharray: var(--s2) var(--s1); }
+.dag-graph-map[data-has-selection] .dag-graph-edges > path:not([data-related]) { opacity: .28; }
+
+.dag-edge-aura,
+.dag-edge-trace,
+.dag-edge-sweep {
+  fill: none;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.dag-edge-aura {
+  stroke: var(--dag-edge-aura-in);
+  stroke-width: calc(var(--s1) + var(--focus));
+  opacity: .56;
+}
+.dag-edge-aura[data-direction="out"] {
+  stroke: var(--dag-edge-aura-out);
+  opacity: .42;
+}
+.dag-graph-map[data-wide] .dag-edge-aura { stroke-width: calc(var(--s2) + var(--stroke)); }
+.dag-edge-aura--live {
+  stroke: var(--dag-edge-live-aura);
+  stroke-width: var(--s1);
+  opacity: .55;
+}
+.dag-graph-map[data-wide] .dag-edge-aura--live { stroke-width: calc(var(--s1) + var(--focus)); }
+.dag-edge-port {
+  fill: var(--dag-edge-selected-ink);
+  stroke: var(--dag-field-bg);
+  stroke-width: var(--stroke);
+}
+.dag-edge-trace,
+.dag-edge-sweep,
+.dag-edge-transition {
+  fill: none;
+  stroke: var(--dag-edge-trace-ink);
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  opacity: 0;
+}
+.dag-edge-transition[data-transition="completed"] {
+  stroke: var(--dag-transition-completed);
+}
+.dag-edge-arrival {
+  fill: color-mix(in srgb, var(--dag-transition-running) 28%, transparent);
+  stroke: var(--dag-transition-running);
+  stroke-width: calc(var(--stroke) * 1.5);
+  opacity: 0;
+}
 
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  /* Pointer selection lights the whole route at once. The edges fade their
-     ink in a single sweep; geometry, width and dash pattern never animate, so
-     nothing about the drawn branch moves. */
-  .dag-graph-edges[data-dag-route-feedback] > path[data-related] {
-    animation: dag-route-ink var(--motion-enter);
+  .dag-graph-map[data-dag-open-sweep] .dag-graph-sweep-beam {
+    background: linear-gradient(90deg, transparent, var(--dag-sweep-wash) 44%, var(--dag-sweep-core) 76%, transparent 86%);
+    animation: dag-plot-sweep 580ms cubic-bezier(.22, .82, .26, 1) both;
   }
-  @keyframes dag-route-ink {
-    from { stroke: var(--dag-edge-ink); }
+  @keyframes dag-plot-sweep {
+    from { opacity: .2; transform: translateX(0) skewX(-18deg); }
+    24% { opacity: .8; }
+    80% { opacity: .44; }
+    to { opacity: 0; transform: translateX(395%) skewX(-18deg); }
+  }
+  .dag-graph-map[data-dag-open-sweep] .dag-edge-sweep {
+    stroke-width: calc(var(--focus) + var(--stroke));
+    stroke-dasharray: 28 100;
+    stroke-dashoffset: 28;
+    animation: dag-edge-sweep 520ms var(--ease-out) calc(var(--dag-wave, 0) * 65ms) both;
+  }
+  @keyframes dag-edge-sweep {
+    from { stroke-dashoffset: 28; opacity: .95; }
+    72% { opacity: .88; }
+    to { stroke-dashoffset: -100; opacity: 0; }
+  }
+  /* Pointer selection sweeps a luminous directional signal along connected
+     edges (incoming first, outgoing right after) without altering geometry. */
+  .dag-graph-edges[data-dag-route-feedback] .dag-edge-trace {
+    stroke-width: var(--focus);
+    stroke-dasharray: 30 100;
+    stroke-dashoffset: 30;
+    animation: dag-route-trace 460ms var(--ease-out) both;
+  }
+  .dag-graph-map[data-wide] .dag-graph-edges[data-dag-route-feedback] .dag-edge-trace {
+    stroke-width: calc(var(--focus) + var(--stroke));
+  }
+  .dag-graph-edges[data-dag-route-feedback] .dag-edge-trace[data-direction="out"] {
+    animation-delay: 110ms;
+  }
+  .dag-graph-edges[data-dag-route-feedback] .dag-edge-aura {
+    animation: dag-aura-ignite 480ms var(--ease-out) both;
+  }
+  .dag-graph-edges[data-dag-route-feedback] .dag-edge-aura[data-direction="out"] {
+    animation-delay: 95ms;
+  }
+  @keyframes dag-route-trace {
+    from { stroke-dashoffset: 30; opacity: 1; }
+    74% { opacity: .95; }
+    to { stroke-dashoffset: -100; opacity: 0; }
+  }
+  @keyframes dag-aura-ignite {
+    from { opacity: .08; }
+    34% { opacity: .94; }
+    to { opacity: .52; }
+  }
+  .dag-graph-node[data-dag-node-feedback]::after {
+    content: "";
+    position: absolute;
+    inset: -12% auto -12% -55%;
+    inline-size: 52%;
+    pointer-events: none;
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--console-signal) 58%, transparent) 52%, transparent);
+    opacity: 0;
+    animation: dag-node-lock 380ms var(--ease-out) both;
+  }
+  @keyframes dag-node-lock {
+    from { opacity: .24; transform: translateX(0) skewX(-20deg); }
+    36% { opacity: .76; }
+    to { opacity: 0; transform: translateX(320%) skewX(-20deg); }
+  }
+  /* Observed current-run state transitions: input accent on start, real outgoing
+     routes on completion, localized node mark only on failure/blocked. */
+  .dag-graph-edges[data-dag-state-transition] .dag-edge-transition[data-transition="completed"] {
+    stroke-width: calc(var(--focus) + var(--stroke));
+    stroke-dasharray: 28 100;
+    stroke-dashoffset: 28;
+    animation: dag-edge-complete 460ms var(--ease-out) both;
+  }
+  .dag-graph-map[data-wide] .dag-graph-edges[data-dag-state-transition] .dag-edge-transition[data-transition="completed"] {
+    stroke-width: calc(var(--focus) + var(--stroke) * 1.5);
+  }
+  @keyframes dag-edge-complete {
+    from { stroke-dashoffset: 28; opacity: .96; }
+    72% { opacity: .9; }
+    to { stroke-dashoffset: -100; opacity: 0; }
+  }
+  .dag-graph-edges[data-dag-state-transition] .dag-edge-arrival[data-transition="running"] {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: dag-input-arrival 440ms var(--ease-out) both;
+  }
+  @keyframes dag-input-arrival {
+    from { opacity: .96; transform: scale(.65); }
+    40% { opacity: .88; }
+    to { opacity: 0; transform: scale(1.9); }
+  }
+  .dag-graph-node[data-dag-transition]::before {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    opacity: 0;
+  }
+  .dag-graph-map[data-horizontal] .dag-graph-node[data-dag-transition="running"]::before {
+    inset: 0 auto 0 0;
+    inline-size: 42%;
+    background: linear-gradient(90deg, color-mix(in srgb, var(--dag-transition-running) 58%, transparent), transparent);
+    transform-origin: left center;
+    animation: dag-node-input-x 440ms var(--ease-out) both;
+  }
+  @keyframes dag-node-input-x {
+    from { opacity: .94; transform: scaleX(.35); }
+    38% { opacity: .82; }
+    to { opacity: 0; transform: scaleX(1); }
+  }
+  .dag-graph-map:not([data-horizontal]) .dag-graph-node[data-dag-transition="running"]::before {
+    inset: 0 0 auto 0;
+    block-size: 46%;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--dag-transition-running) 58%, transparent), transparent);
+    transform-origin: center top;
+    animation: dag-node-input-y 440ms var(--ease-out) both;
+  }
+  @keyframes dag-node-input-y {
+    from { opacity: .94; transform: scaleY(.35); }
+    38% { opacity: .82; }
+    to { opacity: 0; transform: scaleY(1); }
+  }
+  .dag-graph-node[data-dag-transition="completed"]::before {
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 var(--focus) color-mix(in srgb, var(--dag-transition-completed) 72%, transparent);
+    background: color-mix(in srgb, var(--dag-transition-completed) 14%, transparent);
+    animation: dag-node-complete 420ms var(--ease-out) both;
+  }
+  @keyframes dag-node-complete {
+    from { opacity: .88; }
+    to { opacity: 0; }
+  }
+  .dag-graph-node[data-dag-transition="failed"]::before {
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 var(--focus) var(--dag-transition-failed);
+    background: color-mix(in srgb, var(--dag-transition-failed) 20%, transparent);
+    animation: dag-node-failed 440ms var(--ease-out) both;
+  }
+  @keyframes dag-node-failed {
+    from { opacity: .96; }
+    34% { opacity: .86; }
+    to { opacity: 0; }
+  }
+  .dag-graph-node[data-dag-transition="blocked"]::before {
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 var(--focus) var(--dag-transition-blocked);
+    background: color-mix(in srgb, var(--dag-transition-blocked) 20%, transparent);
+    animation: dag-node-blocked 440ms var(--ease-out) both;
+  }
+  @keyframes dag-node-blocked {
+    from { opacity: .94; }
+    34% { opacity: .84; }
+    to { opacity: 0; }
   }
 }
 
 .dag-graph-edges marker path { fill: var(--dag-edge-ink); }
 .dag-graph-edges marker[data-related] path { fill: var(--dag-edge-selected-ink); }
-.dag-graph-edges > path[data-related] { stroke: var(--dag-edge-selected-ink); stroke-width: var(--focus); }
+.dag-graph-edges > path[data-related] { stroke: var(--dag-edge-selected-ink); stroke-width: calc(var(--focus) + var(--stroke) * .5); }
 .dag-graph-map[data-wide] .dag-graph-edges > path[data-related] { stroke-width: calc(var(--focus) + var(--stroke)); }
 
 .dag-graph-wave-lane,
@@ -97,20 +379,33 @@
 
 .dag-graph-wave {
   z-index: 2;
-  background: var(--page);
-  color: var(--muted);
+  padding: 1px var(--s1);
+  border-radius: calc(var(--r1) / 2);
+  background: color-mix(in srgb, var(--console-base) 92%, var(--accent-bg));
+  color: var(--console-ink);
+  box-shadow: inset 0 0 0 var(--stroke) color-mix(in srgb, var(--console-signal) 34%, transparent);
   font-size: var(--caption);
+  font-weight: 700;
   line-height: 1.2;
   pointer-events: none;
   white-space: nowrap;
 }
+.dag-graph-wave .dag-graph-wave-index { color: var(--console-signal); }
+.dag-graph-wave.dag-wave-running {
+  box-shadow: inset 0 0 0 var(--stroke) var(--console-signal);
+}
 .dag-graph-wave[data-occluded] { visibility: hidden; }
 
-.dag-graph-wave-lane { display: none; }
+.dag-graph-wave-lane { display: none; pointer-events: none; }
 .dag-graph-map[data-wide][data-horizontal] .dag-graph-wave-lane {
   display: block;
+  border: var(--stroke) solid var(--dag-lane-border);
   border-radius: var(--r3);
-  background: color-mix(in srgb, var(--inset) 34%, transparent);
+  background: var(--dag-lane-bg);
+}
+.dag-graph-map[data-wide][data-horizontal] .dag-graph-wave-lane.dag-wave-lane-running {
+  border-color: var(--dag-lane-running-border);
+  background: var(--dag-lane-running-bg);
 }
 .dag-graph-wave-progress { display: none; white-space: nowrap; }
 .dag-graph-map[data-wide] .dag-graph-wave {
@@ -118,36 +413,56 @@
   align-items: center;
   gap: var(--s2);
 }
+.dag-graph-map[data-wide] .dag-graph-wave-progress {
+  color: color-mix(in srgb, var(--console-signal) 80%, var(--console-ink));
+  font-weight: 600;
+}
 .dag-graph-map[data-wide][data-horizontal] .dag-graph-wave {
   justify-content: space-between;
   min-block-size: var(--touch);
   padding: var(--s1) var(--s2);
-  border-block-end: var(--stroke) solid var(--edge);
+  border-block-end: var(--focus) solid color-mix(in srgb, var(--console-signal) 45%, var(--console-edge));
   border-radius: var(--r2) var(--r2) 0 0;
-  background: var(--page);
+  background: linear-gradient(108deg, var(--console-base) 14%, var(--console-edge));
+  color: var(--console-ink);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--console-signal) 24%, transparent), 0 4px 12px color-mix(in srgb, var(--console-base) 22%, transparent);
+}
+.dag-graph-map[data-wide][data-horizontal] .dag-graph-wave[data-wave-state="completed"] {
+  border-block-end-color: color-mix(in srgb, var(--success) 75%, var(--console-signal));
+}
+.dag-graph-map[data-wide][data-horizontal] .dag-graph-wave[data-wave-state="failed"] {
+  border-block-end-color: var(--error);
+}
+.dag-graph-map[data-wide][data-horizontal] .dag-graph-wave.dag-wave-running {
+  border-block-end-color: var(--console-signal);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--console-signal) 42%, transparent), 0 4px 16px color-mix(in srgb, var(--console-base) 28%, transparent);
 }
 .dag-graph-map[data-wide][data-horizontal] .dag-graph-wave strong {
   display: inline-flex;
   flex: none;
   align-items: center;
   gap: var(--s1);
-  color: var(--ink);
+  color: var(--console-ink);
   font-size: var(--small);
+  font-weight: 720;
 }
 .dag-graph-map[data-wide][data-horizontal] .dag-graph-wave-index {
   display: inline-grid;
   place-items: center;
   min-inline-size: var(--s8);
   min-block-size: var(--s6);
-  background: var(--brand-fill);
-  color: var(--brand-ink);
+  border: var(--stroke) solid color-mix(in srgb, var(--console-signal) 48%, transparent);
+  background: color-mix(in srgb, var(--console-signal) 18%, transparent);
+  color: var(--console-signal);
   border-radius: var(--pill);
   font-size: var(--body);
-  font-weight: 700;
+  font-weight: 760;
 }
 .dag-graph-map[data-wide][data-horizontal] .dag-graph-wave.dag-wave-running .dag-graph-wave-index {
-  background: var(--accent-bg);
-  color: var(--accent-on);
+  border-color: var(--console-signal);
+  background: var(--console-signal);
+  color: var(--console-base);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--console-signal) 55%, transparent);
 }
 .dag-graph-map[data-wide] .dag-graph-wave:not([data-hide-progress]) .dag-graph-wave-progress {
   display: inline;
@@ -156,15 +471,21 @@
 
 .dag-graph-node {
   --dag-node-paper: var(--surface);
+  --dag-node-paper-end: var(--inset);
+  --dag-node-border: color-mix(in srgb, var(--edge) 82%, var(--line));
   --dag-status-ink: var(--muted);
+  --dag-status-rail: var(--edge);
+  --dag-node-rail-width: 3px;
   display: grid;
   z-index: 2;
   align-content: center;
   gap: var(--s1);
+  overflow: hidden;
   padding: var(--s2);
-  border: var(--stroke) solid var(--line);
+  border: var(--stroke) solid var(--dag-node-border);
   border-radius: var(--r3);
-  background: var(--dag-node-paper);
+  background: linear-gradient(155deg, var(--dag-node-paper), var(--dag-node-paper-end));
+  box-shadow: inset var(--dag-node-rail-width) 0 0 var(--dag-status-rail), inset 0 1px 0 var(--dag-node-top-sheen), var(--dag-node-shadow);
   color: var(--ink);
   font-size: var(--small);
   line-height: 1.25;
@@ -172,14 +493,57 @@
 }
 
 .dag-graph-map[data-wide][data-horizontal] .dag-graph-node {
-  border-color: var(--edge);
+  --dag-node-rail-width: 4px;
   padding-inline: var(--s3);
+  box-shadow: inset var(--dag-node-rail-width) 0 0 var(--dag-status-rail), inset 0 1px 0 var(--dag-node-top-sheen), var(--dag-node-wide-shadow);
 }
-.dag-graph-node[data-state="running"] { --dag-node-paper: var(--accent-tint); --dag-status-ink: var(--accent); }
-.dag-graph-node[data-state="completed"] { --dag-node-paper: var(--success-tint); --dag-status-ink: var(--success); }
-.dag-graph-node[data-state="failed"] { --dag-node-paper: var(--error-tint); --dag-status-ink: var(--error); }
-.dag-graph-node:is([data-state="skipped"], [data-state="cancelled"]) { --dag-node-paper: var(--page); }
-.dag-graph-node strong { font-weight: 650; }
+.dag-graph-node[data-state="running"] {
+  --dag-node-paper: color-mix(in srgb, var(--accent-tint) 92%, #ffffff);
+  --dag-node-paper-end: color-mix(in srgb, var(--accent-tint) 68%, var(--running-surface));
+  --dag-node-border: var(--accent);
+  --dag-status-ink: var(--accent);
+  --dag-status-rail: var(--accent-bg);
+}
+:root[data-theme="dark"] .dag-graph-node[data-state="running"] {
+  --dag-node-paper: color-mix(in oklab, var(--console-edge) 74%, var(--accent-tint));
+  --dag-node-paper-end: color-mix(in oklab, var(--console-base) 54%, var(--accent-tint));
+  --dag-node-border: color-mix(in srgb, var(--console-signal) 64%, var(--accent));
+  --dag-status-ink: var(--console-signal);
+  --dag-status-rail: var(--console-signal);
+}
+.dag-graph-node[data-state="completed"] {
+  --dag-node-paper: color-mix(in srgb, var(--success-tint) 68%, var(--surface));
+  --dag-node-paper-end: var(--success-tint);
+  --dag-node-border: color-mix(in srgb, var(--success) 56%, var(--edge));
+  --dag-status-ink: var(--success);
+  --dag-status-rail: var(--success);
+}
+:root[data-theme="dark"] .dag-graph-node[data-state="completed"] {
+  --dag-node-paper: color-mix(in srgb, var(--success-tint) 84%, var(--surface));
+  --dag-node-paper-end: color-mix(in srgb, var(--success-tint) 92%, var(--page));
+  --dag-node-border: color-mix(in srgb, var(--success) 58%, var(--line));
+}
+.dag-graph-node[data-state="failed"] {
+  --dag-node-paper: color-mix(in srgb, var(--error-tint) 84%, var(--surface));
+  --dag-node-paper-end: var(--error-tint);
+  --dag-node-border: var(--error);
+  --dag-status-ink: var(--error);
+  --dag-status-rail: var(--error);
+}
+.dag-graph-node:is([data-state="blocked"], [data-state="paused"]) {
+  --dag-node-paper: color-mix(in srgb, var(--warning-tint) 82%, var(--surface));
+  --dag-node-paper-end: var(--warning-tint);
+  --dag-node-border: var(--warning-edge);
+  --dag-status-ink: var(--warning);
+  --dag-status-rail: var(--warning-edge);
+}
+.dag-graph-node:is([data-state="skipped"], [data-state="cancelled"]) {
+  --dag-node-paper: color-mix(in srgb, var(--page) 84%, transparent);
+  --dag-node-paper-end: color-mix(in srgb, var(--page) 70%, transparent);
+  --dag-node-border: color-mix(in srgb, var(--edge) 80%, transparent);
+  --dag-status-rail: color-mix(in srgb, var(--edge) 45%, transparent);
+}
+.dag-graph-node strong { font-weight: 680; }
 .dag-graph-node :is(strong, .dag-graph-node-model, .dag-graph-node-route, .dag-graph-node-reasoning) {
   max-inline-size: 100%;
   overflow: hidden;
@@ -203,7 +567,9 @@
   max-inline-size: 7ch;
   padding-inline: var(--s1);
   border-radius: var(--r1);
-  background: var(--inset);
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  box-shadow: inset 0 0 0 var(--stroke) color-mix(in srgb, var(--ink) 14%, transparent);
+  font-weight: 600;
 }
 .dag-graph-map:not([data-wide][data-horizontal]) .dag-graph-thinking-label {
   position: absolute;
@@ -227,29 +593,90 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.dag-graph-map[data-has-selection] .dag-graph-node:not([aria-pressed="true"], [data-related], :hover, :focus-visible) {
+  background-color: color-mix(in srgb, var(--dag-node-paper) 63%, var(--surface));
+  box-shadow: none;
+}
 @media (hover: hover) {
-  .dag-graph-node:hover { border-color: var(--edge); background: var(--hover); }
-  .dag-graph-map[data-wide] .dag-graph-node:hover { background: color-mix(in srgb, var(--dag-node-paper), var(--ink) 8%); }
+  .dag-graph-node:hover {
+    border-color: var(--dag-edge-selected-ink);
+    background: linear-gradient(155deg, color-mix(in srgb, var(--dag-node-paper), var(--ink) 6%), color-mix(in srgb, var(--dag-node-paper-end), var(--ink) 8%));
+  }
 }
 .dag-graph-node:active { background: var(--selection-surface); }
-.dag-graph-node[data-related] { background: var(--inset); }
-.dag-graph-map[data-wide] .dag-graph-node[data-related] {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--dag-node-paper), var(--accent-tint) 50%);
+.dag-graph-node[data-related] {
+  border-color: var(--dag-edge-selected-ink);
+  box-shadow:
+    inset var(--dag-node-rail-width) 0 0 var(--dag-edge-selected-ink),
+    inset 0 1px 0 var(--dag-node-top-sheen),
+    0 0 0 var(--stroke) color-mix(in srgb, var(--dag-edge-selected-ink) 38%, transparent),
+    var(--dag-node-shadow);
 }
-.dag-graph-node[aria-pressed="true"],
+.dag-graph-map[data-wide] .dag-graph-node[data-related] {
+  background: linear-gradient(155deg, color-mix(in srgb, var(--dag-node-paper), var(--accent-tint) 38%), color-mix(in srgb, var(--dag-node-paper-end), var(--accent-tint) 48%));
+  box-shadow:
+    inset var(--dag-node-rail-width) 0 0 var(--dag-edge-selected-ink),
+    inset 0 1px 0 var(--dag-node-top-sheen),
+    0 0 0 var(--stroke) color-mix(in srgb, var(--dag-edge-selected-ink) 44%, transparent),
+    var(--dag-node-wide-shadow);
+}
 .dag-node-choice[aria-pressed="true"] { background: var(--selection-surface); }
-.dag-graph-node[aria-pressed="true"] strong,
 .dag-node-choice[aria-pressed="true"] strong {
   color: var(--accent);
   text-decoration: underline;
   text-underline-offset: .15em;
 }
+.dag-graph-node[aria-pressed="true"] {
+  --dag-status-ink: var(--console-signal);
+  --dag-status-rail: var(--console-signal);
+  border-color: var(--console-base);
+  background: linear-gradient(142deg, var(--console-base) 14%, var(--inspect-selected-surface));
+  color: var(--console-ink);
+  box-shadow:
+    inset var(--dag-node-rail-width) 0 0 var(--console-signal),
+    0 0 0 var(--focus) color-mix(in srgb, var(--accent) 44%, transparent),
+    0 10px 24px color-mix(in srgb, var(--console-base) 30%, transparent);
+}
+:root[data-theme="dark"] .dag-graph-node[aria-pressed="true"] {
+  --dag-status-ink: var(--inspect-selected-ink);
+  --dag-status-rail: var(--console-base);
+  border-color: var(--console-signal);
+  background: linear-gradient(145deg, color-mix(in srgb, var(--inspect-selected-surface), #ffffff 14%), var(--inspect-selected-surface));
+  color: var(--inspect-selected-ink);
+  box-shadow:
+    inset var(--dag-node-rail-width) 0 0 var(--console-base),
+    0 0 0 var(--focus) var(--console-signal),
+    0 0 24px color-mix(in srgb, var(--console-signal) 34%, transparent);
+}
+.dag-graph-node[aria-pressed="true"] strong {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: .15em;
+}
+.dag-graph-node[aria-pressed="true"] :is(.dag-graph-node-model, .dag-graph-node-route, .dag-graph-node-reasoning) {
+  color: inherit;
+}
+.dag-graph-map:not([data-wide][data-horizontal]) .dag-graph-node[aria-pressed="true"] .dag-graph-node-reasoning {
+  background: color-mix(in srgb, var(--console-signal) 20%, transparent);
+  box-shadow: inset 0 0 0 var(--stroke) color-mix(in srgb, var(--console-signal) 44%, transparent);
+  color: var(--console-signal);
+}
+:root[data-theme="dark"] .dag-graph-map:not([data-wide][data-horizontal]) .dag-graph-node[aria-pressed="true"] .dag-graph-node-reasoning {
+  background: color-mix(in srgb, var(--inspect-selected-ink) 14%, transparent);
+  box-shadow: inset 0 0 0 var(--stroke) color-mix(in srgb, var(--inspect-selected-ink) 28%, transparent);
+  color: var(--inspect-selected-ink);
+}
 .dag-graph-node:focus-visible {
   outline-offset: calc(-1 * (var(--focus) + var(--stroke)));
 }
+.dag-graph-node[aria-pressed="true"]:focus-visible {
+  outline-color: var(--console-signal);
+}
+:root[data-theme="dark"] .dag-graph-node[aria-pressed="true"]:focus-visible {
+  outline-color: var(--inspect-selected-ink);
+}
 .dag-graph-node :is(.dag-graph-node-status, .dag-graph-node-model, .dag-graph-node-route, .dag-graph-node-reasoning) {
-  color: var(--muted);
+  color: color-mix(in srgb, var(--ink) 72%, var(--muted));
   font-size: var(--caption);
 }
 .dag-graph-node .dag-graph-node-status {
@@ -257,7 +684,7 @@
   align-items: center;
   gap: var(--s1);
   color: var(--dag-status-ink);
-  font-weight: 600;
+  font-weight: 650;
 }
 .dag-graph-node-status::before {
   content: "";
@@ -292,20 +719,18 @@
   border: 0;
   border-block-start: var(--focus) solid currentColor;
 }
-.dag-graph-map[data-wide] .dag-graph-node[aria-pressed="true"] {
-  --dag-status-ink: var(--inspect-selected-ink);
-  border: var(--stroke) solid var(--inspect-selected-surface);
-  background: var(--inspect-selected-surface);
-  color: var(--inspect-selected-ink);
-}
-.dag-graph-map[data-wide] .dag-graph-node[aria-pressed="true"] :is(strong, .dag-graph-node-model, .dag-graph-node-route, .dag-graph-node-reasoning) {
-  color: inherit;
-}
-.dag-graph-map[data-wide] .dag-graph-node[aria-pressed="true"]:focus-visible {
-  outline-color: var(--inspect-selected-ink);
-}
 .dag-canvas-open,
 .dag-detail-open { font-size: var(--small); }
+.runtime-panel .dag-graph-toolbar .button.dag-canvas-open {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--edge));
+  background: linear-gradient(110deg, var(--console-base) 14%, var(--console-edge));
+  color: var(--console-ink);
+}
+.runtime-panel .dag-graph-toolbar .button.dag-canvas-open:is(:hover, :active):not(:disabled) {
+  border-color: var(--console-signal);
+  background: linear-gradient(110deg, var(--console-edge), var(--accent-bg));
+  color: var(--console-ink);
+}
 #details-dialog[data-dag-wide] .dag-canvas-open { display: none; }
 #details-dialog:modal :is(.dag-canvas-open, .dag-detail-open) { min-block-size: var(--touch); }
 .dag-detail-action:not(:has(.dag-detail-open:enabled)) { display: none; }
@@ -401,11 +826,18 @@
 .dag-selected-node:empty,
 .task-output-host:empty { display: none; }
 
+.dag-selected-node > .runtime-execution > summary {
+  overflow: hidden;
+}
 .dag-selected-node > .runtime-execution[open] > summary {
-  background: var(--inspect-selected-surface);
-  color: var(--inspect-selected-ink);
+  background: linear-gradient(112deg, var(--console-base) 14%, var(--inspect-selected-surface));
+  color: var(--console-ink);
   border-end-start-radius: 0;
   border-end-end-radius: 0;
+}
+:root[data-theme="dark"] .dag-selected-node > .runtime-execution[open] > summary {
+  background: linear-gradient(112deg, color-mix(in srgb, var(--inspect-selected-surface), #ffffff 12%), var(--inspect-selected-surface));
+  color: var(--inspect-selected-ink);
 }
 .dag-selected-node > .runtime-execution[open] > summary:hover {
   background: color-mix(in srgb, var(--inspect-selected-surface), var(--inspect-selected-ink) 8%);
@@ -426,15 +858,17 @@
   .dag-selected-node [data-dag-selection-feedback]::after {
     content: "";
     position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    background: currentColor;
+    inset: -12% auto -12% -50%;
+    inline-size: 48%;
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--console-signal) 56%, transparent) 54%, transparent);
     pointer-events: none;
     opacity: 0;
-    animation: dag-selection-settle var(--motion-enter);
+    animation: dag-selection-settle 360ms var(--ease-out);
   }
   @keyframes dag-selection-settle {
-    from { opacity: .18; }
+    from { opacity: .24; transform: translateX(0) skewX(-20deg); }
+    40% { opacity: .72; }
+    to { opacity: 0; transform: translateX(320%) skewX(-20deg); }
   }
 }
 
@@ -543,10 +977,27 @@
 }
 
 @media (forced-colors: active) {
+  .dag-graph-map {
+    background-image: none;
+    box-shadow: none;
+    border-color: CanvasText;
+  }
+  .dag-graph-sweep,
+  .dag-edge-auras,
+  .dag-edge-traces { display: none; }
   .dag-graph-edges {
     forced-color-adjust: none;
     --dag-edge-ink: CanvasText;
     --dag-edge-selected-ink: Highlight;
+  }
+  .dag-graph-map[data-has-selection] .dag-graph-node:not([aria-pressed="true"], [data-related]),
+  .dag-graph-map[data-has-selection] .dag-graph-edges > path:not([data-related]) { opacity: 1; }
+  .dag-graph-wave { box-shadow: none; border: var(--stroke) solid CanvasText; }
+  .dag-graph-node { box-shadow: none; }
+  .runtime-panel .dag-graph-toolbar .button.dag-canvas-open {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonBorder;
   }
   .dag-graph-map:focus-visible { outline-color: Highlight; }
   .dag-graph-node[aria-pressed="true"]:not(:focus-visible),
@@ -554,6 +1005,6 @@
     outline: var(--stroke) dashed Highlight;
     outline-offset: calc(-1 * var(--focus));
   }
-  .dag-graph-map[data-wide] .dag-graph-node[aria-pressed="true"]:focus-visible { outline-color: Highlight; }
+  .dag-graph-node[aria-pressed="true"]:focus-visible { outline-color: Highlight; }
   .dag-selected-node > .runtime-execution[open] > summary { border-block-end: var(--stroke) solid Highlight; }
 }

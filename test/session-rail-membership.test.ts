@@ -237,19 +237,17 @@ for (const [width, locale] of [[1440, "en"], [390, "zh-CN"]] as const) {
     await browser.evaluate(`document.querySelector("#composer").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }))`);
     expect(await browser.evaluate(storage)).toEqual([first.id, second.id]);
     await capture(browser, width, "close-pending");
-    const confirmFailure = async (active = true) => {
+    const confirmFailure = async (message = failedText) => {
       await waitFor(browser, `!(${pending(second.id)}) && [...document.querySelectorAll('[role="status"], [role="alert"]')]
-        .some(node => node.textContent.includes(${JSON.stringify(failedText)}))`);
-      expect(await browser.evaluate(`${query(close(second.id))}?.closest("li").textContent.includes(${JSON.stringify(failedText)})`)).toBe(true);
-      if (active) {
-        expect(await browser.evaluate(`Boolean(${visibleConversation(second.id)}) &&
-          !document.querySelector("#prompt").disabled && document.querySelector("#prompt").value === ${JSON.stringify(draft)}`)).toBe(true);
-      }
+        .some(node => node.textContent.includes(${JSON.stringify(message)}))`);
+      expect(await browser.evaluate(`${query(close(second.id))}?.closest("li").textContent.includes(${JSON.stringify(message)})`)).toBe(true);
+      expect(await browser.evaluate(`Boolean(${visibleConversation(second.id)}) &&
+        !document.querySelector("#prompt").disabled && document.querySelector("#prompt").value === ${JSON.stringify(draft)}`)).toBe(true);
       expect(await browser.evaluate(storage)).toEqual([first.id, second.id]);
       expect(writes).toEqual(expectedWrites);
     };
-    firstClose(Response.json({ error: "Close refused" }, { status: 409 }));
-    await confirmFailure();
+    firstClose(Response.json({ code: "session_busy", error: "Close refused" }, { status: 409 }));
+    await confirmFailure(locale === "en" ? "The turn or queue is still active. Session kept." : "回合或队列仍在运行，会话已保留。");
     expect(await focusOn(browser, close(second.id))).toBe(true);
     await capture(browser, width, "close-refused");
 

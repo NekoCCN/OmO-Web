@@ -190,11 +190,36 @@
       <div class="transcript" id="transcript" tabindex="0" aria-label="对话记录" data-en-aria-label="Conversation transcript">
         <div class="conversation">
           <section id="welcome" class="welcome stack">
-            <h2 data-en="Start a local session">在本机开始一段会话</h2>
-          <p class="muted" id="welcome-copy" data-en="Open a session or choose a directory.">打开会话或选择目录。</p>
-            <div><button type="button" class="button button--primary" id="new-welcome" disabled>
-              <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#new-session"/></svg><span data-en="New session">新会话</span>
-            </button></div>
+            <div class="welcome-instrument" aria-hidden="true">
+              <svg viewBox="0 0 500 390" fill="none" focusable="false">
+                <g class="instrument-cage" stroke="currentColor">
+                  <path d="M249 13v364M23 195h452M116 72l266 246M116 318 382 72" stroke-dasharray="3 8"/>
+                  <circle cx="249" cy="195" r="146"/>
+                  <circle cx="249" cy="195" r="117"/>
+                  <ellipse cx="249" cy="195" rx="188" ry="77" transform="rotate(-24 249 195)"/>
+                  <ellipse cx="249" cy="195" rx="188" ry="77" transform="rotate(24 249 195)"/>
+                  <path d="M49 92h25V67m350 0v25h25m0 206h-25v25m-350 0v-25H49"/>
+                  <path d="M146 111 89 58H26m326 108 62-26h57M133 222l-54 40H32m316 25 54 57h58"/>
+                </g>
+                <g class="instrument-node" fill="currentColor">
+                  <circle cx="111" cy="140" r="4"/><circle cx="383" cy="140" r="5"/><circle cx="113" cy="251" r="3"/>
+                  <circle cx="381" cy="251" r="4"/><circle cx="249" cy="49" r="3"/><circle cx="249" cy="341" r="3"/>
+                </g>
+                <g class="instrument-terminal">
+                  <path class="instrument-back" d="M174 267 149 241V138l26-26h157l26 26v103l-26 26Z"/>
+                  <path class="instrument-face" d="M162 249 137 223V129l25-26h157l25 26v94l-25 26Z"/>
+                  <path class="instrument-inset" d="M157 151h167m-155-24h11m11 0h11m11 0h11"/>
+                  <path class="instrument-glyph" d="m187 174 27 22-27 22m54 0h46"/>
+                </g>
+              </svg>
+            </div>
+            <div class="welcome-foreground">
+              <h2><span data-en="Start a">在本机开始</span> <span data-en="local session">一段会话</span></h2>
+              <p class="muted" id="welcome-copy" data-en="Open a session or choose a directory.">打开会话或选择目录。</p>
+              <div><button type="button" class="button button--primary" id="new-welcome" disabled>
+                <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#new-session"/></svg><span data-en="New session">新会话</span>
+              </button></div>
+            </div>
           </section>
           <section id="inactive-session" class="welcome stack" hidden>
             <h2 id="inactive-title" data-en="Continue this session">继续此会话</h2>
@@ -228,11 +253,21 @@
           </div>
         </div>
       </section>
+      <button id="transcript-latest" type="button" class="button transcript-latest" aria-controls="transcript" hidden>
+        <span aria-hidden="true">↓</span><span data-en="Back to latest">回到最新</span>
+      </button>
       <section class="composer-shell" id="composer-shell" aria-label="消息输入" data-en-aria-label="Message composer" hidden>
         <form id="composer" class="composer stack stack--tight">
           <p id="compose-error" class="notice error small" role="alert" hidden></p>
           <p id="extension-notice" class="notice small" role="status" hidden></p>
           <div id="attachments" class="row attachments" aria-label="待发送图片" data-en-aria-label="Images to send" hidden></div>
+          <p id="activity-row" class="activity sr-only" role="status">
+            <span class="activity-glyph" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor" focusable="false"><use href="/icons.svg#live"/></svg>
+            </span>
+            <span id="activity"></span>
+            <span class="activity-signal" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+          </p>
           <div class="compose-box">
             <label for="prompt" id="prompt-label" class="sr-only" data-en="Message">消息</label>
             <textarea id="prompt" rows="1" placeholder="输入消息…" data-en-placeholder="Type a message…" aria-describedby="composer-hint" aria-autocomplete="list" aria-controls="inline-commands"></textarea>
@@ -266,7 +301,6 @@
           <p id="composer-hint" class="small muted sr-only"></p>
           <div class="row row--between composer-meta">
             <div class="row compose-signals">
-              <p id="activity-row" class="small activity sr-only" role="status"><span class="activity-glyph" aria-hidden="true"></span><span id="activity"></span></p>
               <button id="current-todo" class="button button--quiet" type="button" aria-controls="details-dialog" hidden><span id="current-todo-label"></span></button>
               <p id="context-usage" class="small muted numerical" hidden></p>
               <p id="cache-usage" class="small muted numerical" hidden></p>

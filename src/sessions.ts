@@ -103,13 +103,14 @@ const closeState = z.object({
 });
 const hasActiveTurn = (current: z.infer<typeof closeState>) =>
   current.isStreaming || current.isCompacting || current.isBashRunning || current.runPaused;
-type LiveSession = { readonly route: string; readonly host: Engine["status"]; readonly runtime?: NativeRuntimeBinding;
+type LiveSession = { readonly cwd: string; readonly route: string; readonly host: Engine["status"]; readonly runtime?: NativeRuntimeBinding;
   readonly speed?: StreamSpeed; running: boolean; transcriptRevision?: number; monitors?: MonitorSnapshot;
   monitorEnded?: MonitorEnded[]; shellAge?: BackgroundAge[]; shellRoster?: ShellSnapshot };
 
 export class Sessions {
   readonly #rows = new Map<SessionKey, SavedSession>();
   readonly #live = new Map<SessionKey, LiveSession>();
+  readonly #attaching = new Set<SavedSession>();
   readonly #opening = new Map<SessionKey, Promise<boolean>>();
   readonly #writes = new Map<SessionKey, Promise<unknown>>();
   readonly #releasing = new Set<SessionKey>();
@@ -159,6 +160,12 @@ export class Sessions {
     const cwds = new Set(rows.filter(row => this.#workspaceKeyForRow(row) !== undefined).map(row => row.cwd));
     const keys = new Map(await Promise.all([...cwds].map(async cwd => [cwd, await policy.exact(cwd)] as const)));
     return this.#views(rows.filter(row => keys.get(row.cwd) !== undefined && keys.get(row.cwd) === this.#workspaceKeyForRow(row)));
+  }
+
+  workspaceInUse(path: string, retained: ReadonlySet<string>): boolean {
+    return [...this.#attaching].some(row => row.cwd === path) ||
+      [...this.#live.values()].some(live => live.cwd === path) ||
+      [...this.#rows.values()].some(row => retained.has(row.id) && row.cwd === path);
   }
 
   #views(rows: SavedSession[]): SessionView[] {
@@ -328,7 +335,14 @@ export class Sessions {
 
   async #open(row: SavedSession, opts: { branchNativeId?: string; sourcePath?: string; durableId?: string;
     publishName?: boolean; nativePlaced?: { profileDir: string } } = {}): Promise<WireObject> {
-    if (this.workspaces instanceof WorkspaceAccess && !this.engine.status.online) await this.#requireWorkspace(this.engine.cwd);
+    this.#attaching.add(row);
+    try { return await this.#openNative(row, opts); }
+    finally { this.#attaching.delete(row); }
+  }
+
+  async #openNative(row: SavedSession, opts: { branchNativeId?: string; sourcePath?: string; durableId?: string;
+    publishName?: boolean; nativePlaced?: { profileDir: string } }): Promise<WireObject> {
+    if (this.workspaces instanceof WorkspaceAccess && !this.engine.status.online) await this.workspaces.verifyEngineDirectory(this.engine.cwd);
     await this.#requireRowWorkspace(row);
     // Native-placed (shared) opens omit sessionPath: the runtime generates the
     // journal under the shared profile bucket. All other opens pin the path.
@@ -392,7 +406,7 @@ export class Sessions {
         }
         const header = await readOwnedJournalHeader(generated);
         if (!header || header.version !== 3 || header.sessionId !== durable || header.cwd !== row.cwd) throw invalid();
-        if (released) return this.#open(row, { sourcePath: generated, durableId: durable });
+        if (released) return this.#openNative(row, { sourcePath: generated, durableId: durable });
       } catch (error) {
         if (!released && result.attached !== true && !trackedElsewhere) {
           await this.engine.requestExisting("close_session", { sessionId: route }).catch(() => undefined);
@@ -406,7 +420,7 @@ export class Sessions {
       durableId: bound ?? row.nativeId,
     });
     this.#transcripts.invalidate(row.id);
-    this.#live.set(row.id, { route, host, runtime, speed: new StreamSpeed(initial.isCompacting === true),
+    this.#live.set(row.id, { cwd: row.cwd, route, host, runtime, speed: new StreamSpeed(initial.isCompacting === true),
       running: initial.isStreaming === true });
     if (opts.publishName && !row.autoTitle && initial.sessionName !== row.name) {
       try { await this.engine.requestExisting("set_session_name", { sessionId: route, name: row.name }); }
@@ -471,7 +485,7 @@ export class Sessions {
    * sequential handoff or bookmarked reopen, including after a restart. Probes
    * the engine first so an unstarted or replaced host fails closed. */
   async #requirePrivateHost(code: "resume_unsupported" | "handoff_unsupported") {
-    if (this.workspaces instanceof WorkspaceAccess && !this.engine.status.online) await this.#requireWorkspace(this.engine.cwd);
+    if (this.workspaces instanceof WorkspaceAccess && !this.engine.status.online) await this.workspaces.verifyEngineDirectory(this.engine.cwd);
     try {
       await this.engine.probe();
     } catch (error) {
@@ -675,7 +689,7 @@ export class Sessions {
     }
     if (frame.type === "session_replaced") {
       // A stable route is not proof of a stable native journal.
-      this.#live.set(sessionId, { route: live.route, host: live.host, running: live.running });
+      this.#live.set(sessionId, { cwd: live.cwd, route: live.route, host: live.host, running: live.running });
       this.#transcripts.invalidate(sessionId);
     }
     if (frame.type === "compaction_end" && frame.aborted !== true && frame.success !== false &&

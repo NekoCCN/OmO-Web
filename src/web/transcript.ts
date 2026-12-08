@@ -14,6 +14,26 @@ function parts(content: unknown): readonly unknown[] {
   return typeof content === "string" ? [{ type: "text", text: content }] : list(content);
 }
 
+function lastReplyPart<T>(entries: readonly T[], partOf: (entry: T) => Wire): T | undefined {
+  return entries.findLast(entry => {
+    const part = partOf(entry);
+    return part.type === "toolCall" || (part.type === "text" && Boolean(str(part.text).trim())) ||
+      (part.type === "thinking" && Boolean(str(part.thinking).trim()));
+  });
+}
+
+export function liveReplyPhase(message: Wire): "thinking" | "writing" | undefined {
+  if (!replyCanContinue(message)) return;
+  const tail = lastReplyPart(parts(message.content), object);
+  const type = object(tail).type;
+  return type === "text" ? "writing" : type === "thinking" ? "thinking" : undefined;
+}
+
+function replyCanContinue(message: Wire): boolean {
+  return message.role === "assistant" && !str(message.errorMessage) &&
+    !["error", "aborted", "length"].includes(str(message.stopReason));
+}
+
 const skillInstructions = Symbol("skill instructions");
 
 function messageParts(message: Wire): readonly Wire[] {
@@ -113,7 +133,7 @@ function timeLabel(timestamp: unknown): HTMLElement | undefined {
 type PartView = { readonly part: Wire; readonly node?: HTMLElement };
 type MessageView = {
   readonly node: HTMLElement; readonly body: HTMLElement; readonly header: HTMLElement; readonly speaker: HTMLElement;
-  readonly writing?: HTMLElement;
+  readonly writing?: HTMLElement; readonly replySignal?: HTMLElement;
   readonly time?: HTMLElement; readonly timestamp: unknown; readonly role: string;
   readonly parts: readonly PartView[]; readonly notices: readonly HTMLElement[]; readonly metadata: string;
   readonly downloadBase?: string;
@@ -134,6 +154,7 @@ function renderMessage(message: Wire, live: boolean, renderCall: (part: Wire, in
   const node = before?.node ?? el("article", conversational ? `message message--${role}` : "message");
   const speaker = before?.speaker ?? el("span", "speaker");
   const writing = before?.writing ?? (role === "assistant" ? el("span", "message-writing") : undefined);
+  const replySignal = before?.replySignal ?? (role === "assistant" ? el("span", "reply-signal") : undefined);
   const label = role === "assistant" ? tr("助手", "Assistant")
     : role === "user" ? tr("你", "You") : role === "bashExecution" ? tr("命令输出", "Command output") : tr("会话记录", "Session record");
   if (speaker.textContent !== label) speaker.textContent = label;
@@ -198,7 +219,9 @@ function renderMessage(message: Wire, live: boolean, renderCall: (part: Wire, in
   node.classList.toggle("message--tool-only", toolOnly);
   if (toolOnly) header.remove();
   else if (header.parentNode !== node) node.prepend(header);
-  const writingHidden = !live || toolOnly || Boolean(error) || stop === "error" || stop === "aborted" || stop === "length";
+  const tail = lastReplyPart(rendered, entry => entry.part);
+  const active = live && !toolOnly && replyCanContinue(message);
+  const writingHidden = !active || tail?.part.type !== "text";
   if (writing && writing.hidden !== writingHidden) {
     if (writingHidden) {
       writingVisibility.unobserve(writing);
@@ -208,10 +231,22 @@ function renderMessage(message: Wire, live: boolean, renderCall: (part: Wire, in
     if (!writingHidden) writingVisibility.observe(writing);
   }
   const content = (toolOnly ? rendered.filter(({ part }) => part.type === "toolCall") : rendered).flatMap(part => part.node ?? []);
-  // Only the live tail keeps its progress dot; earlier thinking records are
-  // history and stop animating as soon as a newer message takes the tail.
-  for (const record of node.querySelectorAll("details[data-thinking]")) {
-    record.toggleAttribute("data-thinking-live", live);
+  for (const entry of rendered) {
+    if (entry.part.type === "thinking") entry.node?.toggleAttribute("data-thinking-live", active && entry === tail);
+    if (entry.part.type === "text") entry.node?.toggleAttribute("data-reply-live", !writingHidden && entry === tail);
+  }
+  if (replySignal) {
+    if (!before) replySignal.setAttribute("aria-hidden", "true");
+    if (writingHidden) {
+      if (replySignal.parentNode) {
+        writingVisibility.unobserve(replySignal);
+        replySignal.removeAttribute("data-in-view");
+        replySignal.remove();
+      }
+    } else {
+      if (!replySignal.parentNode) writingVisibility.observe(replySignal);
+      content.push(replySignal);
+    }
   }
   const kept = new Set(content);
   for (const old of before?.parts ?? []) if (old.node?.parentNode === body && !kept.has(old.node)) old.node.remove();
@@ -221,7 +256,7 @@ function renderMessage(message: Wire, live: boolean, renderCall: (part: Wire, in
     if (current !== next) body.insertBefore(current, next);
     next = current.nextElementSibling;
   }
-  return { node, body, header, speaker, writing, time, timestamp: message.timestamp, role, parts: rendered, notices, metadata, downloadBase };
+  return { node, body, header, speaker, writing, replySignal, time, timestamp: message.timestamp, role, parts: rendered, notices, metadata, downloadBase };
 }
 
 type Row = { readonly key: string; readonly message?: Wire; readonly tool?: ToolTrace; readonly live?: boolean; readonly hasCalls?: boolean };
@@ -230,6 +265,7 @@ type RenderInput = {
   readonly entries: readonly TranscriptEntry[]; readonly liveKey: string; readonly tools: ReadonlyMap<string, ToolTrace>;
   readonly history?: HistoryRender;
   readonly sessionId?: string;
+  readonly animateReply: boolean;
 };
 type ContentView = {
   readonly key: string; readonly node: HTMLElement; readonly output: HTMLElement;
@@ -275,11 +311,39 @@ export class Transcript {
   private displayed?: readonly TranscriptEntry[];
   private indexed?: readonly TranscriptEntry[];
   private indexedLength = 0;
+  private lastEntry?: TranscriptEntry;
+  private hasNewContent = false;
 
   constructor(private readonly root: HTMLElement, private readonly scroller: HTMLElement, private readonly empty: HTMLElement,
-    private readonly followTail = true, private readonly downloadKind?: SessionDownloadKind) {
+    private readonly followTail = true, private readonly downloadKind?: SessionDownloadKind,
+    private readonly latestButton?: HTMLButtonElement) {
     this.status.setAttribute("role", "status");
     this.olderError.setAttribute("role", "status");
+    latestButton?.addEventListener("click", () => this.jumpToLatest());
+    if (latestButton) this.scroller.addEventListener("scroll", () => {
+      if (this.nearEnd()) this.clearNewContent();
+    }, { passive: true });
+  }
+
+  private nearEnd(): boolean {
+    const { scrollHeight, clientHeight, scrollTop } = this.scroller;
+    return scrollHeight - clientHeight - scrollTop < 72;
+  }
+
+  private clearNewContent(): void {
+    this.hasNewContent = false;
+    if (!this.latestButton || this.latestButton.hidden) return;
+    if (document.activeElement === this.latestButton) this.scroller.focus({ preventScroll: true });
+    this.latestButton.hidden = true;
+  }
+
+  private jumpToLatest(): void {
+    this.clearNewContent();
+    this.forceBottom = true;
+    this.flush();
+    if (!matchMedia("(prefers-reduced-motion: reduce), (forced-colors: active)").matches) {
+      this.root.lastElementChild?.animate([{ opacity: .74 }, { opacity: 1 }], { duration: 240 });
+    }
   }
 
   reset(): void {
@@ -287,6 +351,8 @@ export class Transcript {
     this.frame = undefined;
     this.latest = this.displayed = this.indexed = undefined;
     this.first = undefined;
+    this.lastEntry = undefined;
+    this.clearNewContent();
     this.forceBottom = false;
     this.prepended = undefined;
     this.limit = pageSize;
@@ -304,8 +370,8 @@ export class Transcript {
   }
 
   render(entries: readonly TranscriptEntry[], liveKey: string, tools: ReadonlyMap<string, ToolTrace>, forceBottom = false,
-    history?: HistoryRender, prepended?: number, sessionId?: string): void {
-    this.latest = { entries, liveKey, tools, history, sessionId };
+    history?: HistoryRender, prepended?: number, sessionId?: string, animateReply = true): void {
+    this.latest = { entries, liveKey, tools, history, sessionId, animateReply };
     this.forceBottom ||= forceBottom;
     if (prepended !== undefined) this.prepended = (this.prepended ?? 0) + prepended;
     this.frame ??= requestAnimationFrame(() => {
@@ -341,21 +407,22 @@ export class Transcript {
     if (!this.latest || (expandLocal && !this.start)) return;
     if (this.frame !== undefined) cancelAnimationFrame(this.frame);
     this.frame = undefined;
-    const { entries, liveKey, tools, history, sessionId } = this.latest;
+    const { entries, liveKey, tools, history, sessionId, animateReply } = this.latest;
     const downloadBase = this.downloadKind && sessionId ? sessionDownloadBase(this.downloadKind, sessionId) : undefined;
     const attachmentSessionId = this.downloadKind === "web" ? sessionId : undefined;
     const prepended = this.prepended;
     this.prepended = undefined;
     const expand = expandLocal || prepended !== undefined;
-    const { scrollTop, scrollHeight, clientHeight } = this.scroller;
     const active = document.activeElement;
     const rowFocus = active instanceof HTMLElement && this.root.contains(active)
       && active.closest(".tool-details, .tool-group, .tool-attachment, .transcript-content, .skill-instructions, .prose") ? active : undefined;
     const toolFocus = rowFocus?.matches(".tool-group-summary")
       ? rowFocus.parentElement?.querySelector<HTMLElement>(".tool-summary")
       : rowFocus?.querySelector<HTMLElement>(".tool-summary");
-    const nearEnd = scrollHeight - clientHeight - scrollTop < 72;
-    const follow = this.forceBottom || (this.followTail && nearEnd && !rowFocus && active !== this.older);
+    const tailEntry = entries.at(-1);
+    const appended = this.lastEntry && tailEntry && (tailEntry.key !== this.lastEntry.key || tailEntry.message !== this.lastEntry.message);
+    this.lastEntry = tailEntry;
+    const follow = this.forceBottom || (this.followTail && this.nearEnd() && !rowFocus && active !== this.older);
     this.forceBottom = false;
     const afterControls = this.olderError.nextElementSibling;
     const boundary = expand && afterControls instanceof HTMLElement ? afterControls : undefined;
@@ -412,7 +479,7 @@ export class Transcript {
             if (!callParts.has(id)) callParts.set(id, part);
           }
         }
-        rows.push({ ...entry, live: entry.key === liveKey, hasCalls });
+        rows.push({ ...entry, live: animateReply && entry.key === liveKey, hasCalls });
       }
     }
     for (let index = Math.max(0, this.start - entries.length); index < dangling.length; index++) rows.push(dangling[index]);
@@ -563,6 +630,13 @@ export class Transcript {
         this.scroller.scrollTop += anchor.getBoundingClientRect().top - previousTop;
       } else if (moveFocus && this.older.hidden) this.scroller.focus({ preventScroll: true });
     } else if (follow) this.scroller.scrollTop = this.scroller.scrollHeight;
+    if (this.latestButton) {
+      if (follow || this.nearEnd() || !total) this.clearNewContent();
+      else if (!expand && appended && !this.hasNewContent) {
+        this.hasNewContent = true;
+        this.latestButton.hidden = false;
+      }
+    }
     if (!expand && active === this.older && this.older.hidden) this.scroller.focus({ preventScroll: true });
   }
 

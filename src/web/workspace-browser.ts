@@ -6,10 +6,39 @@ import { tr } from "./locale.ts";
 
 type Platform = "posix" | "win32";
 type Purpose = "workspace" | "browse";
+type RevealDirection = "child" | "parent";
 type Operation = { readonly kind: "browse" | "prepare" | "apply" | "folder" | "remove"; readonly controller: AbortController };
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const isTimeout = (error: unknown): boolean => error instanceof DOMException && error.name === "TimeoutError";
+
+function isDescendantPath(ancestor: string, target: string, kind: Platform | undefined): boolean {
+  if (!ancestor || !target || ancestor === target) return false;
+  if (kind === "win32") {
+    const base = ancestor.toLowerCase();
+    const candidate = target.toLowerCase();
+    if (base === candidate) return false;
+    const prefix = base.endsWith("\\") || base.endsWith("/") ? base : `${base}\\`;
+    return candidate.startsWith(prefix);
+  }
+  const prefix = ancestor.endsWith("/") ? ancestor : `${ancestor}/`;
+  return target.startsWith(prefix);
+}
+
+function revealDirection(previous: string, next: string, kind: Platform | undefined): RevealDirection | undefined {
+  if (isDescendantPath(previous, next, kind)) return "child";
+  if (isDescendantPath(next, previous, kind)) return "parent";
+  return undefined;
+}
+
+export function workspaceRemovalError(error: unknown): string {
+  if (isTimeout(error)) return tr("移除超时，请重试。", "Removal timed out. Try again.");
+  if (error instanceof RequestError) {
+    if (error.code === "workspace_in_use") return tr("请先从侧栏移除该文件夹的会话。", "Remove this folder’s sessions from the sidebar first.");
+    if (error.code === "workspace_refused") return tr("此文件夹已不可用。", "This folder is no longer available.");
+  }
+  return tr("无法移除文件夹，请重试。", "Couldn't remove the folder. Try again.");
+}
 
 export function workspacePaths(value: unknown): string[] {
   return Array.isArray(value) ? [...new Set(value.filter((path): path is string => typeof path === "string" && Boolean(path)))] : [];
@@ -20,7 +49,7 @@ export function workspaceBrowser(
   scope: () => { readonly roots: readonly string[]; readonly selected: string },
   onSelect: (path: string, roots: readonly string[], fromSidebar: boolean) => void,
   restoreFocus: () => void,
-  onRemove: (path: string, roots: readonly string[]) => void,
+  onRemove: (path: string) => void,
 ) {
   const launch = byId("workspace-browser-button", HTMLButtonElement);
   const modal = byId("workspace-browser-dialog", HTMLDialogElement);
@@ -47,6 +76,7 @@ export function workspaceBrowser(
   let parent = "";
   let restore: (() => void) | undefined;
   let listed = "";
+  let steadyStatus = "";
 
   function message(text = "", error = false): void {
     feedback.classList.toggle("error", error);
@@ -60,7 +90,6 @@ export function workspaceBrowser(
       if (error.code === "invalid_folder_name") return tr("请输入单个文件夹名称，不能包含斜杠。", "Enter one folder name without slashes.");
       if (error.code === "folder_no_space") return tr("空间不足，无法创建文件夹。", "Not enough space to create the folder.");
       if (error.code === "folder_denied") return tr("无法在此目录创建文件夹。", "Can't create a folder here.");
-      if (error.code === "workspace_in_use") return tr("此目录仍有会话，请先关闭会话。", "Sessions still use this folder. Close them first.");
       if (error.code === "workspace_refused") return tr("此目录已不可用。", "That folder is no longer available.");
     }
     return tr("操作失败，请重试。", "That didn't work. Try again.");
@@ -68,20 +97,60 @@ export function workspaceBrowser(
 
   const naming = () => !folderForm.hidden;
 
+  function syncRootsValue(): void {
+    roots.value = listed && scope().roots.includes(listed) ? listed : "";
+  }
+
+  function clearReveal(): void {
+    delete current.dataset.reveal;
+    delete entries.dataset.reveal;
+  }
+
+  function applyReveal(direction: RevealDirection | undefined): void {
+    clearReveal();
+    if (!direction) return;
+    // Flush style on the reused path banner so consecutive same-direction hops re-trigger.
+    void current.offsetWidth;
+    current.dataset.reveal = direction;
+    entries.dataset.reveal = direction;
+  }
+
   function render(): void {
     const applying = operation?.kind === "apply";
-    const busy = applying || operation?.kind === "prepare";
+    const mutating = applying || operation?.kind === "folder" || operation?.kind === "remove";
+    const preparing = operation?.kind === "prepare";
+    const browsing = operation?.kind === "browse";
+    const busy = mutating || preparing;
+    const pending = busy || browsing;
+    const focused = document.activeElement;
+    // Move keyboard focus before disabling the active control so it stays inside the dialog.
+    if (
+      (pending && entries.contains(focused)) ||
+      (busy && (focused === up || focused === openDir || focused === use || (mutating && focused === roots)))
+    ) {
+      if (!current.hidden) current.focus({ preventScroll: true });
+      else input.focus({ preventScroll: true });
+    }
     use.disabled = !input.value || busy;
     openDir.disabled = !input.value || busy;
-    roots.disabled = busy;
+    roots.disabled = mutating;
     up.disabled = !parent || busy;
     input.readOnly = applying;
-    folderCreate.disabled = busy;
-    folderName.disabled = busy;
+    folderCreate.disabled = pending;
+    folderName.disabled = pending;
     // Creating needs a listing of the exact directory; removing needs an
     // authorized root, and the server re-checks that nothing is open there.
     newFolder.hidden = !listed || busy || naming();
+    newFolder.disabled = pending;
     removeFolder.hidden = !listed || busy || naming() || !scope().roots.includes(listed);
+    removeFolder.disabled = pending;
+    for (const control of entries.querySelectorAll<HTMLButtonElement>("button.workspace-entry")) {
+      control.disabled = pending;
+    }
+    const retaining = Boolean(listed) && pending;
+    entries.toggleAttribute("data-pending", retaining);
+    current.toggleAttribute("data-pending", retaining);
+    entries.setAttribute("aria-busy", String(pending));
     close.setAttribute("aria-disabled", String(applying));
   }
 
@@ -127,11 +196,14 @@ export function workspaceBrowser(
     }
   }
 
-  function resetListing(target = ""): void {
+  function resetListing(): void {
     parent = "";
     listed = "";
-    current.textContent = target;
-    current.hidden = !target;
+    steadyStatus = "";
+    clearReveal();
+    current.textContent = "";
+    current.hidden = true;
+    status.textContent = "";
     entries.replaceChildren();
     entries.hidden = true;
     if (naming()) stopNaming();
@@ -139,11 +211,18 @@ export function workspaceBrowser(
   function paint(data: Wire, created?: string): void {
     const canonical = str(data.path);
     if (!canonical || !Array.isArray(data.entries)) throw new Error("Invalid browse response");
+    const previousListed = listed;
+    const direction = created === undefined ? revealDirection(previousListed, canonical, platform) : undefined;
+    if (created === undefined && canonical !== previousListed && naming()) {
+      folderForm.hidden = true;
+      folderName.value = "";
+    }
     parent = str(data.parent);
     listed = canonical;
     current.textContent = canonical;
+    current.hidden = false;
     input.value = canonical;
-    roots.value = scope().roots.includes(canonical) ? canonical : "";
+    syncRootsValue();
     entries.replaceChildren();
     for (const item of data.entries) {
       const { name, path: destination, kind } = object(item);
@@ -151,7 +230,7 @@ export function workspaceBrowser(
       if (kind !== "directory" && kind !== "file") continue;
       const row = el("li");
       const control = kind === "directory"
-        ? button("", () => browse(destination), "button--quiet workspace-entry")
+        ? button("", () => { if (!operation) browse(destination); }, "button--quiet workspace-entry")
         : el("div", "workspace-entry");
       if (created !== undefined && destination === created) row.dataset.created = "";
       control.append(el("bdi", "break", name), el("span", "small muted", kind === "directory" ? tr("目录 ›", "Folder ›") : tr("文件", "File")));
@@ -159,13 +238,16 @@ export function workspaceBrowser(
       entries.append(row);
     }
     entries.hidden = !entries.childElementCount;
-    status.textContent = data.truncated === true ? tr("仅显示部分条目。", "Showing some entries.")
+    if (canonical !== previousListed) entries.scrollTop = 0;
+    steadyStatus = data.truncated === true ? tr("仅显示部分条目。", "Showing some entries.")
       : entries.hidden ? tr("空目录。", "Empty directory.") : "";
+    status.textContent = steadyStatus;
+    applyReveal(direction);
     render();
   }
 
   function startNaming(): void {
-    if (!listed) return;
+    if (!listed || operation) return;
     message();
     folderForm.hidden = false;
     folderName.value = "";
@@ -180,20 +262,16 @@ export function workspaceBrowser(
     render();
   }
   function browse(path: string, focusPath = true): void {
-    if (!path || (operation && operation.kind !== "browse") || !modal.open) return;
-    input.value = path;
-    // Move keyboard focus before removing the selected directory button.
-    if (focusPath) {
-      current.textContent = path;
-      current.hidden = false;
-      current.focus({ preventScroll: true });
-    }
-    resetListing(path);
+    if (!path || (operation && operation.kind !== "browse" && operation.kind !== "prepare") || !modal.open) return;
+    clearReveal();
     message();
     status.textContent = tr("正在读取目录…", "Reading directory…");
-    void request("browse", "browse", { path }, data => paint(data), error => {
-      status.textContent = "";
-      roots.value = "";
+    void request("browse", "browse", { path }, data => {
+      paint(data);
+      if (focusPath && modal.open && !current.hidden) current.focus({ preventScroll: true });
+    }, error => {
+      status.textContent = steadyStatus;
+      syncRootsValue();
       message(isTimeout(error) ? tr("读取超时，请重试。", "Read timed out. Try again.")
         : tr("无法读取目录，请核对路径。", "Couldn't read the directory. Check the path."), true);
     });
@@ -203,7 +281,7 @@ export function workspaceBrowser(
     if (!listed || operation) return;
     folderCreate.disabled = true;
     message(tr("正在创建…", "Creating…"));
-    void request("prepare", "folder", { path: listed, name: folderName.value.trim() }, data => {
+    void request("folder", "folder", { path: listed, name: folderName.value.trim() }, data => {
       folderForm.hidden = true;
       folderName.value = "";
       paint(data, str(data.created));
@@ -222,12 +300,12 @@ export function workspaceBrowser(
   function removeCurrent(): void {
     if (!listed || operation || !scope().roots.includes(listed)) return;
     message(tr("正在移除…", "Removing…"));
-    void request("prepare", "remove", { path: listed }, data => {
+    void request("remove", "remove", { path: listed }, data => {
       const removed = str(data.path);
       if (!removed) throw new Error("Invalid folder receipt");
       parent = "";
       resetListing();
-      onRemove(removed, workspacePaths(data.workspaces));
+      onRemove(removed);
       setRoots();
       message(tr("已从工作区移除，目录内容未改动。", "Removed from workspaces. The folder itself is unchanged."));
       // The removed row and its button are gone, so move focus to the path
@@ -238,7 +316,7 @@ export function workspaceBrowser(
       render();
     }, error => {
       render();
-      message(folderError(error), true);
+      message(workspaceRemovalError(error), true);
     });
   }
 
@@ -252,12 +330,17 @@ export function workspaceBrowser(
     onSelect(path, allowed, fromSidebar);
   }
 
-  function openDirectory(path: string, purpose: Purpose = "workspace"): void {    if (!path || (operation && operation.kind !== "browse")) return;
-    if (operation?.kind === "browse") status.textContent = "";
+  function openDirectory(path: string, purpose: Purpose = "workspace"): void {
+    if (!path || (operation && operation.kind !== "browse" && operation.kind !== "prepare")) return;
+    if (operation?.kind === "browse") status.textContent = steadyStatus;
     message(tr("打开目录…", "Opening directory…"));
-    const failed = (error: unknown) => message(
-      isTimeout(error) ? tr("打开超时，请重试。", "Opening timed out. Try again.")
-        : tr("无法打开目录，请核对路径。", "Couldn't open directory. Check the path."), true);
+    const failed = (error: unknown) => {
+      status.textContent = steadyStatus;
+      syncRootsValue();
+      message(
+        isTimeout(error) ? tr("打开超时，请重试。", "Opening timed out. Try again.")
+          : tr("无法打开目录，请核对路径。", "Couldn't open directory. Check the path."), true);
+    };
     void request("prepare", "prepare", { path, purpose }, data => {
       const canonical = str(data.path);
       if (!canonical) throw new Error("Invalid directory receipt");
@@ -307,8 +390,9 @@ export function workspaceBrowser(
     setRoots();
     roots.value = start;
     input.value = start;
-    status.textContent = start ? "" : tr("暂无可用目录，可输入绝对路径。", "No available directories. Enter an absolute path.");
     resetListing();
+    steadyStatus = start ? "" : tr("暂无可用目录，可输入绝对路径。", "No available directories. Enter an absolute path.");
+    status.textContent = steadyStatus;
     render();
     modal.showModal();
     if (start) browse(start, false);
@@ -323,8 +407,9 @@ export function workspaceBrowser(
   use.addEventListener("click", () => openDirectory(input.value));
   input.addEventListener("input", () => {
     if (operation?.kind === "browse" || operation?.kind === "prepare") {
-      if (operation.kind === "browse") status.textContent = "";
       abort();
+      status.textContent = steadyStatus;
+      syncRootsValue();
     }
     message();
     render();
@@ -349,6 +434,7 @@ export function workspaceBrowser(
     abort();
     message();
     resetListing();
+    render();
     const onDismiss = restore ?? restoreFocus;
     restore = undefined;
     if (!document.querySelector("dialog:modal")) onDismiss?.();
@@ -372,7 +458,7 @@ export function workspaceBrowser(
         if (!invalidated) return;
         abort();
         resetListing();
-        status.textContent = "";
+        render();
         message(tr("连接已变更，请重新选择目录。", "Connection changed. Choose the directory again."), true);
         input.focus();
       }

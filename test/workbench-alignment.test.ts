@@ -285,6 +285,9 @@ for (const [width, height] of [[320, 420], [390, 420], [390, 844]] as const) {
       await tap("#details-button");
       await visible(browser, "#runtime-metrics .metric-highlights");
       await captureAlignment(browser, `inspector-${width}x${height}`);
+      expect(await browser.evaluate(`Array.from(document.querySelectorAll(".metric-tile meter"), meter =>
+        [meter.closest(".metric-tile").dataset.tone, Math.round(meter.value * 10000), meter.inert])`))
+        .toEqual([["context", 2711, true], ["cache", 6400, true]]);
       const measure = () => browser.evaluate<{ header: number; rows: number; touch: boolean; fits: boolean }>(`(() => {
         const pane = document.querySelector("#details-dialog").getBoundingClientRect();
         const scroller = document.querySelector("#details-scroll").getBoundingClientRect();
@@ -763,14 +766,31 @@ browserTest("long localized desktop actions cannot displace the one-line session
 for (const [width, height, minimum] of [[320, 640, 360], [1100, 540, 330]] as const) {
   browserTest(`the settled ${width}×${height} workbench gives the conversation enough vertical room`, async () => {
     await workbench(width, height, async browser => {
-      const layout = await browser.evaluate<{ transcript: number; send: number; overflow: number }>(`({
+      const layout = await browser.evaluate<{ transcript: number; send: number; overflow: number; pageHeight: number; viewport: number; footerBottom: number }>(`({
         transcript: document.querySelector("#transcript").getBoundingClientRect().height,
         send: document.querySelector("#send").getBoundingClientRect().height,
-        overflow: document.documentElement.scrollWidth - innerWidth
+        overflow: document.documentElement.scrollWidth - innerWidth,
+        pageHeight: document.documentElement.scrollHeight,
+        viewport: innerHeight,
+        footerBottom: Math.max(...Array.from(document.querySelectorAll(".sidebar-footer > :not([hidden])"), el => el.getBoundingClientRect().bottom))
       })`);
       expect(layout.transcript).toBeGreaterThanOrEqual(minimum);
       expect(layout.send).toBeGreaterThanOrEqual(width <= 760 ? 44 : 24);
-      expect(layout.overflow).toBe(0);
+      expect(layout.overflow, JSON.stringify(layout)).toBe(0);
+      if (width > 760) {
+        const opening = await browser.evaluate<{ page: number; footer: number; viewport: number }>(`(() => {
+          const footer = document.querySelector(".sidebar-footer");
+          const effects = footer.getAnimations({subtree:true});
+          for (const effect of effects) {
+            effect.pause();
+            effect.currentTime = effect.effect.getTiming().delay;
+          }
+          return { page: document.documentElement.scrollHeight, viewport: innerHeight,
+            footer: Math.max(...Array.from(footer.querySelectorAll(":scope > :not([hidden])"), el => el.getBoundingClientRect().bottom)) };
+        })()`);
+        expect(opening.page, JSON.stringify(opening)).toBe(opening.viewport);
+        expect(opening.footer).toBeLessThanOrEqual(opening.viewport);
+      }
     });
   });
 }
