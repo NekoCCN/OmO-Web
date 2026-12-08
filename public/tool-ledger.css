@@ -401,23 +401,25 @@
   }
   .tool-details[data-state="error"]:not(.tool-group *) > .tool-summary { color: var(--error); }
   .message--tool:not(.tool-group *) > .tool-details[data-state="running"] { position: relative; }
-  /* Paint on top of the card's reserved edge, outside the disclosure target. */
+  .message--tool:not(.tool-group *) > .tool-details[data-state="running"] > .tool-summary { position: relative; z-index: 1; }
   .message--tool:not(.tool-group *) > .tool-details[data-state="running"]::after {
     content: "";
     position: absolute;
     pointer-events: none;
-    inset: 0 var(--s1);
+    inset: 0;
     border-radius: inherit;
-    background:
-      linear-gradient(117deg, transparent 22%, currentColor 54%, transparent 81%),
-      repeating-linear-gradient(90deg, transparent 0 var(--s5), currentColor var(--s5) calc(var(--s5) + var(--stroke)));
     color: var(--accent);
-    animation: tool-running-rail 1450ms var(--ease-in-out) infinite alternate;
+    background: radial-gradient(ellipse at 86% 50%, currentColor 3%, transparent 65%);
+    clip-path: inset(0 round var(--r1));
+    mask-image: radial-gradient(ellipse at 84% 50%, black 17%, transparent 86%);
+    transform-origin: 86% center;
+    animation: tool-running-diffusion 1850ms var(--ease-out) infinite;
   }
-  @keyframes tool-running-rail {
-    from { opacity: .14; clip-path: inset(0 68% 0 0); }
-    50% { opacity: .22; }
-    to { opacity: .14; clip-path: inset(0 0 0 68%); }
+  @keyframes tool-running-diffusion {
+    0% { opacity: 0; transform: scaleX(.33); }
+    24% { opacity: .29; }
+    66% { opacity: .16; }
+    100% { opacity: 0; transform: scaleX(1); }
   }
 
   /* The card preview settles when the receipt first appears; the summary keeps

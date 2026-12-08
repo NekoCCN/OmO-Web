@@ -1,10 +1,12 @@
 import { expect, onTestFinished, spyOn, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { link, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sessionDirName } from "../src/cli-history.ts";
 import { startApp } from "../src/server.ts";
+import { addRpcHostRegistration } from "./terminal-socket-fixture.ts";
 
 const overview = "/api/session-overview";
 const engine = fileURLToPath(new URL("./session-handoff-engine-fixture.ts", import.meta.url));
@@ -136,6 +138,57 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
     const evidence = process.env.OMO_OVERVIEW_EVIDENCE;
     if (evidence) await Bun.write(join(evidence, "overview-mobile.png"), await browser.screenshot());
   }, 30000);
+
+test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "function")(
+  "overview keeps a parked session red with its reason and removes only the idle row", async () => {
+    const f = await fixture();
+    const parked = await f.seed(f.workspace, "Parked for restore");
+    const idle = await f.seed(f.workspace, "Idle journal");
+    const rpc = await addRpcHostRegistration(f.profile);
+    await rm(rpc.pointer);
+    await rm(rpc.generationDir, { recursive: true });
+    const records = join(rpc.registryDir, "handover-parked");
+    await mkdir(join(rpc.registryDir, "reservations"), { mode: 0o700 });
+    await mkdir(records, { mode: 0o700 });
+    const key = createHash("sha256").update(parked.path).digest("hex").slice(0, 16);
+    await writeFile(join(records, `${key}.json`), JSON.stringify({ sessionPath: parked.path, retainOnDisconnect: true }), { mode: 0o600 });
+
+    await using browser = new Bun.WebView({ backend: { type: "chrome", path: chrome ?? undefined, url: false }, width: 390, height: 640 });
+    await browser.navigate("about:blank");
+    await browser.cdp("Page.addScriptToEvaluateOnNewDocument", { source: 'localStorage.setItem("omo-web-language", "en");' });
+    await browser.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    await browser.navigate(f.origin);
+    const wait = (condition: string) => browser.evaluate(`new Promise((ok, fail) => {
+      const timeout = setTimeout(() => fail(Error(${JSON.stringify(condition)})), 5000);
+      function ready() {
+        if (!(${condition})) return requestAnimationFrame(ready);
+        clearTimeout(timeout); ok(true);
+      }
+      ready();
+    })`);
+    await wait('document.querySelector("#connection")?.dataset.state === "online"');
+    await browser.click("#open-navigation");
+    await browser.click("#session-overview-button");
+    await wait('!!document.querySelector(".session-overview-folder")');
+    await browser.click(".session-overview-folder");
+    await wait('document.querySelectorAll("#session-overview-tree input:enabled").length === 2');
+    await browser.click('input[aria-label="Parked for restore"]');
+    await browser.click('input[aria-label="Idle journal"]');
+    await browser.click("#session-overview-delete");
+    await browser.click("#session-overview-apply");
+
+    await wait('!!document.querySelector("#session-overview-tree [data-delete-failed]") && !document.querySelector(\'input[aria-label="Idle journal"]\')');
+    const status = `(() => {
+      const row = document.querySelector("#session-overview-tree [data-delete-failed]");
+      const check = row.querySelector("input");
+      return [check.getAttribute("aria-label"), document.getElementById(check.getAttribute("aria-describedby")).textContent];
+    })()`;
+    expect(await browser.evaluate(status)).toEqual(["Parked for restore", "Native has a pending restore record. Not deleted."]);
+    expect(await readFile(parked.path)).toEqual(parked.bytes);
+    expect(await Bun.file(idle.path).exists()).toBe(false);
+    const evidence = process.env.OMO_OVERVIEW_EVIDENCE;
+    if (evidence) await Bun.write(join(evidence, "overview-parked-mobile.png"), await browser.screenshot());
+  }, 30_000);
 
 test("paginates exact profile groups and lazily pages their session summaries without adding workspaces", async () => {
   const f = await fixture();

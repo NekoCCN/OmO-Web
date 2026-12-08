@@ -3,6 +3,7 @@ import type { Wire } from "./dom.ts";
 import type { TaskExecution } from "./dag-readout.ts";
 import { createTaskOutput } from "./task-output.ts";
 import { tr } from "./locale.ts";
+import { knownActivityState } from "./native-activity.ts";
 
 export function floatingTaskReader(dialog: HTMLDialogElement, elements: {
   readonly title: HTMLElement; readonly model: HTMLElement; readonly state: HTMLElement;
@@ -11,9 +12,10 @@ export function floatingTaskReader(dialog: HTMLDialogElement, elements: {
   const { title, model, state, host, closeButton } = elements;
   const output = createTaskOutput();
   let selected: { key: string; trigger: HTMLButtonElement } | undefined;
+  let observedStatus: string | undefined;
   function facts(task?: TaskExecution, status = "") {
-    state.textContent = status;
-    state.hidden = !status;
+    state.textContent = observedStatus ?? status;
+    state.hidden = !state.textContent;
     model.textContent = task?.effectiveModel
       ? [task.effectiveModel, task.reasoning].filter(Boolean).join(" · ")
       : task?.configuredModel ? `${tr("请求", "Requested")}: ${task.configuredModel}` : "";
@@ -22,9 +24,12 @@ export function floatingTaskReader(dialog: HTMLDialogElement, elements: {
   function close(restore = false) {
     const previous = selected;
     selected = undefined;
+    observedStatus = undefined;
     output.reset();
     title.textContent = "";
     facts();
+    delete dialog.dataset.taskState;
+    delete dialog.dataset.taskArrival;
     if (dialog.open) dialog.close();
     if (!restore || !previous) return;
     const { key, trigger } = previous;
@@ -36,6 +41,19 @@ export function floatingTaskReader(dialog: HTMLDialogElement, elements: {
   dialog.addEventListener("cancel", event => { event.preventDefault(); close(true); });
   return {
     close,
+    updateState(read: (key: string) => string | undefined) {
+      if (!selected) return;
+      const next = read(selected.key);
+      if (next === dialog.dataset.taskState) return;
+      const previous = dialog.dataset.taskState;
+      delete dialog.dataset.taskArrival;
+      if (!next) { delete dialog.dataset.taskState; return; }
+      dialog.dataset.taskState = next;
+      observedStatus = knownActivityState(next);
+      if (observedStatus) { state.textContent = observedStatus; state.hidden = false; }
+      if (previous === "running" && next === "completed") dialog.dataset.taskArrival = "done";
+      if (previous === "running" && (next === "failed" || next === "error" || next === "lost")) dialog.dataset.taskArrival = "failed";
+    },
     dismiss() {
       if (!dialog.open) return false;
       close(dialog.contains(document.activeElement));
@@ -52,6 +70,8 @@ export function floatingTaskReader(dialog: HTMLDialogElement, elements: {
       close();
       selected = { key, trigger };
       const summary = trigger.closest(".task-run")?.querySelector("summary");
+      const stage = summary?.querySelector<HTMLElement>(".execution-state")?.dataset.state;
+      if (stage) dialog.dataset.taskState = stage;
       title.textContent = task.title || summary?.querySelector(".execution-heading strong")?.textContent || tr("子代理", "Subagent");
       facts(task, summary?.querySelector(".execution-state")?.textContent);
       dialog.toggleAttribute("data-keyboard-open", keyboard);

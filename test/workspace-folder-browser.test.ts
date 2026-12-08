@@ -146,12 +146,11 @@ browserTest("delayed, superseded, and failing directory browses retain the last 
   const slowChild = join(root, "slow-child");
   const fastChild = join(root, "fast-child");
   const goneChild = join(root, "gone-child");
+  await Promise.all([mkdir(root), mkdir(otherRoot)]);
   await Promise.all([
-    mkdir(root),
-    mkdir(otherRoot),
-    mkdir(slowChild, { recursive: true }),
-    mkdir(fastChild, { recursive: true }),
-    mkdir(goneChild, { recursive: true }),
+    mkdir(slowChild),
+    mkdir(fastChild),
+    mkdir(goneChild),
   ]);
   await Promise.all([
     writeFile(join(root, "root-note.txt"), "root"),

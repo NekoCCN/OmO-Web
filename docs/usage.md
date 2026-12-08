@@ -6,6 +6,8 @@
 
 ## 启动方式
 
+Windows 和 Linux 使用 npm 安装后，可用 `omo-web service register` 注册当前用户的后台服务。配置重读、保活、启停与升级见[用户服务管理](service.md)。
+
 需要 Bun 1.3+（安装见 https://bun.sh）。运行会话还需要已安装并配置模型凭据的 [OmO Native](https://github.com/code-yeongyu/oh-my-openagent)。Linux 上已实测 OmO **5.1.83**（Senpi **2026.11.23**）。这里的 `omo` 是 Native CLI，不是旧版 OpenCode 插件。Windows 的文件浏览与目录授权单独验证，不代表完整 CLI 功能可用。
 
 Bun 运行 Web 服务；OmO CLI（默认 `OMO_WEB_BIN=omo`）负责模型、工具与权限。程序目录可以替换，`OMO_WEB_WORKSPACES` 指定可用的项目目录。升级时保留 `OMO_WEB_DATA` 和 OmO profile。

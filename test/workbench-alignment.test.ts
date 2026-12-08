@@ -192,10 +192,16 @@ for (const [width, height] of [[1440, 900], [390, 420]] as const) {
               ["inspect-selected-surface", "inspect-surface", 3], ["edge", "field-surface", 3],
               ["warning", "warning-tint", 4.5], ["error", "error-tint", 4.5], ["success", "success-tint", 4.5],
             ];
+            if (root.dataset.theme === "light") {
+              for (const bg of ["console-base", "console-edge", "running-surface", "selection-surface"]) {
+                checks.push(["console-ink", bg, 4.5], ["console-signal", bg, 4.5]);
+              }
+            }
             const box = document.querySelector("#workspace-preferences").getBoundingClientRect();
             return { mode: root.dataset.theme, page: getComputedStyle(document.body).backgroundColor, accent: value("accent"),
-              failed: checks.filter(([fg, bg, min]) => ratio(fg, bg) < min)
+              failed: [...checks.filter(([fg, bg, min]) => ratio(fg, bg) < min)
                 .map(([fg, bg]) => fg + "/" + bg + " " + ratio(fg, bg).toFixed(2)),
+                ...(root.dataset.theme === "light" ? ["console-base", "console-edge"].filter(token => luminance(token) < .58) : [])],
               fits: box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight };
           })()`);
           expect(result.mode).toBe(mode);
@@ -487,7 +493,7 @@ for (const [width, height, docked, compact] of [
           approvalAbsent: !find("#approval"),
           titleFits: title.clientHeight <= parseFloat(getComputedStyle(title).lineHeight) + 1 && title.scrollWidth <= title.clientWidth,
           toolbarRows: rows(controls),
-          metaRows: rows(["#current-todo", "#command-mode"]),
+          metaRows: rows(["#context-usage", "#command-mode"]),
           options: shown("#compose-options-button"), model: shown("#model"),
           titleX: rect(".session-heading").left, hasTrace: !!find("#session-trace"),
           ledgerX: rect("#messages .message header").left, editorX: rect(".compose-box").left,
@@ -893,20 +899,21 @@ browserTest("command picker browses real results by keyboard and inserts without
   });
 });
 
-browserTest("the current Todo opens its list in one tap and restores focus without dropping the draft", async () => {
+browserTest("Todo lives in run details rather than the composer footer and keeps the draft", async () => {
   await workbench(320, 640, async (browser, actions) => {
     await browser.evaluate(`(() => {
       const prompt = document.querySelector("#prompt");
       prompt.value = "未发草稿"; prompt.dispatchEvent(new InputEvent("input", { bubbles: true }));
     })()`);
-    await visible(browser, "#current-todo:not([hidden])");
-    await browser.click("#current-todo");
-    await visible(browser, "#runtime-todo details[open] li li");
+    expect(await browser.evaluate('document.querySelector(".composer-meta #current-todo")')).toBeNull();
+    await browser.click("#details-button");
+    await browser.click("#runtime-open-todo");
+    await visible(browser, "#runtime-todo li li");
     expect(await browser.evaluate(`document.querySelector("#runtime-todo").innerText`)).toContain("复查焦点");
     await browser.press("Escape");
     expect(await browser.evaluate(`({
       focus: document.activeElement.id, draft: document.querySelector("#prompt").value
-    })`)).toEqual({ focus: "current-todo", draft: "未发草稿" });
+    })`)).toEqual({ focus: "details-button", draft: "未发草稿" });
     expect(actions).toEqual([]);
   });
 });
@@ -964,7 +971,8 @@ browserTest("slash settings opens native-session controls locally and slash comp
       const watch = new MutationObserver(check);
       const timeout = setTimeout(() => { watch.disconnect(); reject(new Error("No compaction completion")); }, 3500);
       function check() {
-        if (document.querySelector("#prompt").value || document.querySelector("#composer-hint").classList.contains("sr-only")) return;
+        const result = document.querySelector("#extension-notice");
+        if (document.querySelector("#prompt").value || result.hidden || !result.textContent.includes("已压缩")) return;
         clearTimeout(timeout); watch.disconnect(); resolve(true);
       }
       watch.observe(document.body, { subtree: true, attributes: true, childList: true }); check();
@@ -1020,7 +1028,7 @@ browserTest("busy sessions allow local reasoning inspection but keep native comm
     })()`)).toBe(true);
     await captureAlignment(browser, "busy-command-320x640");
     await browser.click("#send-command");
-    expect(await browser.evaluate(`document.querySelector("#composer-hint").textContent`)).toContain("开启（high）");
+    expect(await browser.evaluate(`document.querySelector("#extension-notice").textContent`)).toContain("开启（high）");
     await fill("/efforts high");
     expect(await browser.evaluate(`document.querySelector("#send-command").disabled`)).toBe(true);
     expect(actions).toEqual([]);

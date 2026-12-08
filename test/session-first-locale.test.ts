@@ -16,8 +16,8 @@ async function waitFor(browser: Bun.WebView, condition: string): Promise<void> {
   await browser.evaluate(`new Promise((resolve, reject) => {
     const observer = new MutationObserver(check);
     const timeout = setTimeout(() => { observer.disconnect(); reject(Error(${JSON.stringify(condition)})); }, 3000);
-    function check() { if (${condition}) { clearTimeout(timeout); observer.disconnect(); resolve(true); } }
-    observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+    function check() { if (document.body && (${condition})) { clearTimeout(timeout); observer.disconnect(); resolve(true); } }
+    observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
     check();
   })`);
 }
@@ -275,9 +275,9 @@ browserTest("Changing UI language keeps the session and does not translate its c
         await change(browser, "language-select", locale);
         const timeout = setTimeout(() => loaded.reject(new Error("Language change did not reload the page")), 3000);
         try { await loaded.promise; } finally { clearTimeout(timeout); browser.onNavigated = null; }
-        await waitFor(browser, `document.documentElement.lang === ${JSON.stringify(locale)} && !document.querySelector("#composer-shell").hidden
+        await waitFor(browser, `document.documentElement.lang === ${JSON.stringify(locale)} && document.querySelector("#composer-shell")?.hidden === false
           && document.querySelector("#session-list .session-link[data-session='alpha'][aria-current='true']")
-          && document.querySelector("#messages").textContent.includes(${JSON.stringify(baseMessage)})`);
+          && document.querySelector("#messages")?.textContent.includes(${JSON.stringify(baseMessage)})`);
       };
       await switchTo("en");
       const english = await browser.evaluate<readonly [string, string, string, string, number]>(`[

@@ -164,9 +164,13 @@ export function unverifiedDeletion(reason?: string): string {
   }
 }
 
+export const parkedDeletion = () => tr("Native 保留了待恢复记录，未删除。", "Native has a pending restore record. Not deleted.");
+
 function failureText(status: Status, reason?: string): string {
   switch (status) {
-    case "in_use": return tr("使用中；关闭或释放会话后再刷新。", "In use. Close or release the session, then refresh.");
+    case "in_use": return reason === "rpc-parked"
+      ? parkedDeletion()
+      : tr("使用中；关闭或释放会话后再刷新。", "In use. Close or release the session, then refresh.");
     case "stale": return tr("记录已变更；刷新后重新选择。", "Record changed. Refresh and select again.");
     case "unsafe": return tr("无法安全删除。", "Cannot delete safely.");
     case "unverified": return unverifiedDeletion(reason);

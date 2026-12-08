@@ -637,6 +637,10 @@
     0 0 0 var(--focus) color-mix(in srgb, var(--accent) 44%, transparent),
     0 10px 24px color-mix(in srgb, var(--console-base) 30%, transparent);
 }
+:root:not([data-theme="dark"]) .dag-graph-node[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: linear-gradient(142deg, var(--console-base) 14%, var(--selection-surface));
+}
 :root[data-theme="dark"] .dag-graph-node[aria-pressed="true"] {
   --dag-status-ink: var(--inspect-selected-ink);
   --dag-status-rail: var(--console-base);
@@ -730,6 +734,9 @@
   border-color: var(--console-signal);
   background: linear-gradient(110deg, var(--console-edge), var(--accent-bg));
   color: var(--console-ink);
+}
+:root:not([data-theme="dark"]) .runtime-panel .dag-graph-toolbar .button.dag-canvas-open:is(:hover, :active):not(:disabled) {
+  background: linear-gradient(110deg, var(--console-base), var(--selection-surface));
 }
 #details-dialog[data-dag-wide] .dag-canvas-open { display: none; }
 #details-dialog:modal :is(.dag-canvas-open, .dag-detail-open) { min-block-size: var(--touch); }

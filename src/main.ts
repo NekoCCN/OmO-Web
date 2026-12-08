@@ -23,6 +23,9 @@ const configured = process.env.OMO_WEB_WORKSPACES;
 const workspaces = configured ? configured.split(delimiter).filter(Boolean).map(path => resolve(path)) : [process.cwd()];
 const cliProfile = process.env.OMO_WEB_CLI_AGENT_DIR ?? (process.env.OMO_CODING_AGENT_DIR
   || process.env.SENPI_CODING_AGENT_DIR || process.env.PI_CODING_AGENT_DIR || join(homedir(), ".omo", "agent"));
+const nativeScript = process.platform === "win32" ? process.env.OMO_WEB_NATIVE_SCRIPT : undefined;
+const native: [string, ...string[]] = nativeScript
+  ? [process.execPath, "--no-env-file", nativeScript] : [process.env.OMO_WEB_BIN || "omo"];
 const app = await startApp({
   port,
   webEnv: process.env,
@@ -34,7 +37,7 @@ const app = await startApp({
   // host shape whose holder guard refuses a second opener in both directions.
   // Verified on omo 5.1.81 (engine 2026.11.19-5); keep flags minimal so a stock
   // CLI can still open the same journal after a deliberate handoff release.
-  engineCommand: [process.env.OMO_WEB_BIN || "omo", "--mode", "rpc", "--multi-session",
+  engineCommand: [...native, "--mode", "rpc", "--multi-session",
     "--offline", "--no-approve", "--session-runtime", "in-process"],
 }).catch(error => {
   if (error instanceof WebAccessConfigError) {
@@ -62,6 +65,17 @@ if (app.remotePlaintext) console.warn(cliTr(
 console.log(`OmO Web: ${app.url.href}`);
 if (app.proxyOrigin) console.log(`${cliTr("代理入口", "Proxy origin")}: ${app.proxyOrigin}`);
 console.log(`${cliTr("工作目录", "Working directories")}: ${workspaces.join(", ")}`);
-const halt = () => { void app.stop().catch(error => { console.error(error); process.exitCode = 1; }); };
+const managedStdin = process.env.OMO_WEB_SERVICE_STDIN === "1";
+let stopping = false;
+const halt = () => {
+  if (stopping) return;
+  stopping = true;
+  if (managedStdin) process.stdin.pause();
+  void app.stop().catch(error => { console.error(error); process.exitCode = 1; });
+};
 process.once("SIGINT", halt);
 process.once("SIGTERM", halt);
+if (managedStdin) {
+  process.stdin.once("end", halt);
+  process.stdin.resume();
+}

@@ -336,9 +336,13 @@ export async function startApp(settings: AppSettings) {
       const owners = [...(webOwners ?? []), ...(terminal.owners ?? [])];
       const inventories = new Map<string, Awaited<ReturnType<CliHistory["deletionInventoryDetailed"]>>>();
       const statusFor = async (row: ScopedSummary): Promise<{ status: HistoryDeleteStatus; reason?: string }> => {
-        if (owners.some(owner => owner.nativeId === row.nativeSessionId || (row.journal && owner.path === row.journal.path))) {
-          return { status: "in_use" };
+        let parked = false;
+        for (const owner of owners) {
+          if (owner.nativeId !== row.nativeSessionId && (!row.journal || owner.path !== row.journal.path)) continue;
+          if (!owner.parked) return { status: "in_use" };
+          parked = true;
         }
+        if (parked) return { status: "in_use", reason: "rpc-parked" };
         if (request.signal.aborted) return unverified("request-ended");
         if (!webOwners) return unverified("web-owners-unverified");
         if (!terminal.owners) return unverified(terminal.cause);

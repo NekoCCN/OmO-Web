@@ -21,6 +21,8 @@ For a local proxy or tunnel that handles HTTPS, keep the default upstream `http:
 
 Once running, open the browser or stop the service from the same screen. For scripts or logging, `omo-web serve` uses environment variables only.
 
+On Linux and Windows, `omo-web service register` starts a background user service that uses the saved TUI access settings. It starts on sign-in and retries failures within the platform's restart limit. Use `omo-web service status`, `stop`, `start`, `restart`, or `unregister` to manage it. After updating the package in place, restart the service; on Windows, stop it before updating and start it afterward. See the [user service guide](https://github.com/NekoCCN/OmO-Web/blob/main/docs/service.md).
+
 OmO Web is licensed under MIT. The package includes the original notices for its third-party assets.
 
 [Installation](https://github.com/NekoCCN/OmO-Web#install) · [简体中文](https://github.com/NekoCCN/OmO-Web/blob/main/README.zh-CN.md) · [GitHub Releases](https://github.com/NekoCCN/OmO-Web/releases) · [Remote access](https://github.com/NekoCCN/OmO-Web/blob/main/docs/usage.md#密码与远程访问)

@@ -176,6 +176,68 @@ function visible(view: Bun.WebView, selector: string, text = "", timeoutMs = 350
   })`);
 }
 
+test.skipIf(!chromium)("retains a compact copy after command and snapshot notices fade without restarting on refresh", async () => {
+  const f = await fixture();
+  try {
+    using view = new Bun.WebView({ backend: { type: "chrome", url: false, path: chromium }, width: 390, height: 640 });
+    await seedOpenedSessions(view, f.url, sessions.map(row => row.id));
+    f.setTranscript("truncated");
+    await view.navigate(f.url);
+    await visible(view, "#open-navigation");
+    await view.click("#open-navigation");
+    await view.click(`#session-list .session-link[data-session="${id}"]`);
+    await view.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 180, y: 25 });
+    await visible(view, "#transcript-status[data-status=truncated]");
+    const result = "Native command status: fixture selected";
+    f.emit({ type: "extension_ui_request", method: "notify", notifyType: "info", message: result });
+    await visible(view, "#extension-notice", result);
+    const evidence = process.env.OMO_NOTICE_EVIDENCE;
+    if (evidence) await Bun.write(join(evidence, "notice-initial-mobile.png"), await view.screenshot());
+    f.setMessage("New snapshot with the same truncation state");
+    f.emit({ type: "agent_settled" });
+    await visible(view, "#messages article", "New snapshot with the same truncation state");
+
+    await visible(view, "#extension-notice[data-exiting]", result, 8000);
+    await visible(view, "#command-feedback-summary", "", 3000);
+    await visible(view, "#snapshot-feedback-summary", "", 3000);
+    expect(await view.evaluate(`document.querySelector("#extension-notice").hidden && document.querySelector("#transcript-status").hidden`)).toBe(true);
+    expect(await view.evaluate(`document.querySelector("#transcript").getAttribute("aria-describedby")`)).toBe("transcript-status");
+    expect(await view.evaluate(`(() => {
+      const footer = document.querySelector(".composer-meta");
+      if (!footer.querySelector("#snapshot-feedback-summary") || !footer.querySelector("#command-feedback-summary")) return false;
+      const command = footer.querySelector("#command-mode").getBoundingClientRect();
+      return ["#snapshot-feedback", "#command-feedback"].every(s => {
+        const rect = footer.querySelector(s).getBoundingClientRect();
+        return Math.min(rect.bottom, command.bottom) > Math.max(rect.top, command.top) && rect.right <= command.left;
+      });
+    })()`)).toBe(true);
+    if (evidence) await Bun.write(join(evidence, "notice-retained-mobile.png"), await view.screenshot());
+    await view.evaluate(`document.querySelector("#command-feedback-summary").focus()`);
+    await view.press("Enter");
+    await visible(view, "#command-feedback[open] p", result);
+    expect(await view.evaluate(`(() => {
+      const receipt = document.querySelector("#command-feedback p").getBoundingClientRect();
+      const composer = document.querySelector("#composer-shell").getBoundingClientRect();
+      return receipt.bottom <= composer.top && receipt.left >= 0 && receipt.right <= innerWidth;
+    })()`)).toBe(true);
+    if (evidence) await Bun.write(join(evidence, "notice-open-mobile.png"), await view.screenshot());
+
+    await view.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    f.emit({ type: "extension_ui_request", method: "notify", notifyType: "warning", message: "Command could not finish" });
+    await visible(view, "#extension-notice.warning", "Command could not finish");
+    expect(await view.evaluate(`document.querySelector("#command-feedback").hidden`)).toBe(true);
+    f.setTranscript("unavailable");
+    f.emit({ type: "agent_idle" });
+    await visible(view, "#transcript-status[data-status=unavailable]");
+    expect(await view.evaluate(`document.querySelector("#snapshot-feedback").hidden`)).toBe(true);
+    await view.click("#open-navigation");
+    await view.click(`#session-list .session-link[data-session="${sessions[1].id}"]`);
+    await visible(view, "#messages article", "Other session");
+    expect(await view.evaluate(`['#extension-notice', '#command-feedback', '#snapshot-feedback'].every(s => document.querySelector(s).hidden)`)).toBe(true);
+    expect(f.posted).toEqual([]);
+  } finally { f.close(); }
+}, 20000);
+
 test.skipIf(!chromium)("a failed settlement read catches up on the same stream without reloading or posting", async () => {
   const f = await fixture();
   try {

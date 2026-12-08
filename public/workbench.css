@@ -789,7 +789,7 @@ button.workspace-entry { color: var(--accent); }
 }
 
 
-.composer-shell { padding: var(--s1) var(--workbench-inset); }
+.composer-shell { position: relative; padding: var(--s1) var(--workbench-inset); }
 .composer { container: compose / inline-size; gap: var(--s1); }
 .compose-box #prompt {
   field-sizing: content;
@@ -875,11 +875,60 @@ button.workspace-entry { color: var(--accent); }
   background: currentColor;
   opacity: .52;
 }
-.activity[data-kind="thinking"] .activity-signal i { max-inline-size: var(--s2); block-size: var(--s5); }
-.activity[data-kind="thinking"] .activity-signal i:is(:first-child, :last-child) { transform: scaleY(.45); }
+.activity[data-kind="thinking"] .activity-signal i {
+  max-inline-size: 5px;
+  block-size: var(--s5);
+  opacity: .78;
+}
+.activity[data-kind="thinking"] .activity-signal i:is(:first-child, :last-child) {
+  transform: scaleY(.38);
+  opacity: .56;
+}
+.activity[data-kind="thinking"] .activity-signal i:is(:nth-child(2), :nth-child(4)) {
+  transform: scaleY(.72);
+}
+.activity[data-kind="thinking"] .activity-signal i:nth-child(3) { opacity: 1; }
 .activity[data-kind="tool"] { --activity-surface: var(--running-surface); }
+.activity[data-kind="tool"] .activity-signal i {
+  block-size: 6px;
+  border-radius: 2px;
+  opacity: .48;
+}
+.activity[data-kind="tool"] .activity-signal i:nth-child(3) { opacity: .82; }
+.activity[data-kind="tool"] .activity-signal i:nth-child(4) { opacity: 1; }
 .activity[data-kind="writing"] { --activity-surface: var(--selection-surface); }
-.activity[data-kind="writing"] .activity-signal i:last-child { flex: none; inline-size: var(--focus); block-size: var(--s5); opacity: 1; }
+.activity[data-kind="writing"] .activity-signal i { block-size: 3px; }
+.activity[data-kind="writing"] .activity-signal i:nth-child(1) { opacity: .34; }
+.activity[data-kind="writing"] .activity-signal i:nth-child(2) { opacity: .52; }
+.activity[data-kind="writing"] .activity-signal i:nth-child(3) { opacity: .72; }
+.activity[data-kind="writing"] .activity-signal i:nth-child(4) { opacity: .9; }
+.activity[data-kind="writing"] .activity-signal i:last-child {
+  flex: none;
+  inline-size: 2.5px;
+  block-size: var(--s5);
+  border-radius: 1px;
+  background: var(--console-ink);
+  opacity: 1;
+}
+.activity[data-kind="compacting"] .activity-signal { padding-inline-end: 2px; }
+.activity[data-kind="compacting"] .activity-signal i { flex: none; border-radius: 1px; }
+.activity[data-kind="compacting"] .activity-signal i:is(:first-child, :last-child) {
+  inline-size: 3px;
+  block-size: var(--s5);
+  opacity: .84;
+}
+.activity[data-kind="compacting"] .activity-signal i:is(:nth-child(2), :nth-child(4)) {
+  inline-size: 3px;
+  block-size: var(--s3);
+  opacity: .66;
+}
+.activity[data-kind="compacting"] .activity-signal i:nth-child(3) {
+  inline-size: var(--s2);
+  block-size: var(--s2);
+  background: var(--console-ink);
+  transform: rotate(45deg);
+  opacity: 1;
+}
 .activity[data-phase="pending"] { --activity-ink: var(--muted); --activity-surface: var(--inset); }
 .activity[data-phase="waiting"] { --activity-ink: var(--warning); --activity-surface: var(--warning-tint); }
 .activity[data-phase="waiting"] .activity-signal { padding-inline-end: var(--s1); }
@@ -893,32 +942,97 @@ button.workspace-entry { color: var(--accent); }
 }
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .activity[data-phase] { animation: activity-arrive var(--motion-row); }
-  .activity:is([data-kind="running"], [data-kind="compacting"]) .activity-glyph { animation: activity-running var(--activity-spin); }
-  .activity[data-kind="thinking"] .activity-signal i { animation: activity-think 440ms var(--ease-in-out); }
-  .activity[data-kind="tool"] .activity-signal i { animation: activity-call 440ms var(--ease-out); }
-  .activity[data-kind="writing"] .activity-signal i:last-child { animation: activity-write 380ms steps(2, jump-none); }
-  .activity:is([data-kind="thinking"], [data-kind="tool"]) .activity-signal i:nth-child(2) { animation-delay: 24ms; }
-  .activity:is([data-kind="thinking"], [data-kind="tool"]) .activity-signal i:nth-child(3) { animation-delay: 48ms; }
-  .activity:is([data-kind="thinking"], [data-kind="tool"]) .activity-signal i:nth-child(4) { animation-delay: 72ms; }
-  .activity:is([data-kind="thinking"], [data-kind="tool"]) .activity-signal i:nth-child(5) { animation-delay: 96ms; }
+  .activity[data-kind="running"] .activity-glyph { animation: activity-running var(--activity-spin); }
+  .activity[data-kind="running"] .activity-signal i { animation: activity-run-pulse 1500ms var(--ease-in-out) infinite; }
+  .activity[data-kind="thinking"] .activity-glyph { animation: activity-think-glyph 2200ms var(--ease-in-out) infinite; }
+  .activity[data-kind="thinking"] .activity-signal i { animation: activity-think 1680ms var(--ease-in-out) infinite; }
+  .activity[data-kind="tool"] .activity-glyph { animation: activity-tool-glyph 1120ms var(--ease-out) infinite; }
+  .activity[data-kind="tool"] .activity-signal i { animation: activity-call 1120ms var(--ease-out) infinite; }
+  .activity[data-kind="writing"] .activity-signal i:not(:last-child) {
+    transform-origin: left;
+    animation: activity-write-stream 1360ms var(--ease-out) infinite;
+  }
+  .activity[data-kind="writing"] .activity-signal i:last-child { animation: activity-write 920ms steps(2, jump-none) infinite; }
+  .activity[data-kind="compacting"] .activity-glyph { animation: activity-compact-glyph 1800ms var(--ease-in-out) infinite; }
+  .activity[data-kind="compacting"] .activity-signal i:nth-child(1) { animation: activity-compact-outer-left 1560ms var(--ease-in-out) infinite; }
+  .activity[data-kind="compacting"] .activity-signal i:nth-child(2) { animation: activity-compact-inner-left 1560ms var(--ease-in-out) infinite; }
+  .activity[data-kind="compacting"] .activity-signal i:nth-child(3) { animation: activity-compact-core 1560ms var(--ease-in-out) infinite; }
+  .activity[data-kind="compacting"] .activity-signal i:nth-child(4) { animation: activity-compact-inner-right 1560ms var(--ease-in-out) infinite; }
+  .activity[data-kind="compacting"] .activity-signal i:nth-child(5) { animation: activity-compact-outer-right 1560ms var(--ease-in-out) infinite; }
+  .activity[data-kind="running"] .activity-signal i:nth-child(2) { animation-delay: 130ms; }
+  .activity[data-kind="running"] .activity-signal i:nth-child(3) { animation-delay: 260ms; }
+  .activity[data-kind="running"] .activity-signal i:nth-child(4) { animation-delay: 390ms; }
+  .activity[data-kind="running"] .activity-signal i:nth-child(5) { animation-delay: 520ms; }
+  .activity[data-kind="thinking"] .activity-signal i:nth-child(2) { animation-delay: 140ms; }
+  .activity[data-kind="thinking"] .activity-signal i:nth-child(3) { animation-delay: 280ms; }
+  .activity[data-kind="thinking"] .activity-signal i:nth-child(4) { animation-delay: 420ms; }
+  .activity[data-kind="thinking"] .activity-signal i:nth-child(5) { animation-delay: 560ms; }
+  .activity[data-kind="tool"] .activity-signal i:nth-child(2) { animation-delay: 110ms; }
+  .activity[data-kind="tool"] .activity-signal i:nth-child(3) { animation-delay: 220ms; }
+  .activity[data-kind="tool"] .activity-signal i:nth-child(4) { animation-delay: 330ms; }
+  .activity[data-kind="tool"] .activity-signal i:nth-child(5) { animation-delay: 440ms; }
+  .activity[data-kind="writing"] .activity-signal i:nth-child(2) { animation-delay: 130ms; }
+  .activity[data-kind="writing"] .activity-signal i:nth-child(3) { animation-delay: 260ms; }
+  .activity[data-kind="writing"] .activity-signal i:nth-child(4) { animation-delay: 390ms; }
   @keyframes activity-arrive { from { opacity: .45; transform: translateY(var(--s1)); } }
   @keyframes activity-running { to { transform: rotate(1turn); } }
+  @keyframes activity-run-pulse {
+    0%, 100% { opacity: .34; transform: scaleX(.84); }
+    50% { opacity: .82; transform: scaleX(1); }
+  }
+  @keyframes activity-think-glyph {
+    0%, 100% { opacity: .72; transform: scale(.92); }
+    50% { opacity: 1; transform: scale(1.08); }
+  }
   @keyframes activity-think {
     0%, 100% { opacity: .4; transform: scaleY(.3); }
-    50% { opacity: .98; transform: scaleY(1); }
+    50% { opacity: 1; transform: scaleY(1); }
+  }
+  @keyframes activity-tool-glyph {
+    0%, 100% { opacity: .76; transform: scale(.94); }
+    32% { opacity: 1; transform: scale(1.14); }
+    64% { opacity: .84; transform: scale(1); }
   }
   @keyframes activity-call {
-    0%, 100% { opacity: .33; transform: scaleX(.72); }
-    34% { opacity: 1; transform: scale(1, 2); }
+    0%, 100% { opacity: .34; transform: scaleY(1); }
+    30% { opacity: 1; transform: scaleY(2.1); }
+    60% { opacity: .52; transform: scaleY(1.1); }
   }
-  @keyframes activity-write { 50% { opacity: .2; } }
+  @keyframes activity-write-stream {
+    0%, 100% { opacity: .3; transform: scaleX(.58); }
+    42% { opacity: .94; transform: scaleX(1); }
+  }
+  @keyframes activity-write { 50% { opacity: .24; } }
+  @keyframes activity-compact-glyph {
+    0% { transform: rotate(0deg) scale(1); opacity: .82; }
+    50% { transform: rotate(180deg) scale(.86); opacity: 1; }
+    100% { transform: rotate(360deg) scale(1); opacity: .82; }
+  }
+  @keyframes activity-compact-outer-left {
+    0%, 100% { transform: translateX(0) scaleY(1); opacity: .56; }
+    50% { transform: translateX(5px) scaleY(.82); opacity: 1; }
+  }
+  @keyframes activity-compact-outer-right {
+    0%, 100% { transform: translateX(0) scaleY(1); opacity: .56; }
+    50% { transform: translateX(-5px) scaleY(.82); opacity: 1; }
+  }
+  @keyframes activity-compact-inner-left {
+    0%, 100% { transform: translateX(0) scaleY(1); opacity: .48; }
+    50% { transform: translateX(3px) scaleY(.88); opacity: .95; }
+  }
+  @keyframes activity-compact-inner-right {
+    0%, 100% { transform: translateX(0) scaleY(1); opacity: .48; }
+    50% { transform: translateX(-3px) scaleY(.88); opacity: .95; }
+  }
+  @keyframes activity-compact-core {
+    0%, 100% { transform: rotate(45deg) scale(.84); opacity: .78; }
+    50% { transform: rotate(45deg) scale(1.22); opacity: 1; }
+  }
 }
-#current-todo, #command-mode, #command-picker { font-size: var(--small); padding-inline: var(--s2); }
-#current-todo { color: var(--accent); justify-content: start; min-inline-size: var(--control); }
-#current-todo:focus-visible { outline-offset: calc(-1 * var(--focus)); }
-#current-todo span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#command-mode, #command-picker { font-size: var(--small); padding-inline: var(--s2); }
 #context-usage, #cache-usage { flex: none; white-space: nowrap; }
-.compose-discovery { flex: none; margin-inline-start: auto; gap: var(--s1); }
+.compose-discovery { flex: 0 1 auto; justify-content: end; margin-inline-start: auto; gap: var(--s1); }
+.compose-discovery:has(.notice-receipt:not([hidden])) { flex-wrap: wrap; }
 .compose-discovery .button { white-space: nowrap; }
 #command-picker { color: var(--muted); border-color: var(--line); background: transparent; }
 #command-picker:hover:not(:disabled) { color: var(--ink); background: var(--hover); }
@@ -1133,7 +1247,7 @@ button.workspace-entry { color: var(--accent); }
 }
 
 @container compose (inline-size < 34rem) {
-  #composer:has(#activity-row[data-phase], #current-todo:not([hidden])) #cache-usage { display: none; }
+  #composer:has(#activity-row[data-phase], .notice-receipt:not([hidden])) #cache-usage { display: none; }
 }
 
 @container compose (inline-size < 25rem) {
@@ -1143,7 +1257,7 @@ button.workspace-entry { color: var(--accent); }
 }
 
 @container compose (inline-size < 22rem) {
-  .compose-signals:has(#current-todo:not([hidden])) #context-usage { display: none; }
+  .composer-meta:has(.notice-receipt:not([hidden])) #context-usage { display: none; }
   .compose-toolbar:has(#stop:not([hidden]) ~ .button:not([hidden])) { column-gap: 0; }
   :is(.compose-submit:has(#stop:not([hidden]) ~ .button:not([hidden])) .button, #send-command) {
     inline-size: var(--control);
@@ -1352,6 +1466,14 @@ button.workspace-entry { color: var(--accent); }
   --console-edge: color-mix(in oklab, #11141f 73%, var(--accent-bg));
   --console-shade: 0 16px 36px #050615a3;
 }
+:root:not([data-theme="dark"]) {
+  --console-base: color-mix(in srgb, var(--surface) 62%, var(--accent-tint));
+  --console-edge: color-mix(in srgb, var(--accent-tint) 87%, var(--accent));
+  --console-signal: var(--accent);
+  --console-ink: var(--ink);
+  --console-grid: color-mix(in srgb, var(--console-signal) 14%, transparent);
+  --console-shade: 0 16px 36px color-mix(in srgb, var(--accent) 16%, transparent);
+}
 .workspace-head {
   color: var(--console-ink);
   background: linear-gradient(112deg, var(--console-base) 12%, var(--console-edge));
@@ -1398,12 +1520,74 @@ button.workspace-entry { color: var(--accent); }
 .activity[data-phase="active"] {
   --activity-surface: var(--console-base);
   --activity-ink: var(--console-ink);
+  position: relative;
+  isolation: isolate;
   background: linear-gradient(95deg, var(--console-base) 15%, var(--console-edge));
   border-color: color-mix(in srgb, var(--console-signal) 50%, var(--console-edge));
 }
 .activity[data-phase="active"] :is(.activity-glyph, .activity-signal) { color: var(--console-signal); }
-.activity[data-kind="tool"] { background: linear-gradient(95deg, var(--console-base), color-mix(in oklab, var(--console-edge) 78%, var(--accent-bg))); }
-.activity[data-kind="writing"] { background: linear-gradient(95deg, var(--console-base), color-mix(in oklab, var(--console-edge) 87%, var(--console-signal))); }
+.activity[data-phase="active"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  block-size: var(--focus);
+  pointer-events: none;
+  opacity: 0;
+}
+.activity[data-kind="thinking"] {
+  background:
+    radial-gradient(ellipse 58% 150% at 50% 100%, color-mix(in oklab, var(--console-signal) 26%, transparent), transparent 72%),
+    linear-gradient(95deg, var(--console-base) 15%, var(--console-edge));
+  border-color: color-mix(in srgb, var(--console-signal) 58%, var(--console-edge));
+}
+.activity[data-kind="thinking"]::after {
+  inset: auto 10% 0;
+  background: linear-gradient(90deg, transparent, var(--console-signal) 50%, transparent);
+  opacity: .72;
+}
+.activity[data-kind="tool"] {
+  background:
+    radial-gradient(ellipse at 83% 55%, color-mix(in srgb, var(--console-signal) 17%, transparent), transparent 62%),
+    linear-gradient(95deg, var(--console-base) 12%, color-mix(in oklab, var(--console-edge) 72%, var(--accent-bg)));
+  border-color: color-mix(in srgb, var(--console-signal) 68%, var(--accent-bg));
+}
+.activity[data-kind="tool"]::after {
+  inset-inline: 18% 4%;
+  background: radial-gradient(ellipse at 85% 50%, var(--console-signal), transparent 66%);
+  opacity: .78;
+}
+.activity[data-kind="writing"] {
+  background: linear-gradient(95deg, var(--console-base) 10%, color-mix(in oklab, var(--console-edge) 78%, var(--console-signal)));
+  border-color: color-mix(in srgb, var(--console-signal) 70%, var(--console-edge));
+}
+.activity[data-kind="writing"]::after {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--console-signal) 28%, transparent), var(--console-signal) 78%, var(--console-ink) 92%, transparent);
+  opacity: .72;
+}
+.activity[data-kind="compacting"] {
+  background:
+    repeating-linear-gradient(-45deg, transparent 0 6px, color-mix(in srgb, var(--console-signal) 11%, transparent) 6px 7px),
+    linear-gradient(95deg, var(--console-base) 10%, color-mix(in oklab, var(--console-edge) 64%, var(--accent-bg)));
+  border-color: color-mix(in srgb, var(--console-signal) 74%, var(--console-edge));
+}
+.activity[data-kind="compacting"]::after {
+  inset: auto 6% 0;
+  background: linear-gradient(90deg, var(--console-signal), color-mix(in srgb, var(--console-signal) 24%, transparent) 32%, var(--console-ink) 50%, color-mix(in srgb, var(--console-signal) 24%, transparent) 68%, var(--console-signal));
+  opacity: .8;
+}
+:root:not([data-theme="dark"]) .activity[data-kind="tool"] {
+  background:
+    radial-gradient(ellipse at 83% 55%, color-mix(in srgb, var(--console-signal) 17%, transparent), transparent 62%),
+    linear-gradient(100deg, var(--console-base), var(--running-surface));
+}
+:root:not([data-theme="dark"]) .activity[data-kind="writing"] {
+  background: linear-gradient(95deg, var(--console-base), var(--selection-surface));
+}
+:root:not([data-theme="dark"]) .activity[data-kind="compacting"] {
+  background:
+    repeating-linear-gradient(-45deg, transparent 0 6px, var(--console-grid) 6px 7px),
+    linear-gradient(95deg, var(--console-base), var(--console-edge));
+}
 
 #welcome {
   position: relative;
@@ -1519,7 +1703,6 @@ button.workspace-entry { color: var(--accent); }
     49% { opacity: 1; }
     70% { opacity: .62; }
   }
-  .activity[data-phase="active"] { position: relative; isolation: isolate; }
   .activity[data-phase="active"]::before {
     content: "";
     position: absolute;
@@ -1530,14 +1713,102 @@ button.workspace-entry { color: var(--accent); }
     background: linear-gradient(90deg, transparent, var(--console-grid) 38%, var(--console-signal) 61%, transparent);
     animation: console-live-scan 680ms var(--ease-out);
   }
+  .activity[data-kind="thinking"]::before {
+    inset: 0 18%;
+    inline-size: auto;
+    background: radial-gradient(ellipse at 50% 62%, color-mix(in srgb, var(--console-signal) 34%, transparent), transparent 72%);
+    animation: activity-band-think 2600ms var(--ease-in-out) infinite;
+  }
+  .activity[data-kind="thinking"]::after {
+    transform-origin: center;
+    animation: activity-rail-think 2600ms var(--ease-in-out) infinite;
+  }
+  .activity[data-kind="tool"]::before {
+    inset: 0 4% 0 18%;
+    inline-size: auto;
+    transform-origin: 83% center;
+    background: radial-gradient(ellipse at 83% 52%, color-mix(in srgb, var(--console-signal) 46%, transparent), transparent 62%);
+    animation: activity-band-diffusion 1850ms var(--ease-out) infinite;
+  }
+  .activity[data-kind="tool"]::after {
+    transform-origin: 85% center;
+    animation: activity-rail-diffusion 1850ms var(--ease-out) infinite;
+  }
+  .activity[data-kind="writing"]::before {
+    inset: 0 auto 0 -42%;
+    inline-size: 42%;
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--console-signal) 26%, transparent) 62%, transparent);
+    animation: activity-band-write 2400ms linear infinite;
+  }
+  .activity[data-kind="writing"]::after {
+    inset: auto auto 0 -34%;
+    inline-size: 34%;
+    animation: activity-rail-write 2200ms var(--ease-in-out) infinite;
+  }
+  .activity[data-kind="compacting"]::before {
+    inset: 0;
+    inline-size: auto;
+    transform-origin: center;
+    background: linear-gradient(90deg, transparent 4%, color-mix(in srgb, var(--console-signal) 30%, transparent) 18%, transparent 40%, transparent 60%, color-mix(in srgb, var(--console-signal) 30%, transparent) 82%, transparent 96%);
+    animation: activity-band-compact 1800ms var(--ease-in-out) infinite;
+  }
+  .activity[data-kind="compacting"]::after {
+    transform-origin: center;
+    animation: activity-rail-compact 1800ms var(--ease-in-out) infinite;
+  }
   @keyframes console-live-scan {
     from { opacity: 0; transform: translateX(0) skewX(-23deg); }
     23% { opacity: .26; }
     73%, to { opacity: 0; transform: translateX(295%) skewX(-23deg); }
   }
+  @keyframes activity-band-think {
+    0%, 100% { opacity: .22; transform: scaleX(.82); }
+    50% { opacity: .64; transform: scaleX(1.12); }
+  }
+  @keyframes activity-rail-think {
+    0%, 100% { opacity: .38; transform: scaleX(.44); }
+    50% { opacity: .96; transform: scaleX(1); }
+  }
+  @keyframes activity-band-diffusion {
+    0% { opacity: 0; transform: scale(.24, .45); }
+    25% { opacity: .84; }
+    68% { opacity: .32; }
+    100% { opacity: 0; transform: scale(1.08); }
+  }
+  @keyframes activity-rail-diffusion {
+    0% { opacity: .15; transform: scaleX(.12); }
+    24% { opacity: .92; }
+    72% { opacity: .5; }
+    100% { opacity: .12; transform: scaleX(1); }
+  }
+  @keyframes activity-band-write {
+    0% { opacity: 0; transform: translateX(0); }
+    25% { opacity: .42; }
+    75% { opacity: .36; }
+    100% { opacity: 0; transform: translateX(345%); }
+  }
+  @keyframes activity-rail-write {
+    0% { opacity: .2; transform: translateX(0); }
+    20% { opacity: .9; }
+    82% { opacity: .9; }
+    100% { opacity: .2; transform: translateX(400%); }
+  }
+  @keyframes activity-band-compact {
+    0%, 100% { opacity: .22; transform: scaleX(1.06); }
+    50% { opacity: .72; transform: scaleX(.34); }
+  }
+  @keyframes activity-rail-compact {
+    0%, 100% { opacity: .48; transform: scaleX(1); }
+    50% { opacity: 1; transform: scaleX(.24); }
+  }
 }
 @media (forced-colors: active) {
-  .activity-signal i { color: CanvasText; forced-color-adjust: none; }
+  .activity[data-phase] { border-color: CanvasText; }
+  .activity[data-phase="active"] { border-color: Highlight; }
+  .activity[data-phase="active"]::after { background: Highlight; forced-color-adjust: none; }
+  .activity-signal i { color: CanvasText; background: CanvasText; forced-color-adjust: none; }
+  .activity[data-kind="writing"] .activity-signal i:last-child,
+  .activity[data-kind="compacting"] .activity-signal i:nth-child(3) { background: Highlight; }
   #welcome { border-color: CanvasText; }
 }
 
@@ -1629,8 +1900,19 @@ button.workspace-entry { color: var(--accent); }
 .compose-box:focus-within {
   box-shadow: 0 8px 24px color-mix(in srgb, var(--accent) 18%, transparent);
 }
-.activity:is([data-kind="thinking"], [data-kind="tool"], [data-kind="writing"]) {
+.activity:is([data-kind="thinking"], [data-kind="tool"], [data-kind="writing"], [data-kind="compacting"]) {
   box-shadow: 0 5px 12px color-mix(in srgb, var(--console-base) 26%, transparent);
+}
+.activity[data-kind="tool"] {
+  box-shadow:
+    inset 3px 0 0 var(--console-signal),
+    0 5px 12px color-mix(in srgb, var(--console-base) 26%, transparent);
+}
+.activity[data-kind="compacting"] {
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--console-signal) 42%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--console-signal) 42%, transparent),
+    0 5px 12px color-mix(in srgb, var(--console-base) 26%, transparent);
 }
 
 #details-dialog .details-toolbar {

@@ -396,6 +396,46 @@ linux("ignores abandoned terminal records without bypassing a live holder or unk
   expect((await lstat(socket)).isSocket()).toBe(true);
 });
 
+linux("deletes unrelated history while a stopped RPC shard retains a parked session", async () => {
+  const f = await fixture();
+  const parked = await f.seed("parked-owner");
+  const idle = await f.seed("idle-next-to-parked");
+  const rpc = await addRpcHostRegistration(f.profile);
+  await rm(rpc.pointer);
+  await rm(rpc.generationDir, { recursive: true });
+  const records = join(rpc.registryDir, "handover-parked");
+  await mkdir(join(rpc.registryDir, "reservations"), { mode: 0o700 });
+  await mkdir(records, { mode: 0o700 });
+  const key = createHash("sha256").update(parked.path).digest("hex").slice(0, 16);
+  await writeFile(join(records, `${key}.json`), line({ sessionPath: parked.path, durableSessionId: parked.nativeId,
+    cwd: f.cwd, retainOnDisconnect: true, listing: { archived: false, settled: false } }), { mode: 0o600 });
+
+  const [parkedId, idleId] = await Promise.all([f.pick("parked-owner"), f.pick("idle-next-to-parked")]);
+  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [parkedId, idleId] }))).toEqual([
+    { id: parkedId, status: "in_use", reason: "rpc-parked" }, { id: idleId, status: "deleted" },
+  ]);
+  expect(await readFile(parked.path)).toEqual(parked.bytes);
+  expect(await Bun.file(idle.path).exists()).toBe(false);
+});
+
+linux("does not infer ownership from an unbound parked RPC record", async () => {
+  const f = await fixture();
+  const idle = await f.seed("idle-next-to-invalid-record");
+  const id = await f.pick("idle-next-to-invalid-record");
+  const rpc = await addRpcHostRegistration(f.profile);
+  await rm(rpc.pointer);
+  await rm(rpc.generationDir, { recursive: true });
+  const records = join(rpc.registryDir, "handover-parked");
+  await mkdir(join(rpc.registryDir, "reservations"), { mode: 0o700 });
+  await mkdir(records, { mode: 0o700 });
+  await writeFile(join(records, "0000000000000000.json"), line({ sessionPath: idle.path, retainOnDisconnect: true }), { mode: 0o600 });
+
+  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [id] }))).toEqual([
+    { id, status: "unverified", reason: "registration-unverified" },
+  ]);
+  expect(await readFile(idle.path)).toEqual(idle.bytes);
+});
+
 linux("deletes the batch after the terminal registry settles during the owner probe", async () => {
   const terminal = await terminalFixture();
   onTestFinished(() => terminal.close());
@@ -623,12 +663,17 @@ windows("live Windows Named Pipe protects its journal without blocking an unrela
     layout: 2, registry_version: 1, endpoint_kind: "rpc_host", socket: retiredSocket, created_at: new Date().toISOString(),
   }));
   const busy = await f.seed("named-pipe-owner", f.cwd, terminal.state.durable);
+  const parked = await f.seed("named-pipe-parked");
+  const parkedName = createHash("sha256").update(parked.path).digest("hex").slice(0, 16);
+  await writeFile(join(retired, "handover-parked", `${parkedName}.json`), line({ sessionPath: parked.path,
+    durableSessionId: parked.nativeId, retainOnDisconnect: true }));
   const idle = await f.seed("named-pipe-idle");
-  const [busyId, idleId] = await Promise.all([f.pick("named-pipe-owner"), f.pick("named-pipe-idle")]);
-  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [busyId, idleId] }))).toEqual([
-    { id: busyId, status: "in_use" }, { id: idleId, status: "deleted" },
+  const [busyId, idleId, parkedId] = await Promise.all([f.pick("named-pipe-owner"), f.pick("named-pipe-idle"), f.pick("named-pipe-parked")]);
+  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [busyId, idleId, parkedId] }))).toEqual([
+    { id: busyId, status: "in_use" }, { id: idleId, status: "deleted" }, { id: parkedId, status: "in_use", reason: "rpc-parked" },
   ]);
   expect(await readFile(busy.path)).toEqual(busy.bytes);
+  expect(await readFile(parked.path)).toEqual(parked.bytes);
   expect(await Bun.file(idle.path).exists()).toBe(false);
   expect(terminal.trace.map(row => [row.type, row.observe])).toEqual([
     ["get_protocol_info", true], ["list_sessions", true],

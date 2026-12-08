@@ -38,6 +38,7 @@ import type { RailCloseState } from "./session-rail.ts";
 import type { GenerationSpeed } from "../stream-speed.ts";
 import { applyStaticLocale, saveUiLocale, tr, uiLocale } from "./locale.ts";
 import { createWorkbenchState } from "./workbench-state.ts";
+import { noticeLifecycle } from "./notice-lifecycle.ts";
 
 applyStaticLocale();
 
@@ -55,6 +56,13 @@ transcriptNotice.setAttribute("role", "status");
 transcriptNotice.hidden = true;
 // Keep it in view even when the transcript scrolls to the newest message.
 form("composer").prepend(transcriptNotice);
+const noticeReceipts = box("notice-receipts");
+const commandNotice = box("extension-notice");
+const restoreNoticeFocus = () => (prompt.disabled ? box("conversation") : prompt).focus({ preventScroll: true });
+const renderTranscriptNotice = noticeLifecycle(transcriptNotice, noticeReceipts,
+  { id: "snapshot-feedback", label: tr("快照提示", "Snapshot note"), restoreFocus: restoreNoticeFocus });
+const renderCommandNotice = noticeLifecycle(commandNotice, noticeReceipts,
+  { id: "command-feedback", label: tr("最近结果", "Last result"), restoreFocus: restoreNoticeFocus });
 const interactions = new Interactions(box("interactions"));
 const activityRow = box("activity-row");
 const activityText = box("activity");
@@ -96,7 +104,7 @@ const thinkingSources: Readonly<Record<string, string>> = {
 type Attachment = Image & { readonly name: string; readonly url: string };
 type Draft = {
   text: string; mode: Mode; images: Attachment[]; reading: number; error: string;
-  commandMode: boolean; commandText: string; commandError: string; commandStatus?: string;
+  commandMode: boolean; commandText: string; commandError: string; commandStatus?: { readonly message: string; readonly temporary: true; readonly discard?: true };
   commandAdmission?: { readonly text: string; readonly id: string };
   admission?: { readonly imageList: readonly Attachment[]; readonly text: string; readonly mode: Mode; readonly turn: string; readonly id: string };
 };
@@ -105,7 +113,8 @@ type RequestChange =
   | { readonly type: "timing"; readonly ids: readonly string[]; readonly timing: Wire }
   | { readonly type: "resolve"; readonly ids: readonly string[] };
 type View = {
-  extensionNotice?: { message: string; level: string };
+  extensionNotice?: { readonly message: string; readonly level: string; readonly temporary: boolean };
+  transcriptFeedback?: { readonly status: TranscriptStatus; readonly message: string; readonly temporary: boolean };
   session: Session; status: "inactive" | "loading" | "ready" | "failed"; error: string; state: Wire;
   reads: AbortController;
   messages: TranscriptEntry[]; liveKey: string; tools: Map<string, ToolTrace>; requests: Map<string, Wire>;
@@ -114,7 +123,6 @@ type View = {
   options: Wire; optionsError: string; handoff: Wire; queue: number | undefined; revision: number; serial: number;
   sync: number; optionSync: number; running: boolean; compacting: boolean;
   activitySettled?: boolean; replyPhase?: "thinking" | "writing";
-  workbench?: Wire;
   consideredDesktopDock?: boolean;
   pendingSnapshot?: Promise<void>;
   snapshotRequestChanges?: RequestChange[];
@@ -170,7 +178,6 @@ let wakeReconnectSnapshot: (() => void) | undefined;
 let listSeq = 0;
 let mutation = 0;
 let refreshTimer = 0;
-let workbenchRequest: AbortController | undefined;
 let createPending = false;
 let navOpen = false;
 const railPreference = "omo-web-navigation-collapsed";
@@ -364,9 +371,7 @@ function markInactive(view: View): void {
   view.status = "inactive";
   view.running = false;
   view.compacting = false;
-  view.workbench = undefined;
   view.generationSpeed = undefined;
-  if (view === current) workbenchRequest?.abort();
 }
 
 function resetTranscriptBinding(view: View): void {
@@ -736,7 +741,6 @@ function leaveCurrentView(): void {
   current = undefined;
   wakeReconnectSnapshot?.();
   clearTimeout(refreshTimer);
-  workbenchRequest?.abort();
   if (manager.open) manager.close();
   closeDetails(false);
   setComposeOptions(false);
@@ -1305,6 +1309,8 @@ function renderView(): void {
     if (current) current.consideredDesktopDock = false;
     completion.reset();
     renderActivity();
+    renderTranscriptNotice();
+    renderCommandNotice();
     box("composer-shell").hidden = true;
     btn("details-button").hidden = true;
     btn("web-branch-button").hidden = true;
@@ -1331,8 +1337,13 @@ function renderView(): void {
   }
   // Transcript renders its own empty-state `hidden` attribute asynchronously.
   box("no-messages").style.display = transcript ? "none" : "";
-  notice(transcriptNotice, transcript === "truncated" ? tr("部分聊天记录未包含在快照中。", "Some chat history was omitted from this snapshot.")
-    : transcript === "unavailable" ? tr("暂时无法读取聊天记录。新消息仍会显示在这里。", "Chat history is unavailable. New messages will still appear here.") : "");
+  if (view && view.transcriptFeedback?.status !== transcript) {
+    view.transcriptFeedback = transcript ? { status: transcript, temporary: transcript === "truncated",
+      message: transcript === "truncated" ? tr("部分聊天记录未包含在快照中。", "Some chat history was omitted from this snapshot.")
+        : tr("暂时无法读取聊天记录。新消息仍会显示在这里。", "Chat history is unavailable. New messages will still appear here.") } : undefined;
+  }
+  renderTranscriptNotice(available ? view?.transcriptFeedback : undefined);
+  renderCommandNotice(available && view ? view.extensionNotice ?? draftFor(view.session.id).commandStatus : undefined);
   box("welcome").hidden = Boolean(view);
   box("inactive-session").hidden = !view || available;
   box("active-session").hidden = !available;
@@ -1435,7 +1446,7 @@ function renderView(): void {
     : pending ? tr("正在转到 CLI…", "Switching to CLI…")
     : !online ? tr("离线时可以编辑，重连后再发送。", "Edit offline; send after reconnecting.")
       : blocked ? tr("先在会话管理里取消归档。", "Unarchive this session in Manage session.")
-        : draft.commandStatus || (commandInput ? !readOnlyCommand && (view.running || view.compacting || view.queue)
+        : (commandInput ? !readOnlyCommand && (view.running || view.compacting || view.queue)
           ? tr("等本轮和队列结束后再执行命令。", "Wait for this turn and queue to finish before running a command.")
            : tr("Shift + Enter 执行命令；开头加空格就按文字发送。", "Shift + Enter runs the command. Add a leading space to send it as text.")
           : view.compacting ? tr("等压缩完成后再发送。", "Send after compaction finishes.") : draft.reading ? tr("正在读取图片…", "Loading images…")
@@ -1443,24 +1454,10 @@ function renderView(): void {
               : !view.running && chosenMode !== "prompt" ? tr("消息将进入下一轮。", "Starts in the next turn.")
                  : tr("Shift + Enter 发送", "Shift + Enter to send"));
   box("composer-hint").textContent = hint;
-  box("composer-hint").classList.toggle("sr-only", !draft.commandStatus && online && !pending && !blocked &&
+  box("composer-hint").classList.toggle("sr-only", online && !pending && !blocked &&
     !draft.reading && !view.compacting && !commandInput && (chosenMode === "prompt" || view.running));
-  const todo = btn("current-todo");
-  const signal = view.workbench;
-  const currentTodo = signal?.status === "ok" ? str(signal.currentTodo) : "";
-  const pendingTodo = signal?.status === "ok" ? num(signal.pendingTodo) : undefined;
-  const todoLabel = tr("待办", "Todo");
-  const task = currentTodo ? `${todoLabel} · ${currentTodo}` : pendingTodo ? `${todoLabel} ${pendingTodo}` : "";
-  todo.hidden = !online || !task;
-  const label = box("current-todo-label");
-  if (label.textContent !== task) label.textContent = task;
-  todo.title = currentTodo && pendingTodo ? tr(`${task}；另有 ${pendingTodo} 项待处理`, `${task} · ${pendingTodo} more pending`) : task;
   notice(box("compose-error"), (commandMode ? draft.commandError : draft.error) || view.optionsError ||
     (!manager.open && release?.status === "failed" ? release.error : ""));
-  const extensionNotice = box("extension-notice");
-  extensionNotice.classList.toggle("warning", view.extensionNotice?.level === "warning");
-  extensionNotice.classList.toggle("error", view.extensionNotice?.level === "error");
-  notice(extensionNotice, view.extensionNotice?.message);
   interactions.render(view.requests, online && !pending, (id, answer) => answerRequest(view, id, answer));
   renderQuestionShortcut(view.requests);
   completion.render(view.options.commands, online && !blocked && !pending);
@@ -1657,7 +1654,6 @@ async function snapshot(view: View, bottom = false, reconnect = false, retryRefr
     for (const change of requestChanges) applyRequestChange(requests, change);
     view.requests = requests;
     refreshModelOptions(view, previousModel);
-    const becameReady = view.status !== "ready";
     view.status = "ready";
     view.error = "";
     railFailures.delete(view.session.id);
@@ -1665,7 +1661,6 @@ async function snapshot(view: View, bottom = false, reconnect = false, retryRefr
     renderView();
     renderMessages(view, bottom);
     renderLiveDetailsActivity(view);
-    if (becameReady || !view.workbench) void loadWorkbenchStatus(view);
     return ticket;
   } catch (error) {
     if (current !== view || ticket !== view.sync || releases.get(view.session.id) !== release) return;
@@ -1693,27 +1688,6 @@ async function snapshot(view: View, bottom = false, reconnect = false, retryRefr
       scheduleSnapshot(view);
     }
   }
-}
-
-async function loadWorkbenchStatus(view: View): Promise<void> {
-  if (view !== current || view.status !== "ready" || !view.session.active ||
-      view.session.archived || connection !== "online" || follow.active ||
-      releases.get(view.session.id)?.status === "pending") return;
-  workbenchRequest?.abort();
-  const request = workbenchRequest = new AbortController();
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]);
-  try {
-    const data = await api.request(`${sessionPath(view.session.id)}/workbench-status`, undefined, signal);
-    if (request.signal.aborted || workbenchRequest !== request || view !== current || view.status !== "ready") return;
-    view.workbench = data;
-  } catch (error) {
-    if (!(error instanceof Error)) throw error;
-    if (request.signal.aborted || workbenchRequest !== request || view !== current) return;
-    view.workbench = { status: "unavailable" };
-  } finally {
-    if (workbenchRequest === request) workbenchRequest = undefined;
-  }
-  renderView();
 }
 
 async function loadOptions(view: View): Promise<void> {
@@ -1965,7 +1939,6 @@ function onEvent(event: Wire): void {
       view.replyPhase = undefined;
       view.state = { ...view.state, currentTurnId: undefined };
       scheduleSnapshot(view);
-      void loadWorkbenchStatus(view);
       if (view.status === "ready" && inspector.open) {
         detailsTree?.invalidate();
         refreshVisibleDetails(view);
@@ -2009,14 +1982,12 @@ function onEvent(event: Wire): void {
         afterMessage,
         stage: event.isError === true ? "error" : type === "tool_execution_end" ? "done" : "running",
       });
-      if (type === "tool_execution_end" && event.isError !== true && /^(?:todo|todowrite)$/u.test(str(event.toolName) || old?.name || "")) {
-        void loadWorkbenchStatus(view);
-      }
       break;
     }
     case "extension_ui_request":
       if (event.method === "notify") {
-        view.extensionNotice = { message: str(event.message), level: str(event.notifyType) };
+        const message = str(event.message), level = str(event.notifyType);
+        view.extensionNotice = message ? { message, level, temporary: level === "info" || level === "success" || !level } : undefined;
       } else receiveRequest(view, event);
       break;
     case "ui_request_pending":
@@ -2108,8 +2079,6 @@ function onEvent(event: Wire): void {
       view.state = {};
       view.requests.clear();
       view.queue = undefined;
-      workbenchRequest?.abort();
-      view.workbench = undefined;
       view.generationSpeed = undefined;
       resetProjectRules();
       renderLiveDetailsActivity(view);
@@ -2389,8 +2358,8 @@ async function runBuiltin(view: View, command: BuiltinCommand, fail: (text: stri
       if (!modelKey(model)) { fail(tr("没有已确认的模型。", "No model selected.")); return false; }
       if (!level || !Object.hasOwn(settingLabels, level)) { fail(tr("当前思考档未知。", "The current thinking level is unknown.")); return false; }
       if (command.name === "reasoning") {
-        draftFor(id).commandStatus = level === "off" ? tr("当前模型推理：关闭。", "Model reasoning: off.")
-          : tr(`当前模型推理：开启（${level}）。`, `Model reasoning: on (${level}).`);
+        draftFor(id).commandStatus = { temporary: true, message: level === "off" ? tr("当前模型推理：关闭。", "Model reasoning: off.")
+          : tr(`当前模型推理：开启（${level}）。`, `Model reasoning: on (${level}).`) };
         return true;
       }
       const reported = list(view.options.levels).map(str).filter(value => Object.hasOwn(settingLabels, value));
@@ -2400,8 +2369,8 @@ async function runBuiltin(view: View, command: BuiltinCommand, fail: (text: stri
       if (reported.includes("off") && levels.length === 1) {
         fail(tr("此模型只能开启或关闭推理。", "This model can only turn reasoning on or off.")); return false;
       }
-      draftFor(id).commandStatus = tr(`当前档位：${level}。可用推理档：${levels.join("、")}。`,
-        `Thinking: ${level}. Available levels: ${levels.join(", ")}.`);
+      draftFor(id).commandStatus = { temporary: true, message: tr(`当前档位：${level}。可用推理档：${levels.join("、")}。`,
+        `Thinking: ${level}. Available levels: ${levels.join(", ")}.`) };
       return true;
     }
     case "fork":
@@ -2410,7 +2379,7 @@ async function runBuiltin(view: View, command: BuiltinCommand, fail: (text: stri
     case "compact": {
       const completed = await action({ action: "compact", ...(command.instructions ? { instructions: command.instructions } : {}) },
         tr("压缩上下文", "Compact context"));
-      if (completed) draftFor(id).commandStatus = tr("上下文已压缩。", "Context compaction completed.");
+      if (completed) draftFor(id).commandStatus = { temporary: true, message: tr("上下文已压缩。", "Context compaction completed.") };
       return completed;
     }
     case "model": {
@@ -2463,7 +2432,7 @@ async function runBuiltin(view: View, command: BuiltinCommand, fail: (text: stri
           if (typeof text !== "string" || !text) { fail(tr("没有可复制的助手消息。", "No assistant message to copy.")); return false; }
           if (!navigator.clipboard) { fail(tr("浏览器无法访问剪贴板。", "The browser can't access the clipboard.")); return false; }
           await navigator.clipboard.writeText(text);
-          draftFor(id).commandStatus = tr("已复制上一条回复。", "Copied the last assistant reply.");
+          draftFor(id).commandStatus = { temporary: true, discard: true, message: tr("已复制上一条回复。", "Copied the last assistant reply.") };
           return true;
         }
         const data = await api.request(`${sessionPath(id)}/branches`, { kind: "clone" });
@@ -2506,8 +2475,6 @@ async function runAction(view: View, action: Action, label: string, onError: (te
       memoryData = undefined;
       detailsTree?.invalidate();
       resetTranscriptBinding(view);
-      workbenchRequest?.abort();
-      view.workbench = undefined;
       const editor = str(object(data.result).editorText);
       if (editor) {
         const draft = draftFor(id);
@@ -3241,6 +3208,8 @@ function loadBranchMemory(view: View): void {
 function replaceRuntimeRuns(host: HTMLElement, contents: readonly HTMLElement[], restore = true): void {
   const rows = ".dag-run, .task-run";
   const keyOf = (node: HTMLElement) => node.dataset.dagKey ?? node.dataset.taskKey;
+  const taskStates = host.id === "runtime-subagent" ? new Map([...host.querySelectorAll<HTMLElement>(".task-run[data-task-key]")]
+    .map(row => [row.dataset.taskKey, row.querySelector<HTMLElement>("summary .execution-state")?.dataset.state])) : undefined;
   const opened = new Set([...host.querySelectorAll<HTMLDetailsElement>(rows)].filter(row => row.open).flatMap(row => keyOf(row) || []));
   const active = document.activeElement;
   const graphs = new Map([...host.querySelectorAll<HTMLDetailsElement>(".dag-run[open]")].flatMap(run => {
@@ -3270,6 +3239,11 @@ function replaceRuntimeRuns(host: HTMLElement, contents: readonly HTMLElement[],
   let nextFocus: HTMLElement | null = null;
   for (const run of host.querySelectorAll<HTMLDetailsElement>(rows)) {
     const key = keyOf(run);
+    if (key && taskStates?.get(key) === "running") {
+      const stage = run.querySelector<HTMLElement>("summary .execution-state")?.dataset.state;
+      if (stage === "completed") run.dataset.taskArrival = "done";
+      if (stage === "failed" || stage === "error" || stage === "lost") run.dataset.taskArrival = "failed";
+    }
     if (key && restore && opened.has(key)) {
       run.open = true;
       const graph = graphs.get(key);
@@ -3494,6 +3468,7 @@ function renderNativeDetails(view: View): void {
       if (current === view && task) taskReader.open({ key, task, trigger, read: readOutput, readTranscript, keyboard });
     }, readTranscript);
   } }));
+  taskReader.updateState(key => box("runtime-subagent").querySelector<HTMLElement>(`.task-run[data-task-key="${key}"] summary .execution-state`)?.dataset.state);
   if (outputFocus?.getClientRects().length && document.activeElement === document.body) outputFocus.focus({ preventScroll: true });
   if (selection && anchorNode?.isConnected && focusNode?.isConnected && selectedText?.contains(focusNode) &&
       anchorOffset !== undefined && focusOffset !== undefined) {
@@ -3663,7 +3638,6 @@ function listen(): void {
     if (document.hidden || !navigator.onLine || recoveryBlocked || connection !== "online") return;
     void fetchSessions();
     void workbenchState.refresh();
-    if (current) void loadWorkbenchStatus(current);
     if (current && inspector.open) loadDetails(current, true);
   });
   window.addEventListener("offline", () => {
@@ -3723,7 +3697,6 @@ function listen(): void {
     if (current?.session.id === view.session.id && releases.get(view.session.id) === receipt) renderView();
   });
   btn("details-button").addEventListener("click", () => { if (inspector.open) dismissDetails(); else openDetails(); });
-  btn("current-todo").addEventListener("click", () => openDetails("todo", btn("current-todo"), "todo"));
   const journal = box("runtime-memory-journal");
   journal.classList.add("fold-body");
   box("runtime-memory-branch-content").before(journal);
@@ -3853,7 +3826,6 @@ function listen(): void {
   prompt.addEventListener("input", () => {
     if (!current) return;
     const draft = draftFor(current.session.id);
-    draft.commandStatus = undefined;
     if (draft.commandMode) {
       draft.commandText = prompt.value;
       draft.commandError = "";

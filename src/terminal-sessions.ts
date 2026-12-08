@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { HistoryOwner } from "./cli-history.ts";
 import { WebError } from "./protocol.ts";
 import type { WireObject } from "./protocol.ts";
-import { captureWindowsTerminalOwners, discoverTerminalRegistry, registeredTerminal, retiredTerminalStamp, verifiedRpcHostRegistration, verifyVacantTerminalRegistry } from "./terminal-registry.ts";
+import { captureWindowsTerminalOwners, discoverTerminalRegistry, registeredTerminal, retiredTerminalStamp, rpcHostHistoryProof, verifyVacantTerminalRegistry } from "./terminal-registry.ts";
 import type { TerminalEndpoint, TerminalRegistry } from "./terminal-registry.ts";
 import {
   admissionReply, attachReply, canonicalDirectory, displayText, interruptReply, isAssistant, leafReply, parse,
@@ -206,7 +206,7 @@ export class TerminalSessions {
         const failure = proofs.find(proof => proof !== "ok");
         if (failure) return failed(failure);
         if (this.#stopped) return failed("stopped");
-        return await snapshot.unchanged() ? { owners, cause: "ok" } : failed("registry-changed");
+        return await snapshot.unchanged() ? { owners: [...owners, ...snapshot.parkedOwners], cause: "ok" } : failed("registry-changed");
       }
       try { await lstat(resolve(this.#agentDir, "rpc-host-daemon")); }
       catch (error) {
@@ -218,7 +218,7 @@ export class TerminalSessions {
     const expires = AbortSignal.timeout(PROBE_MS);
     const active = () => !this.#stopped && !expires.aborted;
     const expired = (): HistoryOwnersCause => this.#stopped ? "stopped" : "probe-expired";
-    const rpcHosts = new Set<string>();
+    const rpcHosts = new Map<string, string>();
     const retired = new Map<string, string>();
     const probe = async (lane: number): Promise<HistoryOwnersCause> => {
       for (let i = lane; i < registry.names.length; i += PROBE_LANES) {
@@ -227,8 +227,10 @@ export class TerminalSessions {
         if (name === undefined) return "registration-unverified";
         const registered = await registeredTerminal(registry, name);
         if (!registered) {
-          if (await verifiedRpcHostRegistration(registry, name)) {
-            rpcHosts.add(name);
+          const rpcHost = await rpcHostHistoryProof(registry, name, expires);
+          if (rpcHost) {
+            rpcHosts.set(name, rpcHost.stamp);
+            owners.push(...rpcHost.owners);
             continue;
           }
           const stamp = await retiredTerminalStamp(registry, name, expires);
@@ -268,8 +270,8 @@ export class TerminalSessions {
         latest.names.some(name => !registry.names.includes(name))) return failed("registry-changed");
     if (!await ownershipRegistryIntact(latest)) return failed("registry-unverified");
     if (!active()) return failed(expired());
-    for (const name of rpcHosts) {
-      if (!await verifiedRpcHostRegistration(latest, name)) return failed("registry-changed");
+    for (const [name, stamp] of rpcHosts) {
+      if ((await rpcHostHistoryProof(latest, name, expires))?.stamp !== stamp) return failed(active() ? "registry-changed" : expired());
     }
     for (const [name, stamp] of retired) {
       if (await retiredTerminalStamp(latest, name, expires) !== stamp) return failed("registry-changed");

@@ -12,6 +12,7 @@ on:
       - "test/web-access.test.ts"
       - "test/windows-password.test.ts"
       - "test/npm-tui.test.ts"
+      - "test/npm-service.test.ts"
       - "test/attachment-range.test.ts"
       - "test/send-file-server.test.ts"
       - "package.json"
@@ -26,6 +27,7 @@ on:
       - "test/web-access.test.ts"
       - "test/windows-password.test.ts"
       - "test/npm-tui.test.ts"
+      - "test/npm-service.test.ts"
       - "test/attachment-range.test.ts"
       - "test/send-file-server.test.ts"
       - "package.json"
@@ -42,7 +44,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,6 +65,12 @@ jobs:
           exit $LASTEXITCODE
       - name: Test resumable attachment downloads
         run: bun test ./test/attachment-range.test.ts ./test/send-file-server.test.ts --timeout 30000
+      - name: Test user service registration and restart
+        shell: pwsh
+        run: |
+          if ($IsWindows) { $env:OMO_WEB_TEST_WINDOWS_SERVICE = '1' }
+          bun test ./test/npm-service.test.ts --timeout 115000
+          exit $LASTEXITCODE
       - name: Test CLI resume with a stale Web bookmark
         run: bun test ./test/session-handoff.test.ts -t 'stale device number' --timeout 30000
       - name: Install npm candidate and run CLI
@@ -77,6 +85,8 @@ jobs:
           $launcher = if ($IsWindows) { Join-Path $prefix 'omo-web.cmd' } else { Join-Path $prefix 'bin/omo-web' }
           $detected = & $launcher --version
           if ($LASTEXITCODE -ne 0 -or $detected -ne $version) { throw 'Installed omo-web version did not match' }
+          $serviceHelp = & $launcher service --help | Out-String
+          if ($LASTEXITCODE -ne 0 -or $serviceHelp -notmatch 'register.+restart') { throw 'Installed omo-web is missing service support' }
           $path = Join-Path $env:RUNNER_TEMP 'private password.txt'
           & $launcher password-file $path
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $path)) { throw 'Installed omo-web failed to create its password file' }

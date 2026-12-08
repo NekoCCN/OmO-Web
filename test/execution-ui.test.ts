@@ -94,6 +94,7 @@ async function workbench(width: number, height: number, theme: string, check: (
   shellEvent: (data: object, owner?: string) => void,
   endedEvent: (data: object, owner?: string) => void,
   shellRosterEvent: (data: object, owner?: string) => void,
+  setTaskStatuses: (states: Readonly<Record<string, string>>) => void,
 ) => Promise<void>, output?: (query: string) => Response | Promise<Response> | undefined, language = "en",
   readBackground?: () => Promise<Response>) {
   const bundle = Bun.file(process.env.OMO_EXECUTION_UI_BUNDLE ?? "dist/app.js");
@@ -101,13 +102,14 @@ async function workbench(width: number, height: number, theme: string, check: (
   const requests: string[] = [];
   const writes: unknown[] = [];
   let cancelled = false;
+  let states: Readonly<Record<string, string>> = {};
   let monitorSnapshot: object | undefined;
   let endedSnapshot: object | undefined;
   let shellSnapshot: object | undefined;
   let shellRoster: object | undefined;
   let stream: ReadableStreamDefaultController<string> | undefined;
   const roster = () => ({ status: "ok", omittedCount: 0,
-    rows: tasks.map(task => cancelled && task.key === taskKey ? { ...task, status: "cancelled" } : task) });
+    rows: tasks.map(task => ({ ...task, status: cancelled && task.key === taskKey ? "cancelled" : states[task.key] ?? task.status })) });
   using server = Bun.serve({
     hostname: "127.0.0.1", port: 0, idleTimeout: 0,
     routes: {
@@ -197,7 +199,7 @@ async function workbench(width: number, height: number, theme: string, check: (
     if (!stream) throw new Error("No fixture event stream");
     stream.enqueue(`event: omo\ndata: ${JSON.stringify({ type: "extension_event", name: "omo.terminal.background",
       sessionId: owner, data })}\n\n`);
-  });
+  }, next => { states = next; });
 }
 
 async function capture(browser: Bun.WebView, pane: string, width: number, theme: string, destination = evidence) {
@@ -206,6 +208,54 @@ async function capture(browser: Bun.WebView, pane: string, width: number, theme:
   await frames(browser);
   await Bun.write(`${destination}/${pane}-${width}-${theme}.png`, await browser.screenshot());
 }
+
+browserTest("agent rows show live diffusion and settle once on real state changes", async () => {
+  for (const [width, theme] of [[1440, "light"], [390, "dark"]] as const) {
+    const failedKey = "d".repeat(64);
+    await workbench(width, 780, theme, async (browser, requests, _writes, _monitor, _shell, _ended, _roster, setStates) => {
+      setStates({ [failedKey]: "running" });
+      await browser.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
+      await clickInPane(browser, "#runtime-open-subagents");
+      const row = (key: string) => `.task-run[data-task-key="${key}"]`;
+      const main = row(taskKey);
+      const secondary = row(failedKey);
+      await wait(browser, visible(`${main} [data-state=running]`));
+      await wait(browser, visible(`${secondary} [data-state=running]`));
+      const motion = (selector: string, running = false) => browser.evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(`${selector} > summary${running ? " .execution-heading" : ""}`)}), "::after").animationName`);
+      expect(await motion(main, true)).toBe("journal-run-wave");
+      expect(await motion(row(otherKey))).toBe("none");
+      await capture(browser, "agent-roster-live", width, theme);
+      await clickInPane(browser, `${main} > summary`);
+      await clickInPane(browser, ".task-output-open");
+      await wait(browser, visible(".task-reader-open"));
+      await clickInPane(browser, ".task-reader-open");
+      await wait(browser, visible('#task-reader-dialog[data-task-state="running"]'));
+      expect(await browser.evaluate(`getComputedStyle(document.querySelector(".task-reader-header"), "::after").animationName`)).toBe("journal-run-wave");
+      await browser.evaluate(`Promise.allSettled(document.querySelector("#task-reader-dialog").getAnimations({subtree:true})
+        .filter(a => Number.isFinite(a.effect.getComputedTiming().endTime)).map(a => a.finished))`);
+      await capture(browser, "agent-window-live", width, theme);
+      await browser.press("Escape");
+      await clickInPane(browser, ".task-back");
+      setStates({ [taskKey]: "completed", [failedKey]: "failed" });
+      await clickInPane(browser, "#details-refresh");
+      await wait(browser, visible(`${main}[data-task-arrival=done]`));
+      await wait(browser, visible(`${secondary}[data-task-arrival=failed]`));
+      expect(await motion(main)).toBe("journal-receipt-wave");
+      expect(await motion(secondary)).toBe("journal-refusal-wave");
+      await capture(browser, "agent-roster-resolved", width, theme);
+      const reads = requests.filter(path => path.endsWith("/native-runtime")).length;
+      await clickInPane(browser, "#details-refresh");
+      await wait(browser, `!document.querySelector(${JSON.stringify(`${main}[data-task-arrival]`)})`);
+      expect(requests.filter(path => path.endsWith("/native-runtime"))).toHaveLength(reads + 1);
+      expect(await motion(main, true)).toBe("none");
+      await browser.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+      setStates({ [taskKey]: "running" });
+      await clickInPane(browser, "#details-refresh");
+      await wait(browser, visible(`${main} [data-state=running]`));
+      expect(await motion(main)).toBe("none");
+    });
+  }
+}, 25000);
 
 browserTest("background loads independent rosters when a monitor ends during the snapshot read", async () => {
   const requested = Promise.withResolvers<void>();

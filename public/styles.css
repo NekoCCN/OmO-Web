@@ -195,6 +195,45 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
+.notice-receipts { display: flex; flex-wrap: wrap; gap: 0 var(--s1); min-inline-size: 0; }
+.notice-receipts:not(:has(> :not([hidden]))) { display: none; }
+.notice-receipt {
+  flex: none;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  color: var(--muted);
+}
+.notice-receipt > summary {
+  min-block-size: var(--control-compact);
+  padding: var(--s1);
+  color: var(--accent);
+  white-space: nowrap;
+}
+.notice-receipt > p {
+  position: absolute;
+  z-index: 4;
+  inset: auto 0 calc(100% + var(--s2));
+  inline-size: min(24rem, calc(100vw - var(--s6)));
+  margin-inline-start: auto;
+  max-block-size: min(24vh, 12rem);
+  overflow: auto;
+  padding: var(--s2) var(--s3);
+  border: var(--stroke) solid var(--edge);
+  border-radius: var(--r1);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  white-space: pre-wrap;
+}
+@media (pointer: coarse) {
+  .notice-receipt > summary { min-block-size: var(--touch); }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .notice[data-exiting] { animation: notice-retire 680ms var(--ease-out) both; }
+  .notice-receipt:not([hidden]) > summary { animation: notice-receipt-in var(--motion-tint); }
+  @keyframes notice-retire { to { opacity: 0; transform: translateY(calc(-1 * var(--s2))); } }
+  @keyframes notice-receipt-in { from { opacity: .25; transform: translateY(var(--s1)); } }
+}
 body { margin: 0; color: var(--ink); background: var(--page); font: var(--body)/1.55 var(--font); overflow-wrap: anywhere; -webkit-font-smoothing: antialiased; }
 ::selection { color: var(--ink); background: var(--accent-tint); }
 * { scrollbar-color: var(--edge) transparent; scrollbar-width: thin; }

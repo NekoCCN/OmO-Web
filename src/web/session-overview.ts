@@ -1,7 +1,7 @@
 import type { Api } from "./api.ts";
 import { RequestError } from "./api.ts";
 import { historyMarquee } from "./cli-history-marquee.ts";
-import { unverifiedDeletion } from "./cli-history-removal.ts";
+import { parkedDeletion, unverifiedDeletion } from "./cli-history-removal.ts";
 import { historyTime } from "./cli-history-tree.ts";
 import { byId, button, el, list, notice, object, str } from "./dom.ts";
 import { tr } from "./locale.ts";
@@ -17,7 +17,7 @@ const btn = (id: string) => byId(id, HTMLButtonElement);
 
 function deletionReason(status?: string, reason?: string) {
   switch (status) {
-    case "in_use": return tr("使用中，未删除", "In use — not deleted");
+    case "in_use": return reason === "rpc-parked" ? parkedDeletion() : tr("使用中，未删除", "In use — not deleted");
     case "stale": return tr("记录已变，请刷新", "Record changed. Refresh.");
     case "unsafe": return tr("记录未通过校验，未删除", "Record failed validation — not deleted");
     case "unverified": return unverifiedDeletion(reason);

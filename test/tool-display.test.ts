@@ -202,10 +202,16 @@ browserTest("live turn feedback distinguishes thinking, tool execution and writi
         bounds.push(info.size);
         expect(info.inView).toBe(true);
         expect(info.motion).toContain(name === "thinking" ? "activity-think" : name === "tool" ? "activity-call" : "activity-write");
-        const ended = await browser.evaluate(`Promise.allSettled(${feedback}.getAnimations({subtree:true})
-          .filter(animation => Number.isFinite(animation.effect.getComputedTiming().endTime)).map(animation => animation.finished))
-          .then(() => ${feedback}.getAnimations({subtree:true}).length)`);
-        expect(ended).toBe(0);
+        const motion = await browser.evaluate<{ finite: number; sustained: string[] }>(`(async () => {
+          const animations = () => ${feedback}.getAnimations({subtree:true});
+          const finite = animation => Number.isFinite(animation.effect.getComputedTiming().endTime);
+          await Promise.allSettled(animations().filter(finite).map(animation => animation.finished));
+          const live = animations();
+          return { finite: live.filter(finite).length,
+            sustained: live.filter(animation => !finite(animation) && animation.playState === "running").map(animation => animation.animationName) };
+        })()`);
+        expect(motion.finite).toBe(0);
+        expect(motion.sustained).toContain(name === "thinking" ? "activity-think" : name === "tool" ? "activity-call" : "activity-write");
         expect(await browser.evaluate(`document.querySelectorAll("#messages .reply-signal").length`)).toBe(name === "writing" ? 1 : 0);
         await capture(browser, `feedback-${width}-${name}`);
       };
@@ -251,6 +257,8 @@ browserTest("live turn feedback distinguishes thinking, tool execution and writi
       expect(await browser.evaluate(`getComputedStyle(window.replySignal, "::after").animationName`)).toBe("none");
       await capture(browser, `feedback-${width}-reduced`);
 
+      await browser.cdp("Emulation.setEmulatedMedia", { features: [scheme] });
+      expect(await browser.evaluate(`${feedback}.getAnimations({subtree:true}).some(animation => !Number.isFinite(animation.effect.getComputedTiming().endTime))`)).toBe(true);
       emit({ type: "message_end", message: continued });
       emit({ type: "agent_settled" });
       await waitFor(browser, `!${feedback}.hasAttribute("data-phase") && document.querySelector("#stop").hidden
@@ -1028,10 +1036,15 @@ browserTest("Keyboard disclosure and live settlement give bounded feedback witho
         for (const type of ["transitionrun", "animationstart"]) ${summary}.addEventListener(type, event => {
           window.toolFeedback.push([type, event.propertyName ?? event.animationName]);
         }); })()`);
-      // A running tool now shows its own progress rail. What must still hold is
-      // that the rail never resizes the card or the disclosure target.
-      const runningIndicator = await browser.evaluate(`getComputedStyle(${details}, "::after").animationName`);
-      expect(runningIndicator).toBe(mode === "normal" ? "tool-running-rail" : "none");
+      const running = await browser.evaluate<{ motion: string; paint: string }>(`(() => {
+        const effect = getComputedStyle(${details}, "::after");
+        return { motion: effect.animationName, paint: effect.backgroundImage };
+      })()`);
+      expect(running.motion).toBe(mode === "normal" ? "tool-running-diffusion" : "none");
+      if (mode === "normal") {
+        expect(running.paint).toContain("radial-gradient");
+        expect(running.paint).not.toContain("repeating-linear-gradient");
+      }
       const runningFrame = `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`;
       const beforeRunning = await browser.evaluate<number[]>(measure);
       await browser.evaluate(runningFrame);

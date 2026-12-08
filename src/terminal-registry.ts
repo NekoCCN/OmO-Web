@@ -4,8 +4,9 @@ import type { BigIntStats } from "node:fs";
 import { lstat, open, opendir, realpath } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
+import type { HistoryOwner } from "./cli-history.ts";
 import { verifyWindowsTerminalAcl } from "./windows-terminal-acl.ts";
 import { windowsTerminalEndpoint, windowsTerminalPath } from "./windows-terminal-endpoint.ts";
 
@@ -41,6 +42,11 @@ const generationRpcHost = z.object({
   instance_id: z.uuid(), generation: z.literal(0), launchProfileId: z.string().regex(rpcHostLaunchProfileId),
   pid: z.int().positive(), processStartTime: startTime, socket: z.string(), writer,
 });
+const parkedRecord = z.object({
+  sessionPath: z.string().max(4096).refine(path => isAbsolute(path) && !path.includes("\0")),
+  durableSessionId: z.string().min(1).max(256).optional(),
+  retainOnDisconnect: z.boolean(),
+});
 
 export type TerminalRegistry = {
   readonly profile: string;
@@ -55,6 +61,11 @@ export type TerminalEndpoint = {
   readonly name: string;
 };
 type WindowsOwnerEndpoint = { readonly endpoint: TerminalEndpoint; readonly secret: Buffer };
+
+function parkedOwner(name: string, record: z.infer<typeof parkedRecord>): HistoryOwner | undefined {
+  if (name !== `${hash(record.sessionPath).slice(0, 16)}.json`) return;
+  return { path: record.sessionPath, nativeId: record.durableSessionId, parked: true };
+}
 
 /** A bounded two-phase registry snapshot. No secret is put on the wire until
  * the filesystem identities and effective ACLs of the snapshot are checked. */
@@ -131,6 +142,7 @@ export async function captureWindowsTerminalOwners(agentDir: string, signal: Abo
   const entries = await names(directory, MAX_REGISTRY_ENTRIES);
   if (!entries) return;
   const terminals: WindowsOwnerEndpoint[] = [];
+  const parkedOwners: HistoryOwner[] = [];
   for (const entry of entries) {
     if (entry.name === "layout.json" && entry.isFile()) {
       if (!await json(join(directory, entry.name), z.strictObject({ layout: z.literal(2), dir: z.string().regex(registryName) }))) return;
@@ -153,8 +165,19 @@ export async function captureWindowsTerminalOwners(agentDir: string, signal: Abo
           !await remember(dirname(dirname(socket)), "directory") || !await remember(dirname(socket), "directory") ||
           !await proveAbsent(join(dir, "host.pid")) || !await proveAbsent(`${socket}.secret`) || !await proveAbsent(socket) ||
           (await names(join(dir, "generations"), 0))?.length !== 0 ||
-          (await names(join(dir, "reservations"), 0))?.length !== 0 ||
-          (await names(join(dir, "handover-parked"), 0))?.length !== 0) return;
+          (await names(join(dir, "reservations"), 0))?.length !== 0) return;
+      const parked = join(dir, "handover-parked");
+      if (!await proveAbsent(parked)) {
+        const records = await names(parked, MAX_REGISTRY_ENTRIES);
+        if (!records) return;
+        for (const file of records) {
+          if (!file.isFile() || !/^[a-f0-9]{16}\.json$/u.test(file.name)) return;
+          const record = await json(join(parked, file.name), parkedRecord);
+          const owner = record && parkedOwner(file.name, record);
+          if (!owner) return;
+          parkedOwners.push(owner);
+        }
+      }
       continue;
     }
     const owner = await json(join(dir, "host.pid"), pointer);
@@ -199,7 +222,7 @@ export async function captureWindowsTerminalOwners(agentDir: string, signal: Abo
     return !signal.aborted;
   };
   if (!await unchanged()) return;
-  return { terminals, unchanged };
+  return { terminals, parkedOwners, unchanged };
 }
 
 async function fileOperation<T>(operation: Promise<T>): Promise<T | undefined> {
@@ -507,70 +530,104 @@ export async function registeredTerminal(registry: TerminalRegistry, name: strin
   return { endpoint, secret: secret.bytes };
 }
 
-/**
- * True only for a structurally valid, filesystem-bound rpc_host registration that
- * lives outside the terminal registry. A valid rpc_host shares its pointer writer
+async function parkedRpcOwners(path: string, signal: AbortSignal) {
+  const info = await stat(path);
+  if (!info) return await absent(path) ? { stamp: "absent", owners: [] } : undefined;
+  const identity = await directoryChain(path, true);
+  const files = identity && await fileOperation(opendir(path));
+  if (!files) return;
+  const rows = new Map<string, { readonly stamp: string; readonly owner: HistoryOwner }>();
+  try {
+    while (!signal.aborted) {
+      const file = await fileOperation(files.read());
+      if (file === null) break;
+      if (!file?.isFile() || !/^[a-f0-9]{16}\.json$/u.test(file.name) || rows.size >= MAX_REGISTRY_ENTRIES) return;
+      const record = await registryFile(join(path, file.name), parkedRecord);
+      const owner = record && parkedOwner(file.name, record.value);
+      if (!record || !owner) return;
+      rows.set(file.name, { stamp: record.stamp, owner });
+    }
+  } finally {
+    await fileOperation(files.close());
+  }
+  for (const [name, row] of rows) {
+    if (signal.aborted || (await registryFile(join(path, name), parkedRecord))?.stamp !== row.stamp) return;
+  }
+  const latest = await stat(path);
+  if (signal.aborted || !latest || version(latest) !== version(info) || await directoryChain(path, true) !== identity) return;
+  const names = [...rows.keys()].sort();
+  return { stamp: JSON.stringify([version(info), names.map(name => [name, rows.get(name)?.stamp])]),
+    owners: [...rows.values()].map(row => row.owner) };
+}
+
+/** A structurally valid, filesystem-bound rpc_host lives outside the terminal
+ * registry but its parked records still reserve those sessions
+ * for reopen. A valid rpc_host shares its pointer writer
  * with the creating terminal but its generation pid/processStartTime belong to the
  * RPC host daemon, so only the writer linkage is required. The socket file, secret,
  * and process liveness are deliberately not required: a dead endpoint must not
  * block history ownership once the registry metadata itself is authenticated.
- * Unknown kinds and any malformed metadata return false (fail closed).
+ * Unknown kinds and any malformed metadata fail closed.
  */
-export async function verifiedRpcHostRegistration(registry: TerminalRegistry, name: string): Promise<boolean> {
+export async function rpcHostHistoryProof(registry: TerminalRegistry, name: string, signal: AbortSignal): Promise<{
+  readonly stamp: string; readonly owners: readonly HistoryOwner[];
+} | undefined> {
+  if (signal.aborted) return;
   const dir = join(registry.directory, name);
   const directoryId = await directoryChain(dir, true);
-  if (!directoryId || !(await directoryChain(registry.directory, true))) return false;
+  if (!directoryId || !(await directoryChain(registry.directory, true))) return;
   const endpointFile = await registryFile(join(dir, "endpoint.json"), manifestRpcHost);
-  if (!endpointFile) return false;
+  if (!endpointFile) return;
   const socket = endpointFile.value.socket;
   const filename = basename(socket);
-  if (!rpcHostSocketName.test(filename) || hash(socket).slice(0, 16) !== name) return false;
+  if (!rpcHostSocketName.test(filename) || hash(socket).slice(0, 16) !== name) return;
 
   const primary = join(registry.profile, "rpc", "shards", filename);
   if (Buffer.byteLength(primary) <= MAX_SOCKET_PATH_BYTES) {
-    if (socket !== primary) return false;
+    if (socket !== primary) return;
   } else {
     const fallbackName = `senpi-rpc-${hash(registry.profile).slice(0, 8)}`;
     const scopedRoot = join(tmpdir(), fallbackName);
     const scoped = join(scopedRoot, "shards", filename);
     const fallback = Buffer.byteLength(scoped) <= MAX_SOCKET_PATH_BYTES ? scopedRoot : join("/tmp", fallbackName);
-    if (socket !== join(fallback, "shards", filename) || !(await directoryChain(fallback, true))) return false;
+    if (socket !== join(fallback, "shards", filename) || !(await directoryChain(fallback, true))) return;
   }
-  if (Buffer.byteLength(socket) > MAX_SOCKET_PATH_BYTES) return false;
+  if (Buffer.byteLength(socket) > MAX_SOCKET_PATH_BYTES) return;
   const socketDirectoryId = await directoryChain(dirname(socket), true);
-  if (!socketDirectoryId) return false;
+  if (!socketDirectoryId) return;
 
   const pointerPath = join(dir, "host.pid");
   const generations = join(dir, "generations");
   const owner = await registryFile(pointerPath, pointer);
   if (!owner) {
-    // Native prunes the pointer and generations after an exit, but retains the manifest.
-    // Treat that exact dormant shard as non-TUI; an incomplete/live registration is not proof.
-    const parked = join(dir, "handover-parked");
-    return await absent(pointerPath) && await absent(socket) && await absent(`${socket}.secret`) &&
-      await emptyPrivateDirectory(generations) &&
-      await emptyPrivateDirectory(join(dir, "reservations")) &&
-      (await absent(parked) || await emptyPrivateDirectory(parked)) &&
-      (await registryFile(join(dir, "endpoint.json"), manifestRpcHost))?.stamp === endpointFile.stamp &&
-      await directoryChain(dir, true) === directoryId &&
-      await absent(pointerPath) && await absent(socket);
+    // Native prunes the pointer and generations after exit, not the parked journals.
+    if (!await absent(pointerPath) || !await absent(socket) || !await absent(`${socket}.secret`)) return;
+    const parked = await parkedRpcOwners(join(dir, "handover-parked"), signal);
+    if (!parked || !await emptyPrivateDirectory(generations) || !await emptyPrivateDirectory(join(dir, "reservations")) ||
+        (await registryFile(join(dir, "endpoint.json"), manifestRpcHost))?.stamp !== endpointFile.stamp ||
+        await directoryChain(dir, true) !== directoryId || await directoryChain(dirname(socket), true) !== socketDirectoryId ||
+        !await absent(pointerPath) || !await absent(socket) || !await absent(`${socket}.secret`)) return;
+    return { stamp: JSON.stringify([directoryId, socketDirectoryId, endpointFile.stamp, parked.stamp]), owners: parked.owners };
   }
   const instance = owner.value.instance_id;
-  if (owner.value.generation_dir !== `generations/${instance}`) return false;
+  if (owner.value.generation_dir !== `generations/${instance}`) return;
   const generationDir = join(generations, instance);
   const generationDirectoryId = await directoryChain(generationDir, true);
-  if (!generationDirectoryId || !(await directoryChain(generations, true))) return false;
+  if (!generationDirectoryId || !(await directoryChain(generations, true))) return;
   const entries = await fileOperation(opendir(generations));
-  if (!entries) return false;
+  if (!entries) return;
   try {
     const first = await fileOperation(entries.read());
-    if (!first?.isDirectory() || first.name !== instance || await fileOperation(entries.read()) !== null) return false;
+    if (!first?.isDirectory() || first.name !== instance || await fileOperation(entries.read()) !== null) return;
   } finally {
     await fileOperation(entries.close());
   }
   const current = await registryFile(join(generationDir, "host.pid"), generationRpcHost);
   if (!current || current.value.instance_id !== instance || current.value.socket !== socket ||
     current.value.writer.pid !== owner.value.writer.pid ||
-    current.value.writer.startTime !== owner.value.writer.startTime) return false;
-  return true;
+    current.value.writer.startTime !== owner.value.writer.startTime) return;
+  const parked = await parkedRpcOwners(join(dir, "handover-parked"), signal);
+  if (!parked) return;
+  return { stamp: JSON.stringify([directoryId, socketDirectoryId, generationDirectoryId,
+    endpointFile.stamp, owner.stamp, current.stamp, parked.stamp]), owners: parked.owners };
 }

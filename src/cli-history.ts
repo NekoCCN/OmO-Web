@@ -68,7 +68,7 @@ type JournalSelection = { readonly path: string; readonly stamp: string; readonl
 export type ScopedSummary = CliSessionSummary & { readonly nativeSessionId: string; readonly workspaceKey?: string;
   readonly journal?: JournalSelection };
 export type HistoryDeleteStatus = "deleted" | "stale" | "unsafe" | "in_use" | "unverified" | "failed" | "outcome_unknown";
-export type HistoryOwner = { readonly nativeId?: string | null; readonly path?: string | null };
+export type HistoryOwner = { readonly nativeId?: string | null; readonly path?: string | null; readonly parked?: true };
 export type DeletionInventoryCause = "ok" | "unsupported" | "mover-unverified" | "scan-budget" | "bucket-changed" | "unsafe";
 export type DeletionInventoryResult = {
   readonly inventory: DeletionInventory | "unsafe" | "unverified";

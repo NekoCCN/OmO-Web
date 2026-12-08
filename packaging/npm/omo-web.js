@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { cliTr } from "./locale.js";
 import { startTui, stopWindowsServer } from "./tui.js";
 import { createWindowsPasswordFile } from "./windows-password.js";
+import { serviceCommand } from "./service.js";
 
 const args = process.argv.slice(2);
 const version = () => JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
@@ -15,11 +16,12 @@ const terminal = process.stdin.isTTY && process.stdout.isTTY && process.env.TERM
 if (args.length === 1 && args[0] === "--version") {
   console.log(version());
 } else if (args.length === 1 && ["--help", "-h"].includes(args[0])) {
-  console.log(`${cliTr("用法：", "Usage:")} omo-web [tui | serve | password-file <path>]
+  console.log(`${cliTr("用法：", "Usage:")} omo-web [tui | serve | service | password-file <path>]
 
   omo-web                       ${cliTr("在交互终端打开启动器，否则直接启动服务。", "Open the launcher in a terminal; start directly otherwise.")}
   omo-web tui                   ${cliTr("打开交互式启动器。", "Open the interactive launcher.")}
   omo-web serve                 ${cliTr("直接启动 Web 服务。", "Start the Web service directly.")}
+  omo-web service --help        ${cliTr("注册或控制用户后台服务。", "Register or control a background user service.")}
   omo-web password-file <path>  ${cliTr("创建私密随机密码文件，不覆盖。", "Create a private random password file without overwriting.")}
 
 ${cliTr("需要 Bun 和 OmO Native (omo)。默认使用当前目录。", "Requires Bun and OmO Native (omo). Defaults to the current directory.")}
@@ -35,6 +37,8 @@ ${cliTr("仅在受限私网或 VPN 使用无密码模式；脚本需显式设置
 https://github.com/NekoCCN/OmO-Web/blob/main/docs/usage.md`);
 } else if (args.length === 2 && args[0] === "password-file" && args[1]) {
   process.exitCode = await createPasswordFile(args[1]);
+} else if (args[0] === "service") {
+  process.exitCode = await serviceCommand(args.slice(1), { cli: fileURLToPath(import.meta.url), entry });
 } else if (args.length > 1 || (args.length === 1 && args[0] !== "tui" && args[0] !== "serve")) {
   console.error(cliTr("omo-web: 参数不受支持。请查看 omo-web --help。",
     "omo-web: unsupported arguments. See omo-web --help."));
