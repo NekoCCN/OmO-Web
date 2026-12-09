@@ -3,11 +3,12 @@ import { RequestError } from "./api.ts";
 import { byId, button, el, notice, object, option, str } from "./dom.ts";
 import type { Wire } from "./dom.ts";
 import { tr } from "./locale.ts";
+import { uploadError, uploadFile } from "./workspace-upload.ts";
 
 type Platform = "posix" | "win32";
 type Purpose = "workspace" | "browse";
 type RevealDirection = "child" | "parent";
-type Operation = { readonly kind: "browse" | "prepare" | "apply" | "folder" | "remove"; readonly controller: AbortController };
+type Operation = { readonly kind: "browse" | "prepare" | "apply" | "folder" | "remove" | "upload"; readonly controller: AbortController };
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const isTimeout = (error: unknown): boolean => error instanceof DOMException && error.name === "TimeoutError";
@@ -70,12 +71,16 @@ export function workspaceBrowser(
   const folderCreate = byId("workspace-browser-folder-create", HTMLButtonElement);
   const folderCancel = byId("workspace-browser-folder-cancel", HTMLButtonElement);
   const newFolder = byId("workspace-browser-new-folder", HTMLButtonElement);
+  const folderActions = newFolder.parentElement!;
+  const upload = byId("workspace-browser-upload", HTMLButtonElement);
+  const uploadInput = byId("workspace-browser-files", HTMLInputElement);
   const removeFolder = byId("workspace-browser-remove", HTMLButtonElement);
   let platform: Platform | undefined;
   let operation: Operation | undefined;
   let parent = "";
   let restore: (() => void) | undefined;
   let listed = "";
+  let uploadTarget = "";
   let steadyStatus = "";
 
   function message(text = "", error = false): void {
@@ -117,7 +122,8 @@ export function workspaceBrowser(
 
   function render(): void {
     const applying = operation?.kind === "apply";
-    const mutating = applying || operation?.kind === "folder" || operation?.kind === "remove";
+    const uploading = operation?.kind === "upload";
+    const mutating = applying || uploading || operation?.kind === "folder" || operation?.kind === "remove";
     const preparing = operation?.kind === "prepare";
     const browsing = operation?.kind === "browse";
     const busy = mutating || preparing;
@@ -142,6 +148,10 @@ export function workspaceBrowser(
     // authorized root, and the server re-checks that nothing is open there.
     newFolder.hidden = !listed || busy || naming();
     newFolder.disabled = pending;
+    upload.hidden = !uploadTarget || naming();
+    folderActions.hidden = newFolder.hidden && upload.hidden;
+    upload.disabled = (pending && !uploading) || input.value !== listed;
+    upload.setAttribute("aria-disabled", String(pending || input.value !== listed));
     removeFolder.hidden = !listed || busy || naming() || !scope().roots.includes(listed);
     removeFolder.disabled = pending;
     for (const control of entries.querySelectorAll<HTMLButtonElement>("button.workspace-entry")) {
@@ -151,7 +161,7 @@ export function workspaceBrowser(
     entries.toggleAttribute("data-pending", retaining);
     current.toggleAttribute("data-pending", retaining);
     entries.setAttribute("aria-busy", String(pending));
-    close.setAttribute("aria-disabled", String(applying));
+    close.setAttribute("aria-disabled", String(applying || uploading));
   }
 
   function abort(): void {
@@ -164,7 +174,7 @@ export function workspaceBrowser(
     kind: Operation["kind"], route: string, body: object,
     accept: (data: Wire) => void, reject: (error: unknown) => void,
   ): Promise<void> {
-    if (!modal.open || operation?.kind === "apply" || !platform) return;
+    if (!modal.open || operation?.kind === "apply" || operation?.kind === "upload" || !platform) return;
     abort();
     const active = { kind, controller: new AbortController() };
     operation = active;
@@ -199,6 +209,7 @@ export function workspaceBrowser(
   function resetListing(): void {
     parent = "";
     listed = "";
+    uploadTarget = "";
     steadyStatus = "";
     clearReveal();
     current.textContent = "";
@@ -219,6 +230,7 @@ export function workspaceBrowser(
     }
     parent = str(data.parent);
     listed = canonical;
+    uploadTarget = str(data.uploadTarget);
     current.textContent = canonical;
     current.hidden = false;
     input.value = canonical;
@@ -367,7 +379,7 @@ export function workspaceBrowser(
   }
 
   function dismiss(): void {
-    if (operation?.kind === "apply") return;
+    if (operation?.kind === "apply" || operation?.kind === "upload") return;
     abort();
     modal.close();
   }
@@ -417,6 +429,39 @@ export function workspaceBrowser(
   roots.addEventListener("change", () => browse(roots.value));
   up.addEventListener("click", () => openDirectory(parent, "browse"));
   newFolder.addEventListener("click", startNaming);
+  upload.addEventListener("click", () => {
+    if (!operation && uploadTarget && input.value === listed) uploadInput.click();
+  });
+  uploadInput.addEventListener("change", () => {
+    const files = [...uploadInput.files ?? []];
+    uploadInput.value = "";
+    if (!files.length || operation || !modal.open || !uploadTarget || input.value !== listed) return;
+    const path = listed, target = uploadTarget;
+    const active = { kind: "upload" as const, controller: new AbortController() };
+    operation = active;
+    render();
+    message(tr("正在上传…", "Uploading…"));
+    void (async () => {
+      let saved = 0;
+      let failure = "";
+      for (const file of files.slice(0, 16)) {
+        if (operation !== active) return;
+        try {
+          await uploadFile(api, path, target, file, AbortSignal.any([active.controller.signal, AbortSignal.timeout(20_000)]));
+          saved++;
+        } catch (error) { failure = `${file.name} · ${uploadError(error)}`; break; }
+      }
+      if (operation !== active || !modal.open) return;
+      operation = undefined;
+      if (!failure && files.length > 16) failure = tr("每次最多上传 16 个文件。", "Upload up to 16 files at a time.");
+      const receipt = [saved ? tr(`已上传 ${saved} 个文件`, `Uploaded ${saved} ${saved === 1 ? "file" : "files"}`) : "", failure].filter(Boolean).join(" · ");
+      void request("browse", "browse", { path }, data => {
+        paint(data);
+        message(receipt, Boolean(failure));
+        if (!upload.hidden) upload.focus({ preventScroll: true });
+      }, () => message([receipt, tr("未能刷新目录。", "Couldn't refresh the folder.")].filter(Boolean).join(" · "), true));
+    })();
+  });
   folderCancel.addEventListener("click", stopNaming);
   folderForm.addEventListener("submit", event => {
     event.preventDefault();

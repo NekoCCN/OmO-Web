@@ -105,12 +105,14 @@ export class Api {
 
   async request(path: string, body?: object, signal?: AbortSignal, expectedStatus?: number): Promise<Wire> {
     const post = body !== undefined;
+    const file = body instanceof File ? body : undefined;
     const authGeneration = this.authGeneration;
     const response = await fetch(path, {
       method: post ? "POST" : "GET",
       signal,
       cache: "no-store",
-      ...(post ? { headers: { "Content-Type": "application/json", "X-OmO-Token": this.token }, body: JSON.stringify(body) } : {}),
+      ...(post ? { headers: { "Content-Type": file ? file.type || "application/octet-stream" : "application/json", "X-OmO-Token": this.token },
+        body: file ?? JSON.stringify(body) } : {}),
     });
     let data: Wire;
     try {

@@ -60,6 +60,25 @@ browserTest("the directory dialog creates a folder and removes a session-free ro
   expect(await browser.evaluate(`document.querySelector("#workspace-browser-folder-form").hidden`)).toBe(false);
   await browser.click("#workspace-browser-folder-cancel");
 
+  if (process.platform === "linux") {
+    await browser.click("#workspace-browser-entries button.workspace-entry");
+    await waitFor(browser, `document.querySelector('#workspace-browser-current').textContent === ${JSON.stringify(join(root, "fresh"))}
+      && !document.querySelector('#workspace-browser-upload').disabled`);
+    expect(await browser.evaluate(`document.querySelector('#workspace-browser-files').accept`)).toBe("");
+    await browser.evaluate(`(() => {
+      const input = document.querySelector('#workspace-browser-files');
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(['plain text'], 'review.txt', { type: 'text/plain' }));
+      input.files = transfer.files; input.dispatchEvent(new Event('change'));
+    })()`);
+    await waitFor(browser, `document.querySelector('#workspace-browser-entries').textContent.includes('review.txt')
+      && document.querySelector('#workspace-browser-feedback').textContent.includes('Uploaded 1 file')`);
+    expect(await readFile(join(root, "fresh", "review.txt"), "utf8")).toBe("plain text");
+    const evidence = process.env.OMO_TOOL_DISPLAY_EVIDENCE;
+    if (evidence) await Bun.write(join(evidence, "uploaded-file-390.png"), await browser.screenshot());
+    await browser.click("#workspace-browser-up");
+    await waitFor(browser, `document.querySelector('#workspace-browser-current').textContent === ${JSON.stringify(root)}`);
+  }
   await browser.click("#workspace-browser-remove");
   await waitFor(browser, `document.querySelector("#workspace-browser-feedback").textContent.includes("Removed from workspaces")`);
   expect(await browser.evaluate(`[...document.querySelectorAll("#workspace-browser-root option")].map(option => option.value)`)).toEqual([""]);

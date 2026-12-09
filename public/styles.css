@@ -151,6 +151,13 @@
   --ink: #263544; --muted: #465b6c; --edge: #6b8092;
   --accent: #315773; --accent-bg: #3a607d;
 }
+:root {
+  --fx-wash: 32%; --fx-core: 75%; --fx-peak: .7; --fx-stroke: 3px; --fx-pass: 860ms;
+  --fx-light: color-mix(in oklch, var(--accent) 76%, #8c71ff);
+  --fx-secondary: color-mix(in oklch, var(--accent) 48%, #26c9e9);
+}
+:root[data-effects="gentle"] { --fx-wash: 13%; --fx-core: 31%; --fx-peak: .31; --fx-stroke: 1px; --fx-pass: 560ms; }
+:root[data-effects="vivid"] { --fx-wash: 52%; --fx-core: 96%; --fx-peak: .93; --fx-stroke: 4px; --fx-pass: 1080ms; }
 :root[data-theme="dark"][data-palette="sakura"] {
   --palette-page: #211820; --palette-surface: #302430; --palette-wash: #915c79;
   --ink: #faedf4; --muted: #d4bac8; --edge: #b499aa;

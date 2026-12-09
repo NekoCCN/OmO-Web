@@ -34,6 +34,8 @@ test("workbench changes survive restart without resurrecting migrated membership
       client.post({ type: "open", id: "two", base: stale.revision }),
       client.post({ type: "preference", key: "palette", value: "teal", base: stale.revision }),
     ]);
+    expect((await client.post({ type: "preference", key: "effects", value: "vivid", base: stale.revision })).status).toBe(200);
+    expect((await client.post({ type: "preference", key: "effects", value: "unknown", base: stale.revision })).status).toBe(400);
     expect((await client.post({ type: "migrate", sessions: ["old"], preferences: { theme: "light" } })).status).toBe(200);
     expect((await client.post({ type: "open", id: "blocked", base: stale.revision }, "")).status).toBe(403);
     expect((await client.post({ type: "preference", key: "language", value: "invalid", base: stale.revision })).status).toBe(400);
@@ -44,7 +46,7 @@ test("workbench changes survive restart without resurrecting migrated membership
     client = await connect();
     const state = await (await fetch(`${client.base}/api/workbench-state`)).json();
     expect(state.sessions.sort()).toEqual(["one", "two"]);
-    expect(state.preferences).toEqual({ theme: "dark", palette: "teal", language: "en" });
+    expect(state.preferences).toEqual({ theme: "dark", palette: "teal", language: "en", effects: "vivid" });
     if (process.platform !== "win32") expect((await stat(join(settings.dataDir, "workbench.sqlite"))).mode & 0o777).toBe(0o600);
   } finally {
     await app.stop();

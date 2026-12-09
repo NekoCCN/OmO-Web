@@ -553,20 +553,26 @@ function runtimeBranchPanel(runtime: Wire): HTMLElement {
       : tr("分支不可用。可刷新重试。", "Branch unavailable. Refresh to retry.")));
     return section;
   }
-  const leaf = str(runtime.leafId);
-  section.append(el("p", "small muted", leaf ? tr(`活动分支：${leaf}`, `Active branch: ${leaf}`) : tr("当前没有活动分支。", "No branch is active.")));
   const todo = object(runtime.todo);
   if (str(todo.status) === "ok") {
     const items = todoPhases(todo);
-    const groups = items.childElementCount;
-    if (groups) {
-      const checklist = fold(tr(`待办（${number.format(groups)} 组）`, `Todo (${number.format(groups)} ${groups === 1 ? "group" : "groups"})`),
-        items);
+    const tasks = [...items.querySelectorAll<HTMLElement>("[data-todo-status]")];
+    if (tasks.length) {
+      const counts = el("div", "todo-counts");
+      for (const status of ["in_progress", "pending", "completed", "abandoned"] as const) {
+        const total = tasks.filter(task => task.dataset.todoStatus === status).length;
+        if (!total) continue;
+        const chip = el("span", "todo-state", `${todoStatusText[status]} ${number.format(total)}`);
+        chip.dataset.state = status;
+        counts.append(chip);
+      }
+      const total = number.format(tasks.length);
+      const checklist = fold(tr(`任务清单 · ${total} 项`, `Checklist · ${total} ${tasks.length === 1 ? "task" : "tasks"}`), items);
       checklist.open = true;
-      section.append(checklist);
-    }
+      section.append(counts, checklist);
+    } else section.append(el("p", "small muted", tr("没有待办。", "No tasks.")));
   } else if (todo.status === "none") {
-    section.append(el("p", "small muted", tr("所选分支暂无待办。", "No current Todo on this branch.")));
+    section.append(el("p", "small muted", tr("暂无待办。", "No active or pending tasks.")));
   } else {
     const reason = runtimeInvalidReason[str(todo.reason)] ?? "";
     section.append(el("p", "small muted", [tr("当前待办不可用，数量未知。可刷新重试。",
@@ -576,17 +582,24 @@ function runtimeBranchPanel(runtime: Wire): HTMLElement {
 }
 
 function todoPhases(data: Wire): HTMLElement {
-  const items = el("ul", "inline-list");
+  const items = el("ul", "todo-phases");
   for (const phase of list(data.phases).map(object)) {
-    const entry = el("li", "stack stack--tight");
-    entry.append(el("p", "plain break", str(phase.name) || tr("待办", "Todo")));
-    const tasks = el("ul", "inline-list");
+    const entry = el("li", "todo-phase");
+    const tasks = el("ul", "todo-phase-tasks");
     for (const task of list(phase.tasks).map(object)) {
-      const line = el("li");
-      line.append(el("p", "small break", `${todoStatusText[str(task.status)] ?? str(task.status)} · ${str(task.content)}`));
+      const content = str(task.content);
+      if (!content) continue;
+      const status = str(task.status);
+      const known = Object.hasOwn(todoStatusText, status);
+      const line = el("li", "todo-task");
+      line.dataset.todoStatus = known ? status : "unknown";
+      const label = el("span", "todo-state", known ? todoStatusText[status] : tr("未知状态", "Unknown status"));
+      label.dataset.state = line.dataset.todoStatus;
+      line.append(el("span", "break", content), label);
       tasks.append(line);
     }
-    if (tasks.childElementCount) entry.append(tasks);
+    if (!tasks.childElementCount) continue;
+    entry.append(el("p", "todo-phase-name break", str(phase.name) || tr("待办", "Todo")), tasks);
     items.append(entry);
   }
   return items;

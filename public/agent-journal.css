@@ -398,7 +398,8 @@
     z-index: -1;
     pointer-events: none;
     border-radius: inherit;
-    background: radial-gradient(ellipse at 20% 52%, currentColor 2%, transparent 72%);
+    background: radial-gradient(ellipse at 20% 52%, color-mix(in oklab, currentColor var(--fx-core), transparent) 12%, transparent 76%),
+      linear-gradient(100deg, color-mix(in oklab, currentColor var(--fx-wash), transparent), transparent 62%);
     color: var(--accent);
     mask-image: none;
     transform-origin: 20% center;
@@ -414,7 +415,7 @@
   }
   @keyframes journal-run-wave {
     from { transform: scaleX(.27); opacity: .02; }
-    28% { opacity: .26; }
+    28% { opacity: var(--fx-peak); }
     to { transform: scaleX(1); opacity: 0; }
   }
   @keyframes journal-receipt-wave {

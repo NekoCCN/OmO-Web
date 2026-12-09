@@ -271,6 +271,26 @@ for (const width of [1440, 390, 320]) {
   assert.equal(await js(`${writingCount}`), 0, "Thinking must not borrow the writing marker");
   assert.equal(await js(`document.querySelectorAll("#messages .reply-signal").length`), 0, "Thinking must not mount reply-signal");
   for (const theme of ["light", "dark"]) await capture("thinking", theme);
+  if (!baseline && evidence && width !== 320) {
+    const effects = level => js(`(() => {
+      const input = ${selector("effects")};
+      input.value = ${JSON.stringify(level)}; input.dispatchEvent(new Event('change'));
+      const activity = ${selector("activity-row")};
+      for (const animation of activity.getAnimations({ subtree: true })) {
+        if (!Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.currentTime = 780;
+      }
+      return { level: document.documentElement.dataset.effects, radius: getComputedStyle(activity, '::before').backgroundImage };
+    })()`);
+    const observed = new Set();
+    for (const level of ["gentle", "strong", "vivid"]) {
+      const style = await effects(level);
+      assert.equal(style.level, level);
+      observed.add(style.radius);
+      await capture(`effects-${level}`, "dark");
+    }
+    assert.equal(observed.size, 3, "Each intensity should visibly change the running surface");
+    await effects("strong");
+  }
   if (!baseline) {
     await js(`window.thinkAnims = ${selector("activity-row")}.getAnimations({ subtree: true }).filter(a => !Number.isFinite(a.effect?.getComputedTiming().endTime))`);
     const readsBefore = apiReads;

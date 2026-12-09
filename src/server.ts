@@ -26,7 +26,7 @@ import { TRANSCRIPT_PAGE_BYTES } from "./transcript-pages.ts";
 import { headers, loadWebAccess, WebAccessConfigError } from "./web-access.ts";
 import { webAsset } from "./web-assets.ts";
 import { loginPage } from "./web-login.ts";
-import { WorkspaceAccess, workspacePlatform } from "./workspace-access.ts";
+import { MAX_WORKSPACE_UPLOAD_BYTES, WorkspaceAccess, workspacePlatform } from "./workspace-access.ts";
 import { downloadWorkspaceFile } from "./workspace-download.ts";
 import { WorkbenchState, workbenchMutation } from "./workbench-state.ts";
 
@@ -471,7 +471,7 @@ export async function startApp(settings: AppSettings) {
             throw new WebError(403, "workspace_refused", "此工作目录未获授权或已不可用。");
           }
           const returned = new Map<string, ScopedSummary>();
-          const result: { id: string; name: string; cwd: string; updatedAt: number; adopted: boolean }[] = [];
+          const result: { id: string; name: string; cwd: string; updatedAt: number; adopted: boolean; webSessionId?: string }[] = [];
           let bytes = Buffer.byteLength(JSON.stringify({ available, sessions: [] }));
           const entries = rows.map(row => [historyKey(row, scope !== undefined), row] as const);
           const returnedNativeIds = new Set<string>();
@@ -480,7 +480,9 @@ export async function startApp(settings: AppSettings) {
             if (returned.has(id) || (scope !== undefined && returnedNativeIds.has(row.nativeSessionId))) continue;
             const { cwd, updatedAt, nativeSessionId, workspaceKey } = row;
             const name = scope === undefined ? row.name : row.name.slice(0, 256);
-            const summary = { id, name, cwd, updatedAt, adopted: sessions.findAlias(nativeSessionId, cwd, workspaceKey) !== undefined };
+            const alias = sessions.findAlias(nativeSessionId, cwd, workspaceKey);
+            const summary = { id, name, cwd, updatedAt, adopted: alias !== undefined,
+              ...(scope !== undefined && alias ? { webSessionId: alias } : {}) };
             if (scope !== undefined) {
               bytes += Buffer.byteLength(JSON.stringify(summary)) + Number(result.length > 0);
               if (bytes > MAX_JSON_BYTES) break;
@@ -571,6 +573,21 @@ export async function startApp(settings: AppSettings) {
       } else if (pathname === "/api/workspaces/folder") {
         const { path, name } = folderCreation.parse(await payload(request));
         return json(await workspaces.createDirectory(path, name), 201);
+      } else if (pathname === "/api/workspaces/upload") {
+        if (request.method !== "POST") throw new WebError(405, "method_not_allowed", "此入口只支持 POST。");
+        listener?.timeout(request, 30);
+        const { path, name, target } = folderCreation.extend({ target: z.string().regex(/^[a-f0-9]{64}$/u) })
+          .parse(Object.fromEntries(searchParams));
+        if (searchParams.size !== 3) throw new WebError(400, "invalid_request", "请求参数不正确。");
+        const type = request.headers.get("Content-Type")?.split(";", 1)[0]?.trim();
+        if (!type || !/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/iu.test(type) ||
+            /^(multipart|message)\//iu.test(type)) {
+          throw new WebError(415, "invalid_upload_type", "请选择普通文件。");
+        }
+        if (Number(request.headers.get("Content-Length")) > MAX_WORKSPACE_UPLOAD_BYTES) {
+          throw new WebError(413, "upload_too_large", "文件超过 8 MiB。");
+        }
+        return json(await workspaces.upload(path, target, name, request.body), 201);
       } else if (pathname === "/api/workspaces/remove") {
         const { path } = workspaceRemoval.parse(await payload(request));
         const retained = new Set(workbenchState.snapshot().sessions);

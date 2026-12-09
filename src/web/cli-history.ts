@@ -11,6 +11,7 @@ type Picker = {
   readonly scope: () => { readonly paths: readonly string[]; readonly browse: boolean };
   readonly directoryLabel: (cwd: string) => string;
   readonly bookmarks: () => Iterable<Session>;
+  readonly isOpened: (webId: string) => boolean;
   readonly onDirectory: (cwd: string) => void;
   readonly browse: (onDismiss: () => void) => boolean;
   readonly onClose: () => void;
@@ -48,10 +49,12 @@ export function cliHistory(api: Api, picker: Picker) {
   function renderBookmarks(): void {
     if (!modal.open || index.hidden) return;
     const query = tree.query();
-    const matches = [...picker.bookmarks()].filter(row => row.cwd === tree.cwd && row.name.toLocaleLowerCase().includes(query))
+    const matches = [...picker.bookmarks()].filter(row => row.cwd === tree.cwd)
+      .map(row => ({ ...row, name: tree.titleFor(row.id) ?? row.name }))
+      .filter(row => row.name.toLocaleLowerCase().includes(query))
       .sort((a, b) => b.updatedAt - a.updatedAt);
     const host = box("cli-history-web-list");
-    const signature = JSON.stringify(matches.map(({ id, name, archived }) => [id, name, archived]));
+    const signature = JSON.stringify(matches.map(({ id, name, archived }) => [id, name, archived, picker.isOpened(id)]));
     if (host.dataset.rows === signature) return;
     host.dataset.rows = signature;
     const focus = document.activeElement instanceof HTMLButtonElement && host.contains(document.activeElement) ? document.activeElement.dataset.session : undefined;
@@ -60,6 +63,7 @@ export function cliHistory(api: Api, picker: Picker) {
       const open = button("", () => picker.openBookmark(row), "button--quiet session-link");
       open.dataset.session = row.id;
       open.append(el("span", "", row.name));
+      if (picker.isOpened(row.id)) open.append(el("small", "cli-history-linked", tr("已在 Web 打开", "Opened in Web")));
       if (row.archived) open.append(el("small", "", tr("已归档", "Archived")));
       li.append(open);
       return li;
@@ -212,7 +216,7 @@ export function cliHistory(api: Api, picker: Picker) {
       const session = await api.resumeHistory(row.id);
       if (token !== api.token) return;
       if (session.cwd !== row.cwd) throw new Error(tr("返回的会话不属于所选目录。", "The returned session does not belong to the selected directory."));
-      tree.adopted(row);
+      tree.adopted(row, session.id);
       picker.onResumed(session, stillSelected());
       renderBookmarks();
     } catch (error) {
@@ -259,5 +263,7 @@ export function cliHistory(api: Api, picker: Picker) {
     else renderBookmarks();
     tree.entry().focus();
   }
-  return { open, update, scopeChanged, renderBookmarks };
+  return { open, update, scopeChanged, renderBookmarks, refreshMembership: () => {
+    if (modal.open && !index.hidden) tree.refreshMembership();
+  } };
 }

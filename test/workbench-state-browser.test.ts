@@ -81,6 +81,23 @@ browserTest("separate origins share membership and appearance without disturbing
     await waitFor(a, `!document.querySelector("#prompt").disabled`);
     await a.click("#prompt");
     await a.type("Keep this synthetic draft");
+    if (process.platform === "linux") {
+      expect(await a.evaluate(`document.querySelector('#files').accept`)).toBe("");
+      await a.evaluate(`(() => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File(['From the composer'], 'review notes.txt', { type: 'text/plain' }));
+        const input = document.querySelector('#files');
+        input.files = transfer.files; input.dispatchEvent(new Event('change'));
+      })()`);
+      await waitFor(a, `!document.querySelector('#attach').disabled && document.querySelector('#prompt').value.includes('review notes.txt')`);
+      expect(await readFile(join(root, "review notes.txt"), "utf8")).toBe("From the composer");
+      expect(await a.evaluate(`document.querySelector('#prompt').value`)).toBe('Keep this synthetic draft\nFile: "./review notes.txt"');
+      expect(await a.evaluate(`document.querySelector('#attachments').hidden`)).toBe(true);
+      await a.evaluate(`(() => {
+        const prompt = document.querySelector('#prompt');
+        prompt.value = 'Keep this synthetic draft'; prompt.dispatchEvent(new InputEvent('input'));
+      })()`);
+    }
     await b.navigate("about:blank");
     await b.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
       if (location.origin === ${JSON.stringify(originB.url.origin)} && !sessionStorage.getItem("seeded")) {
@@ -117,6 +134,18 @@ browserTest("separate origins share membership and appearance without disturbing
     await waitFor(a, `!document.querySelector(${JSON.stringify(row("concurrent-a"))}) && !document.querySelector(${JSON.stringify(row("concurrent-b"))})`);
     await b.evaluate(`(() => { const select = document.querySelector("#theme"); select.value = "light"; select.dispatchEvent(new Event("change", { bubbles: true })); })()`);
     await waitFor(a, `document.documentElement.dataset.theme === "light"`);
+    expect(await a.evaluate(`document.documentElement.dataset.effects`)).toBe("strong");
+    const effect = (level: string) => b.evaluate(`(() => {
+      const select = document.querySelector("#effects"); select.value = ${JSON.stringify(level)}; select.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    const wash = (browser: Bun.WebView) => browser.evaluate(`getComputedStyle(document.documentElement).getPropertyValue("--fx-wash").trim()`);
+    expect(await wash(a)).toBe("32%");
+    await effect("gentle");
+    await waitFor(a, `document.documentElement.dataset.effects === "gentle"`);
+    expect(await wash(a)).toBe("13%");
+    await effect("vivid");
+    await waitFor(a, `document.documentElement.dataset.effects === "vivid"`);
+    expect(await wash(a)).toBe("52%");
     const retried = Promise.withResolvers<number>();
     retryObserved = retried.resolve;
     failNextWrite = true;
@@ -138,6 +167,7 @@ browserTest("separate origins share membership and appearance without disturbing
     expect(await a.evaluate(`Boolean(document.querySelector(${JSON.stringify(row(second))}))`)).toBe(false);
     expect(await a.evaluate(`document.documentElement.dataset.theme`)).toBe("light");
     expect(await a.evaluate(`document.documentElement.dataset.palette`)).toBe("teal");
+    expect(await a.evaluate(`document.documentElement.dataset.effects`)).toBe("vivid");
     expect(await a.evaluate(`document.documentElement.lang`)).toBe("zh-CN");
   } finally {
     await app.stop();
@@ -176,6 +206,11 @@ browserTest("durable archived view restores without opening a conversation or ta
     };
     const alpha = await create("Alpha synthetic");
     const state = async () => (await (await fetch(new URL("/api/workbench-state", app.url))).json());
+    const waitArchived = async (expected: boolean) => {
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline && (await state()).navigation.archived !== expected) await Bun.sleep(25);
+      expect((await state()).navigation.archived).toBe(expected);
+    };
     await using a = new Bun.WebView({ backend: { type: "chrome", path: chromium ?? undefined, url: false }, width: 1440, height: 900 });
     await a.navigate(originA.url.href);
     await waitFor(a, `document.querySelector("#connection").dataset.state === "online"`);
@@ -224,6 +259,13 @@ browserTest("durable archived view restores without opening a conversation or ta
       expect(seen).toBe(false);
     }
     expect(await a.evaluate(`document.querySelector("#archived").getAttribute("aria-pressed") === "true"`)).toBe(true);
+    await a.click("#recent");
+    await waitArchived(false);
+    await b.click("#archived");
+    await waitArchived(true);
+    // Explicitly reselecting an already highlighted filter must still win over the other tab.
+    await a.click("#recent");
+    await waitArchived(false);
     await a.reload();
     await waitFor(a, `document.querySelector("#connection").dataset.state === "online" && document.querySelector("#recent").getAttribute("aria-pressed") === "true" && document.querySelector('[data-session="${alpha}"]')`);
     expect(await a.evaluate(`!document.querySelector("#welcome").hidden`)).toBe(true);

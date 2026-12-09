@@ -176,6 +176,15 @@
                 </select>
               </label>
               <p id="language-feedback" class="small muted" role="status" hidden></p>
+              <label class="preference-row">
+                <svg class="icon" viewBox="0 0 15 15" aria-hidden="true" focusable="false"><use href="/icons.svg#hud-dag"/></svg>
+                <span data-en="Effects">特效</span>
+                <select id="effects">
+                  <option value="gentle" data-en="Gentle">柔和</option>
+                  <option value="strong" data-en="Strong" selected>强烈</option>
+                  <option value="vivid" data-en="Vivid">极强</option>
+                </select>
+              </label>
             </div>
           </div>
         </div>
@@ -281,10 +290,10 @@
                   <option value="prompt" data-en="Normal">普通发送</option><option value="steer" data-en="Steer">引导当前轮</option><option value="follow_up" data-en="Queue">本轮后发送</option>
                 </select></label>
               </div>
-              <button class="button button--quiet" id="attach" type="button" title="添加图片" data-en-title="Attach images">
+              <button class="button button--quiet" id="attach" type="button" title="添加文件" data-en-title="Attach files">
                 <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#attach"/></svg><span class="sr-only" data-en="Attach images">添加图片</span>
               </button>
-              <input id="files" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
+              <input id="files" type="file" multiple hidden>
               <div class="row compose-submit">
                 <button type="button" class="button button--primary" id="stop" title="停止" data-en-title="Stop" hidden>
                   <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#stop"/></svg><span data-en="Stop">停止</span>
@@ -448,7 +457,11 @@
             <button type="submit" id="workspace-browser-folder-create" class="button button--primary" data-en="Create folder">创建文件夹</button>
             <button type="button" id="workspace-browser-folder-cancel" class="button button--quiet" data-en="Cancel">取消</button>
           </form>
-          <button type="button" id="workspace-browser-new-folder" class="button button--quiet" data-en="New folder" hidden>新建文件夹</button>
+          <div class="workspace-folder-actions" hidden>
+            <button type="button" id="workspace-browser-new-folder" class="button button--quiet" data-en="New folder" hidden>新建文件夹</button>
+            <button type="button" id="workspace-browser-upload" class="button button--quiet" data-en="Upload files" hidden>上传文件</button>
+          </div>
+          <input id="workspace-browser-files" type="file" multiple hidden>
           <p id="workspace-browser-current" class="path notice small workspace-full-path" dir="ltr" tabindex="-1" hidden></p>
           <p id="workspace-browser-status" class="small muted" role="status"></p>
           <ul id="workspace-browser-entries" class="workspace-entries" aria-label="目录与文件名" data-en-aria-label="Directory and file names" hidden></ul>
@@ -575,7 +588,7 @@
             <button type="button" class="button" id="cli-history-refresh" data-en="Refresh">刷新</button>
           </div>
           <section id="cli-history-bookmarks" class="stack stack--tight" aria-labelledby="cli-history-bookmarks-title" hidden>
-            <h3 id="cli-history-bookmarks-title" data-en="Opened in Web">已在 Web 打开</h3>
+            <h3 id="cli-history-bookmarks-title" data-en="Web sessions">Web 会话</h3>
             <ul id="cli-history-web-list" class="command-list"></ul>
           </section>
           <section class="stack stack--tight" aria-labelledby="cli-history-list-title">

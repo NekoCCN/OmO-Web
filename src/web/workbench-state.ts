@@ -1,7 +1,7 @@
 import { Api, RequestError } from "./api.ts";
 import { list, object } from "./dom.ts";
 
-type Key = "theme" | "palette" | "language";
+type Key = "theme" | "palette" | "language" | "effects";
 type Preference = { readonly type: "preference"; readonly key: Key; readonly value: string };
 type Membership = { readonly type: "open"; readonly id: string } | { readonly type: "remove"; readonly id: string };
 type Navigation = { readonly type: "navigation"; readonly archived: boolean };
@@ -10,7 +10,7 @@ type Snapshot = {
   readonly initialized: boolean;
   readonly revision: number;
   readonly sessions: readonly string[];
-  readonly preferences: Readonly<Record<Key, string>>;
+  readonly preferences: Readonly<Record<Exclude<Key, "effects">, string> & { effects?: string }>;
   readonly navigation: { readonly archived: boolean };
 };
 type Pending = { readonly operation: Operation; readonly resolve: () => void; readonly reject: (error: unknown) => void; base?: number };
@@ -18,9 +18,10 @@ const choices: Readonly<Record<Key, readonly string[]>> = {
   theme: ["system", "light", "dark"],
   palette: ["default", "sakura", "teal", "lavender", "glacier"],
   language: ["zh-CN", "en"],
+  effects: ["gentle", "strong", "vivid"],
 };
 const keys: Readonly<Record<Key, string>> = {
-  theme: "omo-web-theme", palette: "omo-web-palette", language: "omo-web-language",
+  theme: "omo-web-theme", palette: "omo-web-palette", language: "omo-web-language", effects: "omo-web-effects",
 };
 const validId = (value: unknown): value is string =>
   typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/u.test(value);
@@ -32,7 +33,8 @@ function snapshot(value: unknown): Snapshot {
   if (typeof data.initialized !== "boolean" || typeof data.revision !== "number" ||
     !Number.isSafeInteger(data.revision) || data.revision < 0 ||
     sessions.length > 256 || !sessions.every(validId) ||
-    !Object.entries(choices).every(([key, values]) => typeof preferences[key] === "string" && values.includes(preferences[key] as string))) {
+    !Object.entries(choices).every(([key, values]) => key === "effects" && preferences[key] === undefined ||
+      typeof preferences[key] === "string" && values.includes(preferences[key] as string))) {
     throw new Error("Invalid workbench state response");
   }
   let archived = false;
@@ -42,14 +44,15 @@ function snapshot(value: unknown): Snapshot {
     archived = navigation.archived;
   }
   return { initialized: data.initialized, revision: data.revision, sessions: sessions as string[],
-    preferences: { theme: String(preferences.theme), palette: String(preferences.palette), language: String(preferences.language) },
+    preferences: { theme: String(preferences.theme), palette: String(preferences.palette), language: String(preferences.language),
+      ...(typeof preferences.effects === "string" ? { effects: preferences.effects } : {}) },
     navigation: { archived } };
 }
 
 export function createWorkbenchState(api: Api, legacyIds: readonly string[], apply: (state: Snapshot) => void,
   failed: (error: unknown) => void) {
   const legacyPreferences: Partial<Record<Key, string>> = {};
-  for (const key of ["theme", "palette", "language"] as const) {
+  for (const key of ["theme", "palette", "language", "effects"] as const) {
     try {
       const value = localStorage.getItem(keys[key]);
       if (value && choices[key].includes(value)) legacyPreferences[key] = value;
@@ -94,7 +97,12 @@ export function createWorkbenchState(api: Api, legacyIds: readonly string[], app
     running = true;
     try {
       let state = snapshot(await api.request("/api/workbench-state", undefined, AbortSignal.timeout(10000)));
-      if (!state.initialized) state = snapshot(await api.request("/api/workbench-state", migration, AbortSignal.timeout(10000)));
+      if (!state.initialized) {
+        const { effects, ...legacy } = migration.preferences;
+        state = snapshot(await api.request("/api/workbench-state", { ...migration,
+          preferences: state.preferences.effects === undefined ? legacy : { ...legacy, ...(effects ? { effects } : {}) },
+        }, AbortSignal.timeout(10000)));
+      }
       accept(state);
       while (pending.length) {
         const item = pending[0];
@@ -145,8 +153,9 @@ export function createWorkbenchState(api: Api, legacyIds: readonly string[], app
     ready: () => supported === false || current?.initialized === true,
     mutate(operation: Operation): Promise<void> {
       if (supported === false) return Promise.resolve();
+      if (operation.type === "preference" && operation.key === "effects" && current && current.preferences.effects === undefined) return Promise.resolve();
       return new Promise((resolve, reject) => {
-        pending.push({ operation, base: current?.revision, resolve, reject });
+        pending.push({ operation, base: operation.type === "navigation" ? undefined : current?.revision, resolve, reject });
         present();
         void refresh();
       });

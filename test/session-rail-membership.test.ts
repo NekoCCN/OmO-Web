@@ -11,6 +11,7 @@ const entries = [
   { id: "beta-one", name: "Beta one", cwd: roots[1], active: true, running: false, updatedAt: Date.UTC(2026, 10, 27, 10) },
 ];
 const [first, second] = entries;
+const firstHistory = "1".repeat(64);
 const draft = "Draft in Alpha two, not sent";
 const sessionLink = ".session-link[data-session]";
 const railLink = `#session-list ${sessionLink}`;
@@ -129,8 +130,12 @@ for (const [width, locale] of [[1440, "en"], [390, "zh-CN"]] as const) {
           },
         }).pipeThrough(new TextEncoderStream()), { headers: { "Content-Type": "text/event-stream" } }),
         "/api/cli-history": request => {
-          pickedDirectories.push(new URL(request.url).searchParams.get("cwd") ?? "");
-          return Response.json({ available: true, sessions: [] });
+          const cwd = new URL(request.url).searchParams.get("cwd") ?? "";
+          pickedDirectories.push(cwd);
+          return Response.json({ available: true, sessions: cwd === first.cwd ? [
+            { id: firstHistory, name: "Native title", cwd, adopted: true, webSessionId: first.id },
+            { id: "2".repeat(64), name: "Native title", cwd, adopted: false },
+          ] : [] });
         },
         "/api/sessions": { GET: catalog },
         "/api/sessions/:id": { GET: request => {
@@ -180,6 +185,9 @@ for (const [width, locale] of [[1440, "en"], [390, "zh-CN"]] as const) {
     await openPicker(browser, mobile);
     expect(pickedDirectories).toEqual([roots[0]]);
     expect(await sessionIds(browser, bookmark)).toEqual([first.id, second.id]);
+    const historyMark = `[data-cli-history-row="${firstHistory}"] .cli-history-linked`;
+    expect(await browser.evaluate(`${query(row(bookmark, first.id))}.innerText`)).toBe("Native title");
+    expect(await browser.evaluate(`${query(historyMark)} === null`)).toBe(true);
     expect(await sessionIds(browser, railLink)).toEqual([]);
     expect(await browser.evaluate(welcome)).toBe(true);
     expect(snapshots).toEqual([]);
@@ -188,6 +196,8 @@ for (const [width, locale] of [[1440, "en"], [390, "zh-CN"]] as const) {
     expect(await sessionIds(browser, railLink)).toEqual([first.id]);
     expect(snapshots).toEqual([first.id]);
     await openPicker(browser, mobile);
+    expect(await browser.evaluate(`${query(historyMark)}.textContent`)).toBe(locale === "en" ? "Opened in Web" : "已在 Web 打开");
+    expect(await browser.evaluate(`document.querySelectorAll("#cli-history-list .cli-history-linked").length`)).toBe(1);
     await openBookmark(browser, second.id);
     const storage = `JSON.parse(localStorage.getItem("omo-web-open-sessions")).map(item => typeof item === "string" ? item : item.id).sort()`;
     expect(await browser.evaluate(storage)).toEqual([first.id, second.id]);

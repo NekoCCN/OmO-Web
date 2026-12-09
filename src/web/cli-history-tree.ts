@@ -6,12 +6,14 @@ import { tr, uiLocale } from "./locale.ts";
 
 export type HistoryRow = {
   readonly id: string; readonly name: string; readonly cwd: string; readonly updatedAt: number; readonly adopted: boolean;
+  readonly webSessionId?: string;
 };
 type DirectoryPicker = {
   readonly scope: () => { readonly paths: readonly string[]; readonly browse: boolean };
   readonly directoryLabel: (cwd: string) => string;
   readonly onDirectory: (cwd: string) => void;
   readonly renderBookmarks: () => void;
+  readonly isOpened: (webId: string) => boolean;
 };
 const box = (id: string) => byId(id, HTMLElement);
 const btn = (id: string) => byId(id, HTMLButtonElement);
@@ -101,7 +103,9 @@ export function cliHistoryTree(api: Api, picker: DirectoryPicker, openRecord: (r
     const open = button("", () => openRecord(item), "button--quiet session-link");
     open.dataset.history = item.id;
     const name = el("span", "cli-history-name", item.name);
-    if (item.adopted) name.append(el("small", "cli-history-linked", tr("已关联 Web", "Linked to Web")));
+    if (item.webSessionId && picker.isOpened(item.webSessionId)) {
+      name.append(el("small", "cli-history-linked", tr("已在 Web 打开", "Opened in Web")));
+    }
     open.append(name, el("small", "numerical cli-history-time", historyTime(item.updatedAt)));
     row.append(label, open);
     const failure = failures.get(item.id);
@@ -155,7 +159,7 @@ export function cliHistoryTree(api: Api, picker: DirectoryPicker, openRecord: (r
         const id = str(row.id);
         return available && /^[a-f0-9]{64}$/u.test(id) && row.cwd === directory && typeof row.adopted === "boolean"
           ? [{ id, name: str(row.name) || tr("未命名 CLI 会话", "Untitled CLI session"), cwd: directory,
-            updatedAt: num(row.updatedAt) ?? 0, adopted: row.adopted }] : [];
+            updatedAt: num(row.updatedAt) ?? 0, adopted: row.adopted, webSessionId: str(row.webSessionId) || undefined }] : [];
       });
       const present = new Set(items.map(item => item.id));
       selection = new Set([...selection].filter(id => present.has(id)));
@@ -258,12 +262,25 @@ export function cliHistoryTree(api: Api, picker: DirectoryPicker, openRecord: (r
     [...rowControls.values()][previous]?.open.focus();
   });
   return {
+    titleFor: (id: string) => items.find(item => item.webSessionId === id)?.name,
+    refreshMembership: () => {
+      for (const item of items) {
+        if (!item.webSessionId) continue;
+        const name = rowControls.get(item.id)?.open.querySelector(".cli-history-name");
+        if (!name) continue;
+        const badge = name.querySelector(".cli-history-linked");
+        if (picker.isOpened(item.webSessionId)) {
+          if (!badge) name.append(el("small", "cli-history-linked", tr("已在 Web 打开", "Opened in Web")));
+        } else badge?.remove();
+      }
+      picker.renderBookmarks();
+    },
     entry, scopeChanged, setDirectory, query,
     get cwd() { return cwd; },
     reset: () => { bulk.dismiss(); setDirectory(""); },
-    adopted(item: HistoryRow) {
+    adopted(item: HistoryRow, webSessionId: string) {
       if (cwd !== item.cwd) return;
-      items = items.map(row => row.id === item.id ? { ...row, adopted: true } : row);
+      items = items.map(row => row.id === item.id ? { ...row, adopted: true, webSessionId } : row);
       if (modal.open && !index.hidden) renderList();
     },
     focusRecord(id?: string) { ((id && rowControls.get(id)?.open) || filter).focus({ preventScroll: true }); },

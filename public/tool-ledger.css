@@ -409,7 +409,8 @@
     inset: 0;
     border-radius: inherit;
     color: var(--accent);
-    background: radial-gradient(ellipse at 86% 50%, currentColor 3%, transparent 65%);
+    background: radial-gradient(ellipse at 86% 50%, color-mix(in oklab, var(--fx-secondary) var(--fx-core), transparent) 9%, transparent 74%),
+      linear-gradient(110deg, transparent 25%, color-mix(in oklab, var(--fx-light) var(--fx-wash), transparent), transparent);
     clip-path: inset(0 round var(--r1));
     mask-image: radial-gradient(ellipse at 84% 50%, black 17%, transparent 86%);
     transform-origin: 86% center;
@@ -417,7 +418,7 @@
   }
   @keyframes tool-running-diffusion {
     0% { opacity: 0; transform: scaleX(.33); }
-    24% { opacity: .29; }
+    24% { opacity: var(--fx-peak); }
     66% { opacity: .16; }
     100% { opacity: 0; transform: scaleX(1); }
   }
@@ -433,6 +434,11 @@
 .message--tool:not(.tool-group *):has(> .tool-details[data-state="running"]) {
   border-color: color-mix(in srgb, var(--accent) 65%, var(--edge));
   background: linear-gradient(112deg, var(--tool-surface), var(--running-surface));
+}
+@media (forced-colors: none) {
+  .message--tool:not(.tool-group *):has(> .tool-details[data-state="running"]) {
+    box-shadow: inset var(--fx-stroke) 0 var(--fx-light), 0 0 18px color-mix(in oklab, var(--fx-light) var(--fx-wash), transparent);
+  }
 }
 .message--tool:not(.tool-group *):has(> .tool-details[data-state="error"]) {
   border-color: color-mix(in srgb, var(--error) 52%, var(--line));

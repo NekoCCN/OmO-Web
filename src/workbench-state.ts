@@ -9,7 +9,8 @@ const id = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/u);
 const theme = z.enum(["system", "light", "dark"]);
 const palette = z.enum(["default", "sakura", "teal", "lavender", "glacier"]);
 const language = z.enum(["zh-CN", "en"]);
-const preferences = z.strictObject({ theme: theme.optional(), palette: palette.optional(), language: language.optional() });
+const effects = z.enum(["gentle", "strong", "vivid"]);
+const preferences = z.strictObject({ theme: theme.optional(), palette: palette.optional(), language: language.optional(), effects: effects.optional() });
 const base = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const workbenchMutation = z.union([
   z.strictObject({ type: z.literal("migrate"), sessions: z.array(id).max(256), preferences }),
@@ -18,6 +19,7 @@ export const workbenchMutation = z.union([
   z.strictObject({ type: z.literal("preference"), key: z.literal("theme"), value: theme, base }),
   z.strictObject({ type: z.literal("preference"), key: z.literal("palette"), value: palette, base }),
   z.strictObject({ type: z.literal("preference"), key: z.literal("language"), value: language, base }),
+  z.strictObject({ type: z.literal("preference"), key: z.literal("effects"), value: effects, base }),
   z.strictObject({ type: z.literal("navigation"), archived: z.boolean(), base }),
 ]);
 type Mutation = z.infer<typeof workbenchMutation>;
@@ -205,7 +207,7 @@ export class WorkbenchState {
       const nav = this.#db.query<{ archived: number }, []>("SELECT archived FROM navigation WHERE id = 1").get();
       const archived = nav?.archived === 1;
       return { initialized: meta.initialized === 1, revision: base.parse(meta.revision), sessions, preferences: {
-        theme: parsed.theme ?? "system", palette: parsed.palette ?? "default", language: parsed.language ?? "zh-CN",
+        theme: parsed.theme ?? "system", palette: parsed.palette ?? "default", language: parsed.language ?? "zh-CN", effects: parsed.effects ?? "strong",
       }, navigation: { archived } };
     })();
   }

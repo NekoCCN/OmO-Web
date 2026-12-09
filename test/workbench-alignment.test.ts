@@ -910,6 +910,12 @@ browserTest("Todo lives in run details rather than the composer footer and keeps
     await browser.click("#runtime-open-todo");
     await visible(browser, "#runtime-todo li li");
     expect(await browser.evaluate(`document.querySelector("#runtime-todo").innerText`)).toContain("复查焦点");
+    expect(await browser.evaluate(`(() => {
+      const panel = document.querySelector("#runtime-todo [data-runtime-branch]");
+      return { summary: panel.querySelector(".todo-counts")?.innerText,
+        states: [...panel.querySelectorAll("[data-todo-status]")].map(item => item.dataset.todoStatus),
+        rawLeaf: panel.innerText.includes("fixture-leaf") };
+    })()`)).toEqual({ summary: expect.stringMatching(/进行中\s*1.*待办\s*1/su), states: ["in_progress", "pending"], rawLeaf: false });
     await browser.press("Escape");
     expect(await browser.evaluate(`({
       focus: document.activeElement.id, draft: document.querySelector("#prompt").value

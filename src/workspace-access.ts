@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import type { BigIntStats } from "node:fs";
-import { lstat, mkdir, open, opendir, realpath } from "node:fs/promises";
+import { link, lstat, mkdir, open, opendir, realpath, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { WebError } from "./protocol.ts";
 
@@ -9,6 +9,7 @@ export const workspacePlatform = process.platform === "win32" ? "win32" : "posix
 const MAX_ENTRIES = 256;
 const MAX_CONFIRMATIONS = 256;
 const CONFIRMATION_MS = 120_000;
+export const MAX_WORKSPACE_UPLOAD_BYTES = 8 * 1024 * 1024;
 // Include Unicode format controls (including bidi overrides and isolates) and line separators.
 const displayControls = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const deviceName = /^(?:CON|PRN|AUX|NUL|CLOCK\$|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])$/i;
@@ -113,6 +114,7 @@ export class WorkspaceAccess {
   readonly #configured: ReadonlyMap<string, string>;
   readonly #removed = new Map<string, string>();
   readonly #pending = new Map<string, Pending>();
+  readonly #uploadKey = randomBytes(32);
 
   private constructor(configured: readonly Directory[], restored: readonly WorkspaceRootEntry[]) {
     this.#configured = new Map(configured.map(({ path, key }) => [path, key]));
@@ -290,13 +292,13 @@ export class WorkspaceAccess {
   }
 
   /** Resolve the closest live root that still contains this path. */
-  async #browseTarget(input: string) {
+  async #browseTarget(input: string, writable = false) {
     const requested = nativePath(input);
     if (!requested) throw invalidPath();
-    const roots = [...this.#roots.keys(), ...this.#browseRoots.keys()]
+    const roots = [...this.#roots.keys(), ...(writable ? [] : this.#browseRoots.keys())]
       .filter(root => contains(root, requested, true)).sort((a, b) => a.length - b.length);
     for (const path of roots) {
-      const key = await this.exact(path) ?? await this.browseExact(path);
+      const key = await this.exact(path) ?? (writable ? undefined : await this.browseExact(path));
       if (key === undefined) continue;
       const target = await canonicalDirectory(requested, true);
       if (!target || !contains(path, target.path)) throw refused();
@@ -310,7 +312,65 @@ export class WorkspaceAccess {
     const entries = await this.#list(root, target);
     const up = dirname(target.path);
     const parent = samePath(up, target.path) ? null : up;
-    return { path: target.path, parent, ...entries };
+    return { path: target.path, parent, ...entries,
+      ...(process.platform === "linux" && this.#roots.get(root.path) === root.key ? { uploadTarget: this.#uploadTarget(target) } : {}) };
+  }
+
+  #uploadTarget(target: Directory): string {
+    return createHmac("sha256", this.#uploadKey).update(JSON.stringify([target.path, target.key])).digest("hex");
+  }
+
+  async upload(input: string, proof: string, name: string, body: ReadableStream<Uint8Array> | null) {
+    // A pinned directory keeps staging and publication on the verified directory, not a replacement path.
+    if (process.platform !== "linux") throw new WebError(501, "upload_unavailable", "此服务暂不支持文件上传。");
+    if (!folderName(name) || !validWindowsPart(name) || Buffer.byteLength(name) > 255 || name.startsWith(".omo-upload-")) {
+      throw new WebError(400, "invalid_upload_name", "文件名无效。");
+    }
+    if (!body) throw new WebError(400, "empty_upload", "文件为空。");
+    const { root, target } = await this.#browseTarget(input, true);
+    if (proof !== this.#uploadTarget(target)) throw refused();
+    const verify = async () => {
+      if (await this.exact(root.path) !== root.key || (await canonicalDirectory(target.path))?.key !== target.key) throw refused();
+    };
+    try {
+      await using directory = await open(target.path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      if (directoryKey(await directory.stat({ bigint: true })) !== target.key) throw refused();
+      await verify();
+      const pinned = `/proc/self/fd/${directory.fd}`;
+      const stage = join(pinned, `.omo-upload-${randomUUID()}`);
+      const file = await open(stage, "wx", 0o600);
+      let bytes = 0;
+      try {
+        const reader = body.getReader();
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            bytes += value.byteLength;
+            if (bytes > MAX_WORKSPACE_UPLOAD_BYTES) throw new WebError(413, "upload_too_large", "文件超过 8 MiB。");
+            await file.writeFile(value);
+          }
+        } finally {
+          void reader.cancel().catch(() => undefined);
+          reader.releaseLock();
+        }
+        if (!bytes) throw new WebError(400, "empty_upload", "文件为空。");
+        await file.close();
+        await verify();
+        await link(stage, join(pinned, name));
+        await verify();
+      } finally {
+        try { await file.close(); }
+        finally { await unlink(stage); }
+      }
+      return { path: target.path, name, bytes };
+    } catch (error) {
+      if (error instanceof WebError) throw error;
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      if (code === "EEXIST") throw new WebError(409, "upload_exists", "同名文件已存在。");
+      if (code === "ENOSPC" || code === "EDQUOT") throw new WebError(507, "upload_no_space", "空间不足，无法上传。");
+      throw new WebError(403, "upload_failed", "无法将文件保存到此目录。");
+    }
   }
 
   /** Create one child directory inside an authorized listing, then return the
@@ -336,7 +396,8 @@ export class WorkspaceAccess {
     const entries = await this.#list(root, target);
     const up = dirname(target.path);
     const parent = samePath(up, target.path) ? null : up;
-    return { path: target.path, parent, created, ...entries };
+    return { path: target.path, parent, created, ...entries,
+      ...(process.platform === "linux" && this.#roots.get(root.path) === root.key ? { uploadTarget: this.#uploadTarget(target) } : {}) };
   }
 
   async #verify(root: Directory, target: Directory) {
@@ -368,7 +429,7 @@ export class WorkspaceAccess {
             if (!entry) break;
             if (scanned === MAX_ENTRIES) { truncated = true; break; }
             const { name } = entry;
-            if (!name || name === "." || name === ".." || displayControls.test(name) || entry.isSymbolicLink() ||
+            if (!name || name === "." || name === ".." || name.startsWith(".omo-upload-") || displayControls.test(name) || entry.isSymbolicLink() ||
                 (workspacePlatform === "win32" && !validWindowsPart(name))) continue;
             if (entry.isFile() || entry.isDirectory()) {
               entries.push({ name, path: join(target.path, name), kind: entry.isDirectory() ? "directory" : "file" });

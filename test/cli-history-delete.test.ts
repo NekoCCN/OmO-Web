@@ -54,7 +54,9 @@ async function fixture(terminal?: Awaited<ReturnType<typeof terminalFixture>>, c
     fetch(origin + path, { method: "POST", headers: {
       "Content-Type": "application/json", Origin: origin, "X-OmO-Token": token, ...override,
     }, body: JSON.stringify(body) });
-  const catalog = async (workspace?: string): Promise<ReadonlyArray<{ readonly id: string; readonly name: string }>> => {
+  const catalog = async (workspace?: string): Promise<ReadonlyArray<{
+    readonly id: string; readonly name: string; readonly adopted: boolean; readonly webSessionId?: string;
+  }>> => {
     const reply = await get(`/api/cli-history${workspace === undefined ? "" : `?cwd=${encodeURIComponent(workspace)}`}`);
     expect(reply.status).toBe(200);
     return (await reply.json()).sessions;
@@ -488,6 +490,8 @@ linux("protects active Web aliases; removing inactive history retains the bookma
   const resume = await f.post(`/api/cli-history/${id}/resume`, {});
   expect(resume.status).toBe(200);
   const { session: { id: webId } } = await resume.json();
+  expect((await f.catalog(f.cwd)).find(row => row.id === id)).toMatchObject({ name: "bookmarked", adopted: true, webSessionId: webId });
+  expect((await f.catalog()).find(row => row.id === id)).not.toHaveProperty("webSessionId");
   const actions = `/api/sessions/${webId}/actions`;
   const remove = async (selection: string) => results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [selection] }));
   expect(await remove(id)).toEqual([{ id, status: "in_use" }]);

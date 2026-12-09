@@ -208,12 +208,13 @@
 
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .dag-graph-map[data-dag-open-sweep] .dag-graph-sweep-beam {
-    background: linear-gradient(90deg, transparent, var(--dag-sweep-wash) 44%, var(--dag-sweep-core) 76%, transparent 86%);
+    background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--fx-secondary) var(--fx-wash), transparent) 44%,
+      color-mix(in oklab, var(--fx-light) var(--fx-core), transparent) 72%, transparent 89%);
     animation: dag-plot-sweep 580ms cubic-bezier(.22, .82, .26, 1) both;
   }
   @keyframes dag-plot-sweep {
     from { opacity: .2; transform: translateX(0) skewX(-18deg); }
-    24% { opacity: .8; }
+    24% { opacity: var(--fx-peak); }
     80% { opacity: .44; }
     to { opacity: 0; transform: translateX(395%) skewX(-18deg); }
   }
@@ -244,6 +245,9 @@
   }
   .dag-graph-edges[data-dag-route-feedback] .dag-edge-aura {
     animation: dag-aura-ignite 480ms var(--ease-out) both;
+  }
+  :root:not([data-effects="gentle"]) .dag-graph-edges[data-dag-route-feedback] .dag-edge-trace {
+    filter: drop-shadow(0 0 3px var(--fx-secondary));
   }
   .dag-graph-edges[data-dag-route-feedback] .dag-edge-aura[data-direction="out"] {
     animation-delay: 95ms;

@@ -50,9 +50,10 @@ test("browse is POST-only, token-bound, names-only and confined to the configure
   expect(result).toEqual({ path: root, parent: base, truncated: false, entries: [
     { name: "child space", path: child, kind: "directory" },
     { name: "private.txt", path: join(root, "private.txt"), kind: "file" },
-  ] });
+  ], ...(process.platform === "linux" ? { uploadTarget: expect.stringMatching(/^[a-f0-9]{64}$/u) } : {}) });
   expect(await (await post("workspaces/browse", { path: child })).json()).toEqual({
     path: child, parent: root, entries: [], truncated: false,
+    ...(process.platform === "linux" ? { uploadTarget: expect.stringMatching(/^[a-f0-9]{64}$/u) } : {}),
   });
 });
 
@@ -223,6 +224,7 @@ test("confirmation and native listings never display direction or control charac
       { name: "child space", path: child, kind: "directory" },
       { name: "正常.txt", path: join(root, "正常.txt"), kind: "file" },
     ],
+    ...(process.platform === "linux" ? { uploadTarget: expect.stringMatching(/^[a-f0-9]{64}$/u) } : {}),
   });
 });
 

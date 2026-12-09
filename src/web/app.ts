@@ -25,6 +25,7 @@ import { cliHistory } from "./cli-history.ts";
 import { cliLive } from "./cli-live.ts";
 import { cliFollow } from "./cli-follow.ts";
 import { workspaceBrowser, workspacePaths, workspaceRemovalError } from "./workspace-browser.ts";
+import { uploadError, uploadFile } from "./workspace-upload.ts";
 import { opensReadOnlyView, parseBuiltinInput, terminalCommandReason } from "./builtin-commands.ts";
 import { terminalOnlyCommands } from "../command-ownership.ts";
 import type { BuiltinCommand } from "./builtin-commands.ts";
@@ -161,7 +162,6 @@ let archived = false;
 let source: EventSource | undefined;
 let selectionRestored = false;
 let archivedRestored = false;
-let lastArchivedWrite: boolean | undefined;
 let viewBeforeStreamOpen: View | undefined;
 let bootstrapRetryTimer = 0;
 let streamWatchdog = 0;
@@ -220,13 +220,15 @@ const workbenchState = createWorkbenchState(api, [...rail.entries()].map(([id]) 
     archivedRestored = true;
   }
   rail.replace(state.sessions);
-  for (const key of ["theme", "palette"] as const) {
+  for (const key of ["theme", "palette", "effects"] as const) {
+    const value = state.preferences[key];
+    if (value === undefined) continue;
     const select = sel(key);
-    if (select.value !== state.preferences[key]) {
-      select.value = state.preferences[key];
+    if (select.value !== value) {
+      select.value = value;
       select.dispatchEvent(new Event("workbench-apply"));
     }
-    try { localStorage.setItem(`omo-web-${key}`, state.preferences[key]); }
+    try { localStorage.setItem(`omo-web-${key}`, value); }
     catch (error) { if (!(error instanceof DOMException)) throw error; }
   }
   const language = state.preferences.language;
@@ -239,6 +241,7 @@ const workbenchState = createWorkbenchState(api, [...rail.entries()].map(([id]) 
       location.reload();
     }
   }
+  history.refreshMembership();
   if (bootstrapped && transport === "open" && !recovering && !bootError) restoreSelectedSession();
 }, error => {
   if (error instanceof RequestError && error.code === "token_refused") void bootstrap(true);
@@ -312,6 +315,7 @@ const history = cliHistory(api, {
   scope: () => ({ paths: workspaces, browse: !btn("workspace-browser-button").hidden }),
   directoryLabel: workspaceLabel,
   bookmarks: () => sessions.values(),
+  isOpened: id => rail.has(id),
   onDirectory: cwd => { nextCreationDirectory = cwd; },
   browse: onDismiss => browser.open(onDismiss),
   onClose: () => {
@@ -432,7 +436,8 @@ function composerCommand(text: string): boolean {
   return parseBuiltinInput(text).kind !== "plain" || commandToken.test(text.split(/\s/, 1)[0] ?? "");
 }
 
-function rememberAppearance(select: HTMLSelectElement, key: string, apply: () => void): void {
+function rememberAppearance(select: HTMLSelectElement, preference: "theme" | "palette" | "effects", apply: () => void): void {
+  const key = `omo-web-${preference}`;
   try {
     const saved = localStorage.getItem(key);
     if (saved !== null && [...select.options].some(option => option.value === saved)) select.value = saved;
@@ -443,7 +448,6 @@ function rememberAppearance(select: HTMLSelectElement, key: string, apply: () =>
     apply();
     try { localStorage.setItem(key, select.value); }
     catch (error) { if (!(error instanceof DOMException)) throw error; }
-    const preference = key === "omo-web-theme" ? "theme" : "palette";
     void workbenchState.mutate({ type: "preference", key: preference, value: select.value }).catch(() => undefined);
   });
   select.addEventListener("workbench-apply", apply);
@@ -456,8 +460,10 @@ function startTheme(): void {
   const root = document.documentElement;
   let fadeTimeout: number | undefined;
   const apply = () => { root.dataset.theme = theme.value === "system" ? (system.matches ? "dark" : "light") : theme.value; };
-  rememberAppearance(theme, "omo-web-theme", apply);
-  rememberAppearance(palette, "omo-web-palette", () => { root.dataset.palette = palette.value; });
+  rememberAppearance(theme, "theme", apply);
+  rememberAppearance(palette, "palette", () => { root.dataset.palette = palette.value; });
+  const effects = sel("effects");
+  rememberAppearance(effects, "effects", () => { root.dataset.effects = effects.value; });
   system.addEventListener("change", apply);
   for (const select of [theme, palette]) {
     select.addEventListener("change", () => {
@@ -569,12 +575,7 @@ function rememberSelectedSession(id?: string): void {
 }
 
 function rememberArchivedView(): void {
-  if (lastArchivedWrite !== archived) {
-    const requested = lastArchivedWrite = archived;
-    void workbenchState.mutate({ type: "navigation", archived }).catch(() => {
-      if (lastArchivedWrite === requested) lastArchivedWrite = undefined;
-    });
-  }
+  void workbenchState.mutate({ type: "navigation", archived }).catch(() => undefined);
 }
 
 function restoreSelectedSession(): void {
@@ -1429,7 +1430,7 @@ function renderView(): void {
   btn("command-picker").disabled = !online || blocked || closing;
   box("prompt-label").textContent = commandMode ? tr("命令及参数", "Command and arguments") : tr("消息", "Message");
   prompt.placeholder = commandMode ? tr("输入 /命令 或 $技能，可加参数…", "Enter a /command or $skill…") : tr("输入消息…", "Write a message…");
-  btn("attach").disabled = commandMode || blocked || draft.images.length + draft.reading >= 4 || busy;
+  btn("attach").disabled = commandMode || blocked || draft.reading > 0 || busy;
   btn("attach").hidden = commandMode;
   (mode.closest("label") ?? mode).hidden = commandMode;
   mode.disabled = blocked || busy;
@@ -1449,7 +1450,7 @@ function renderView(): void {
         : (commandInput ? !readOnlyCommand && (view.running || view.compacting || view.queue)
           ? tr("等本轮和队列结束后再执行命令。", "Wait for this turn and queue to finish before running a command.")
            : tr("Shift + Enter 执行命令；开头加空格就按文字发送。", "Shift + Enter runs the command. Add a leading space to send it as text.")
-          : view.compacting ? tr("等压缩完成后再发送。", "Send after compaction finishes.") : draft.reading ? tr("正在读取图片…", "Loading images…")
+          : view.compacting ? tr("等压缩完成后再发送。", "Send after compaction finishes.") : draft.reading ? tr("正在处理附件…", "Preparing attachments…")
             : view.running && chosenMode === "prompt" ? tr("停止本轮，或选引导或排队。", "Stop this turn, or choose Steer or Queue.")
               : !view.running && chosenMode !== "prompt" ? tr("消息将进入下一轮。", "Starts in the next turn.")
                  : tr("Shift + Enter 发送", "Shift + Enter to send"));
@@ -2193,6 +2194,64 @@ async function addImages(files: readonly File[]): Promise<void> {
   }
   draft.error = [...new Set(errors)].join(" ");
   if (view === current) { renderAttachments(); renderView(); }
+}
+
+async function addFiles(files: readonly File[]): Promise<void> {
+  const view = current;
+  if (!view || view.status !== "ready" || view.session.archived || railClosePending(view.session.id)) return;
+  const { id, cwd } = view.session;
+  const draft = draftFor(id);
+  if (draft.commandMode || draft.reading) return;
+  const selected = files.slice(0, 16);
+  const images = selected.filter(file => isImageType(file.type));
+  const documents = selected.filter(file => !isImageType(file.type));
+  const errors: string[] = [];
+  if (images.length) {
+    const reading = addImages(images);
+    // Ordinary files do not consume the four Native image slots.
+    if (documents.length) draft.reading++;
+    await reading;
+    if (draft.error) errors.push(draft.error);
+  } else if (documents.length) draft.reading++;
+  if (files.length > selected.length) errors.push(tr("每次最多添加 16 个文件。", "Attach up to 16 files at a time."));
+  if (documents.length) {
+    if (view === current) renderView();
+    const token = api.token;
+    try {
+      const listed = await api.request("/api/workspaces/browse", { path: cwd }, AbortSignal.timeout(10_000));
+      const target = str(listed.uploadTarget);
+      if (listed.path !== cwd || !target) {
+        throw new RequestError(tr("此目录不能上传文件。", "This folder doesn't accept uploads."), 403, "folder_upload_unavailable");
+      }
+      for (const file of documents) {
+        if (sessions.get(id)?.cwd !== cwd || token !== api.token) {
+          errors.push(tr("会话目录或连接已变更，已停止上传。", "The session folder or connection changed. Upload stopped."));
+          break;
+        }
+        try {
+          const reference = JSON.stringify(`./${file.name}`);
+          const line = tr(`文件：${reference}`, `File: ${reference}`);
+          if (draft.text.length + line.length + 1 > prompt.maxLength) {
+            errors.push(tr("草稿已满，无法添加文件引用。", "The draft is full. No file reference added."));
+            break;
+          }
+          await uploadFile(api, cwd, target, file, AbortSignal.timeout(20_000));
+          if (draft.text.length + line.length + 1 > prompt.maxLength) {
+            errors.push(tr(`已保存 ${reference}，草稿已满。`, `Saved ${reference}. The draft is full.`));
+            continue;
+          }
+          draft.text += `${draft.text ? "\n" : ""}${line}`;
+          saveComposerDraft(id, draft.text);
+          if (view === current && !draft.commandMode) prompt.value = draft.text;
+        } catch (error) { errors.push(`${file.name} · ${uploadError(error)}`); }
+      }
+    } catch (error) {
+      errors.push(error instanceof RequestError && error.code === "folder_upload_unavailable"
+        ? error.message : tr("无法打开会话目录。", "Couldn't open the session folder."));
+    } finally { draft.reading--; }
+  }
+  draft.error = errors.join(" ");
+  if (view === current) renderView();
 }
 
 async function sendPrompt(): Promise<void> {
@@ -3854,7 +3913,7 @@ function listen(): void {
   inp("files").addEventListener("change", event => {
     const input = event.currentTarget;
     if (input instanceof HTMLInputElement) {
-      void addImages([...input.files ?? []]);
+      void addFiles([...input.files ?? []]);
       input.value = "";
     }
   });
