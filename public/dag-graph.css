@@ -1163,7 +1163,7 @@
   .dag-run[data-dag-wide-run] .dag-graph-map[data-wide] { max-block-size: 59dvh; }
 }
 @media (width <= 760px) and (height <= 36rem) {
-  #details-dialog[data-dag-wide] :is(.details-toolbar, .runtime-index) { padding-block: 0; }
+  #details-dialog[data-dag-wide] .details-toolbar { padding-block: 0; }
   #details-dialog[data-dag-wide] .details-scroll { padding-block-start: var(--s1); }
   #runtime-dag .dag-run[data-dag-wide-run] {
     --dag-detail-slot: calc(7 * var(--s4));

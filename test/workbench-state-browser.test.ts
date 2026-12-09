@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +21,7 @@ async function waitFor(browser: Bun.WebView, condition: string): Promise<void> {
 browserTest("separate origins share membership and appearance without disturbing a draft or resuming on restart", async () => {
   const root = await mkdtemp(join(tmpdir(), "ow-browser-"));
   const settings = {
-    dataDir: join(root, "private"), workspaces: [root], port: 0,
+    dataDir: join(root, "private"), workspaces: [root], port: 0, sendFile: true,
     engineCommand: [process.execPath, fileURLToPath(new URL("./engine-fixture.ts", import.meta.url))] as const,
   };
   let app = await startApp(settings);
@@ -81,23 +81,18 @@ browserTest("separate origins share membership and appearance without disturbing
     await waitFor(a, `!document.querySelector("#prompt").disabled`);
     await a.click("#prompt");
     await a.type("Keep this synthetic draft");
-    if (process.platform === "linux") {
-      expect(await a.evaluate(`document.querySelector('#files').accept`)).toBe("");
-      await a.evaluate(`(() => {
-        const transfer = new DataTransfer();
-        transfer.items.add(new File(['From the composer'], 'review notes.txt', { type: 'text/plain' }));
-        const input = document.querySelector('#files');
-        input.files = transfer.files; input.dispatchEvent(new Event('change'));
-      })()`);
-      await waitFor(a, `!document.querySelector('#attach').disabled && document.querySelector('#prompt').value.includes('review notes.txt')`);
-      expect(await readFile(join(root, "review notes.txt"), "utf8")).toBe("From the composer");
-      expect(await a.evaluate(`document.querySelector('#prompt').value`)).toBe('Keep this synthetic draft\nFile: "./review notes.txt"');
-      expect(await a.evaluate(`document.querySelector('#attachments').hidden`)).toBe(true);
-      await a.evaluate(`(() => {
-        const prompt = document.querySelector('#prompt');
-        prompt.value = 'Keep this synthetic draft'; prompt.dispatchEvent(new InputEvent('input'));
-      })()`);
-    }
+    expect(await a.evaluate(`document.querySelector('#files').accept`)).toBe("");
+    await a.evaluate(`(() => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(['From the composer'], 'review notes.txt', { type: 'text/plain' }));
+      const input = document.querySelector('#files');
+      input.files = transfer.files; input.dispatchEvent(new Event('change'));
+    })()`);
+    await waitFor(a, `!document.querySelector('#attach').disabled && !document.querySelector('#attachments').hidden
+      && document.querySelector('#attachments').textContent.includes('review notes.txt')`);
+    expect(await a.evaluate(`document.querySelector('#prompt').value`)).toBe("Keep this synthetic draft");
+    expect(await Bun.file(join(root, "review notes.txt")).exists()).toBe(false);
+    expect(await readdir(join(settings.dataDir, "attachments"))).toEqual([]);
     await b.navigate("about:blank");
     await b.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
       if (location.origin === ${JSON.stringify(originB.url.origin)} && !sessionStorage.getItem("seeded")) {
@@ -109,6 +104,7 @@ browserTest("separate origins share membership and appearance without disturbing
     await b.navigate(originB.url.href);
     await waitFor(b, `document.querySelector(${JSON.stringify(row(first))}) && document.querySelector(${JSON.stringify(row(second))}) && !document.querySelector('[data-session="obsolete"]') && document.documentElement.dataset.theme === "dark"`);
     expect(await b.evaluate(`document.body.textContent.includes("/retired/private-path")`)).toBe(false);
+    expect(await b.evaluate(`document.querySelector('#attachments').textContent`)).not.toContain("review notes.txt");
     await b.click(`[data-remove-session="${second}"]`);
     await waitFor(a, `!document.querySelector(${JSON.stringify(row(second))})`);
     await b.evaluate(`(() => {
@@ -156,6 +152,8 @@ browserTest("separate origins share membership and appearance without disturbing
     await b.evaluate(`(() => { const select = document.querySelector("#language-select"); select.value = "zh-CN"; select.dispatchEvent(new Event("change", { bubbles: true })); })()`);
     await waitFor(a, `!document.querySelector("#language-feedback").hidden`);
     expect(await a.evaluate(`document.querySelector("#prompt").value`)).toBe("Keep this synthetic draft");
+    expect(await a.evaluate(`document.querySelector('#attachments').textContent`)).toContain("review notes.txt");
+    expect(await readdir(join(settings.dataDir, "attachments"))).toEqual([]);
     expect((await readFile(join(settings.dataDir, "workbench.sqlite"))).includes(Buffer.from("Keep this synthetic draft"))).toBe(false);
     await a.evaluate(`localStorage.setItem("omo-web-language", "zh-CN")`);
     await app.stop();
