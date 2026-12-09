@@ -1,6 +1,7 @@
 import { button, codeBlock, el, fold, isImageType, list, num, object, str } from "./dom.ts";
 import type { Wire } from "./dom.ts";
 import { tr, uiLocale } from "./locale.ts";
+import { motionTime } from "./motion.ts";
 import { markdownRichLimit, prose } from "./markdown.ts";
 import { sessionDownloadBase } from "./path-download.ts";
 import type { SessionDownloadKind } from "./path-download.ts";
@@ -342,7 +343,7 @@ export class Transcript {
     this.forceBottom = true;
     this.flush();
     if (!matchMedia("(prefers-reduced-motion: reduce), (forced-colors: active)").matches) {
-      this.root.lastElementChild?.animate([{ opacity: .74 }, { opacity: 1 }], { duration: 240 });
+      this.root.lastElementChild?.animate([{ opacity: .74 }, { opacity: 1 }], { duration: motionTime(240) });
     }
   }
 

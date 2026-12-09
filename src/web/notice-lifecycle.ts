@@ -53,7 +53,7 @@ export function noticeLifecycle(node: HTMLElement, receipts: HTMLElement, option
       if (reduce.matches) { finish(); return; }
       stage = "exiting";
       node.dataset.exiting = "";
-      timer = setTimeout(finish, 800);
+      timer = setTimeout(finish, 1400);
     }, remaining);
   }
 

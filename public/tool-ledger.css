@@ -89,16 +89,16 @@
 .tool-attachment:focus-visible { outline: var(--focus) solid var(--accent); }
 
 .message--tool:not(.tool-group *):has(> .tool-card-preview) {
-  --tool-card-tint: var(--accent-tint);
+  --tool-card-tint: var(--material-tint);
   position: relative;
   isolation: isolate;
   margin-block: var(--s1);
-  border: var(--stroke) solid color-mix(in srgb, var(--accent) 26%, var(--line));
+  border: var(--stroke) solid var(--material-line);
   border-radius: var(--r2);
   background:
-    radial-gradient(ellipse at 100% 5%, color-mix(in oklab, var(--tool-card-tint) 88%, transparent), transparent 74%),
-    var(--tool-surface);
-  box-shadow: 0 5px 14px color-mix(in srgb, var(--console-base, var(--ink)) 13%, transparent);
+    radial-gradient(ellipse at 100% 5%, var(--tool-card-tint), transparent 66%),
+    var(--surface);
+  box-shadow: 0 3px 10px var(--material-depth);
 }
 
 .message--tool:not(.tool-group *):has(> .tool-card-preview) > .tool-details {
@@ -106,13 +106,13 @@
   border-radius: inherit;
 }
 .message--tool:not(.tool-group *):has(> :is([data-tool-kind="agent"], [data-tool-kind="web"]) + .tool-card-preview) {
-  --tool-card-tint: color-mix(in srgb, var(--tool-surface) 56%, var(--accent-tint));
+  --tool-card-tint: var(--material-tint);
 }
 .message--tool:not(.tool-group *):has(> :is([data-tool-kind="terminal"], [data-tool-kind="memory"]) + .tool-card-preview) {
   --tool-card-tint: var(--inset);
 }
 .message--tool:not(.tool-group *):has(> [data-tool-kind="modify"] + .tool-card-preview) {
-  --tool-card-tint: var(--user-surface);
+  --tool-card-tint: color-mix(in oklab, var(--inset) 65%, var(--material-tint));
 }
 .tool-details:not(.tool-group *):has(+ .tool-card-preview) > .tool-summary {
   padding-inline: var(--s3);
@@ -140,7 +140,7 @@
   block-size: auto;
   max-block-size: calc(100% - var(--s6));
   color: var(--accent);
-  opacity: .24;
+  opacity: .18;
   stroke-width: 1.25;
   pointer-events: none;
 }
@@ -386,7 +386,7 @@
     pointer-events: none;
     opacity: 0;
     transform-origin: right center;
-    animation: tool-result-confirm 380ms var(--ease-out);
+    animation: tool-result-confirm calc(380ms * var(--motion-rate)) var(--ease-out);
   }
   @keyframes tool-result-confirm {
     from { opacity: .40; transform: scaleX(.18); }
@@ -406,15 +406,14 @@
     content: "";
     position: absolute;
     pointer-events: none;
-    inset: 0;
-    border-radius: inherit;
+    inset: auto var(--s2) 0 auto;
+    inline-size: min(46%, 13rem);
+    block-size: var(--focus);
+    border-radius: var(--pill);
     color: var(--accent);
-    background: radial-gradient(ellipse at 86% 50%, color-mix(in oklab, var(--fx-secondary) var(--fx-core), transparent) 9%, transparent 74%),
-      linear-gradient(110deg, transparent 25%, color-mix(in oklab, var(--fx-light) var(--fx-wash), transparent), transparent);
-    clip-path: inset(0 round var(--r1));
-    mask-image: radial-gradient(ellipse at 84% 50%, black 17%, transparent 86%);
-    transform-origin: 86% center;
-    animation: tool-running-diffusion 1850ms var(--ease-out) infinite;
+    background: radial-gradient(ellipse at 72% center, var(--fx-light) 5%, var(--fx-secondary) 33%, transparent 76%);
+    transform-origin: right center;
+    animation: tool-running-diffusion calc(1850ms * var(--motion-rate)) var(--ease-out) infinite;
   }
   @keyframes tool-running-diffusion {
     0% { opacity: 0; transform: scaleX(.33); }
@@ -423,29 +422,29 @@
     100% { opacity: 0; transform: scaleX(1); }
   }
 
-  /* The card preview settles when the receipt first appears; the summary keeps
-     its exact box, and an opened body keeps its own disclosure animation. */
-  .message--tool:not(.tool-group *):has(+ .tool-card-preview) { animation: tool-card-settle var(--motion-row) both; }
+  .tool-details[open]:not(.tool-group *):has(> summary:focus:not(:focus-visible)) > .fold-body {
+    animation: tool-card-settle var(--motion-row);
+  }
   @keyframes tool-card-settle {
-    from { transform: translateY(var(--s1)); opacity: 0; }
+    from { transform: translateY(calc(-1 * var(--stroke))); opacity: .78; }
   }
 }
 
 .message--tool:not(.tool-group *):has(> .tool-details[data-state="running"]) {
-  border-color: color-mix(in srgb, var(--accent) 65%, var(--edge));
-  background: linear-gradient(112deg, var(--tool-surface), var(--running-surface));
+  border-color: color-mix(in oklab, var(--accent) 31%, var(--material-line));
+  background: var(--material-tint);
 }
 @media (forced-colors: none) {
   .message--tool:not(.tool-group *):has(> .tool-details[data-state="running"]) {
-    box-shadow: inset var(--fx-stroke) 0 var(--fx-light), 0 0 18px color-mix(in oklab, var(--fx-light) var(--fx-wash), transparent);
+    box-shadow: 0 4px 13px var(--material-depth);
   }
 }
 .message--tool:not(.tool-group *):has(> .tool-details[data-state="error"]) {
-  border-color: color-mix(in srgb, var(--error) 52%, var(--line));
-  background: linear-gradient(102deg, var(--error-tint), var(--tool-surface));
+  border-color: color-mix(in srgb, var(--error) 35%, var(--material-line));
+  background: color-mix(in oklab, var(--error-tint) 38%, var(--surface));
 }
 .tool-group > .tool-group-summary {
-  background: linear-gradient(110deg, var(--inset), var(--tool-surface));
+  background: color-mix(in oklab, var(--inset) 60%, var(--surface));
 }
 
 /* Phones keep the disclosure target but drop the desktop card inset, so a

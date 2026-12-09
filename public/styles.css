@@ -69,13 +69,20 @@
   --ease-emphasized: cubic-bezier(.2, .85, .25, 1);
   --ease-out: cubic-bezier(.23, 1, .32, 1);
   --ease-in-out: cubic-bezier(.77, 0, .175, 1);
-  --motion-press: 140ms var(--ease-emphasized);
-  --motion-enter: 180ms var(--ease-emphasized);
-  --motion-disclosure: 160ms var(--ease-emphasized);
-  --motion-row: 220ms var(--ease-out);
-  --motion-tint: 260ms var(--ease-out);
-  --motion-sweep: 420ms var(--ease-out);
+  --motion-press: calc(110ms * var(--motion-rate)) var(--ease-emphasized);
+  --motion-enter: calc(180ms * var(--motion-rate)) var(--ease-emphasized);
+  --motion-disclosure: calc(160ms * var(--motion-rate)) var(--ease-emphasized);
+  --motion-row: calc(220ms * var(--motion-rate)) var(--ease-out);
+  --motion-tint: calc(260ms * var(--motion-rate)) var(--ease-out);
+  --motion-sweep: calc(420ms * var(--motion-rate)) var(--ease-out);
+  --motion-rate: 1.35;
+  --material-line: color-mix(in oklab, var(--edge) 32%, var(--surface));
+  --material-tint: color-mix(in oklab, var(--accent) 7%, var(--surface));
+  --material-depth: color-mix(in oklab, var(--ink) 8%, transparent);
+  --material-glint: color-mix(in oklab, var(--surface) 56%, white);
 }
+:root[data-motion-speed="slow"] { --motion-rate: 1.85; }
+:root[data-motion-speed="fast"] { --motion-rate: 1; }
 
 #auth-recovery {
   padding: 0;
@@ -152,12 +159,12 @@
   --accent: #315773; --accent-bg: #3a607d;
 }
 :root {
-  --fx-wash: 32%; --fx-core: 75%; --fx-peak: .7; --fx-stroke: 3px; --fx-pass: 860ms;
-  --fx-light: color-mix(in oklch, var(--accent) 76%, #8c71ff);
-  --fx-secondary: color-mix(in oklch, var(--accent) 48%, #26c9e9);
+  --fx-wash: 32%; --fx-core: 75%; --fx-peak: .7; --fx-stroke: 3px; --fx-pass: calc(860ms * var(--motion-rate));
+  --fx-light: color-mix(in oklab, var(--accent) 56%, var(--material-glint));
+  --fx-secondary: color-mix(in oklab, var(--accent) 29%, var(--material-glint));
 }
-:root[data-effects="gentle"] { --fx-wash: 13%; --fx-core: 31%; --fx-peak: .31; --fx-stroke: 1px; --fx-pass: 560ms; }
-:root[data-effects="vivid"] { --fx-wash: 52%; --fx-core: 96%; --fx-peak: .93; --fx-stroke: 4px; --fx-pass: 1080ms; }
+:root[data-effects="gentle"] { --fx-wash: 13%; --fx-core: 31%; --fx-peak: .31; --fx-stroke: 1px; }
+:root[data-effects="vivid"] { --fx-wash: 52%; --fx-core: 96%; --fx-peak: .93; --fx-stroke: 4px; }
 :root[data-theme="dark"][data-palette="sakura"] {
   --palette-page: #211820; --palette-surface: #302430; --palette-wash: #915c79;
   --ink: #faedf4; --muted: #d4bac8; --edge: #b499aa;
@@ -236,7 +243,7 @@
   .notice-receipt > summary { min-block-size: var(--touch); }
 }
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  .notice[data-exiting] { animation: notice-retire 680ms var(--ease-out) both; }
+  .notice[data-exiting] { animation: notice-retire calc(680ms * var(--motion-rate)) var(--ease-out) both; }
   .notice-receipt:not([hidden]) > summary { animation: notice-receipt-in var(--motion-tint); }
   @keyframes notice-retire { to { opacity: 0; transform: translateY(calc(-1 * var(--s2))); } }
   @keyframes notice-receipt-in { from { opacity: .25; transform: translateY(var(--s1)); } }
@@ -345,9 +352,9 @@ legend { padding-inline: var(--s1); font-size: var(--small); color: var(--muted)
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .button { transition: transform var(--motion-press); }
   .button:active:not(:disabled) { transform: scale(.97); }
-  dialog[open]:not(#details-dialog, [data-keyboard-open]) { animation: dialog-enter 270ms var(--ease-out); }
-  dialog:modal::backdrop, .nav-scrim:not([hidden]) { animation: scrim-enter 240ms var(--ease-out); }
-  .sidebar.is-open { animation: rail-enter 280ms var(--ease-out); }
+  dialog[open]:not(#details-dialog, [data-keyboard-open]) { animation: dialog-enter calc(270ms * var(--motion-rate)) var(--ease-out); }
+  dialog:modal::backdrop, .nav-scrim:not([hidden]) { animation: scrim-enter calc(240ms * var(--motion-rate)) var(--ease-out); }
+  .sidebar.is-open { animation: rail-enter calc(280ms * var(--motion-rate)) var(--ease-out); }
   @keyframes dialog-enter {
     from { transform: translateY(var(--s6)) scale(.96); opacity: .68; }
   }
@@ -360,10 +367,10 @@ legend { padding-inline: var(--s1); font-size: var(--small); color: var(--muted)
   }
   /* Moving either bottom rail can expand the document past the viewport. */
   .sidebar-footer > *, #composer-shell { animation: cabin-fade var(--motion-row) both; }
-  .sidebar-head > *:nth-child(2), .workspace-head-inner { animation-delay: 24ms; }
-  .sidebar-head > *:nth-child(3) { animation-delay: 48ms; }
-  .sidebar-head > *:nth-child(n+4), .sidebar-footer > * { animation-delay: 72ms; }
-  #composer-shell { animation-delay: 48ms; }
+  .sidebar-head > *:nth-child(2), .workspace-head-inner { animation-delay: calc(24ms * var(--motion-rate)); }
+  .sidebar-head > *:nth-child(3) { animation-delay: calc(48ms * var(--motion-rate)); }
+  .sidebar-head > *:nth-child(n+4), .sidebar-footer > * { animation-delay: calc(72ms * var(--motion-rate)); }
+  #composer-shell { animation-delay: calc(48ms * var(--motion-rate)); }
   @keyframes cabin-settle {
     from { transform: translateY(calc(var(--s2) + var(--s1))); opacity: 0; }
   }
@@ -568,7 +575,7 @@ legend { padding-inline: var(--s1); font-size: var(--small); color: var(--muted)
   padding-inline-start: var(--s2);
   padding-inline-end: var(--s1);
   border-block-end: var(--stroke) solid var(--line);
-  background: linear-gradient(112deg, var(--accent-tint), var(--inset));
+  background: color-mix(in oklab, var(--inset) 44%, var(--surface));
   border-radius: var(--r1) var(--r1) 0 0;
   color: var(--muted);
   font-size: var(--small);
@@ -597,9 +604,9 @@ legend { padding-inline: var(--s1); font-size: var(--small); color: var(--muted)
     pointer-events: none;
     border-radius: inherit;
     background: currentColor;
-    animation: code-copy-confirm 280ms var(--ease-out) both;
+    animation: code-copy-confirm calc(280ms * var(--motion-rate)) var(--ease-out) both;
   }
-  .prose :is(h1, h2, h3, h4, h5, h6):target { animation: prose-anchor-confirm 330ms var(--ease-out); }
+  .prose :is(h1, h2, h3, h4, h5, h6):target { animation: prose-anchor-confirm calc(330ms * var(--motion-rate)) var(--ease-out); }
   @keyframes code-copy-confirm {
     from { opacity: .2; clip-path: inset(0 84% 0 0); }
     to { opacity: 0; clip-path: inset(0); }
@@ -714,19 +721,17 @@ legend { padding-inline: var(--s1); font-size: var(--small); color: var(--muted)
 }
 
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  /* A theme or palette swap repaints every surface at once. One veil fade
-     bridges the two frames without moving any layout. */
-  :root[data-appearance-fade] body::after {
+  :root[data-appearance-fade] #preferences-button::after {
     content: "";
-    position: fixed;
-    inset: 0;
-    z-index: 9;
+    position: absolute;
+    inset: 4px;
+    border: 1px solid var(--accent);
+    border-radius: inherit;
     pointer-events: none;
-    background: linear-gradient(116deg, var(--page), var(--accent-tint) 76%, var(--inset));
-    animation: appearance-veil var(--motion-tint);
+    animation: appearance-confirm var(--motion-tint);
   }
-  @keyframes appearance-veil {
-    from { opacity: .55; }
-    to { opacity: 0; }
+  @keyframes appearance-confirm {
+    from { opacity: .72; transform: scale(.86); }
+    to { opacity: 0; transform: scale(1.03); }
   }
 }

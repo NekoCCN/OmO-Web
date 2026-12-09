@@ -40,6 +40,7 @@ import type { GenerationSpeed } from "../stream-speed.ts";
 import { applyStaticLocale, saveUiLocale, tr, uiLocale } from "./locale.ts";
 import { createWorkbenchState } from "./workbench-state.ts";
 import { noticeLifecycle } from "./notice-lifecycle.ts";
+import { motionTime, startMotionSpeed } from "./motion.ts";
 
 applyStaticLocale();
 
@@ -464,6 +465,7 @@ function startTheme(): void {
   rememberAppearance(palette, "palette", () => { root.dataset.palette = palette.value; });
   const effects = sel("effects");
   rememberAppearance(effects, "effects", () => { root.dataset.effects = effects.value; });
+  startMotionSpeed(sel("motion-speed"));
   system.addEventListener("change", apply);
   for (const select of [theme, palette]) {
     select.addEventListener("change", () => {
@@ -473,7 +475,7 @@ function startTheme(): void {
           matchMedia("(forced-colors: active)").matches) return;
       void root.offsetWidth;
       root.setAttribute("data-appearance-fade", "");
-      fadeTimeout = window.setTimeout(() => root.removeAttribute("data-appearance-fade"), 400);
+      fadeTimeout = window.setTimeout(() => root.removeAttribute("data-appearance-fade"), motionTime(260) + 45);
     });
   }
 }

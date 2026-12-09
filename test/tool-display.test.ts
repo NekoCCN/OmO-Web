@@ -88,6 +88,41 @@ async function capture(browser: Bun.WebView, name: string): Promise<void> {
   if (evidence) await Bun.write(join(evidence, `${name}.png`), await browser.screenshot());
 }
 
+browserTest("motion speed changes actual effect timing independently of strength and survives reload", async () => {
+  await withWorkbench(390, [{ role: "user", content: "Keep the current view." }], async browser => {
+    const durations = () => browser.evaluate<number[]>(`(() => {
+      const duration = (selector, pseudo) => parseFloat(getComputedStyle(document.querySelector(selector), pseudo).animationDuration) * 1000;
+      return [duration("#active-session", "::before"), duration("#workspace-preferences")];
+    })()`);
+    const select = (id: string, value: string) => browser.evaluate(`(() => {
+      const control = document.getElementById(${JSON.stringify(id)});
+      control.value = ${JSON.stringify(value)};
+      control.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await browser.click("#preferences-button");
+    expect(await browser.evaluate(`document.querySelector("#motion-speed")?.value`)).toBe("standard");
+    const standard = await durations();
+    expect(standard[0]).toBeGreaterThan(1000);
+    expect(standard[1]).toBeGreaterThan(200);
+    await select("motion-speed", "slow");
+    const slow = await durations();
+    expect(slow[0]).toBeGreaterThan(standard[0]);
+    expect(slow[1]).toBeGreaterThan(standard[1]);
+    await select("effects", "vivid");
+    expect(await durations()).toEqual(slow);
+    await select("motion-speed", "fast");
+    const fast = await durations();
+    expect(fast[0]).toBeLessThan(standard[0]);
+    expect(fast[1]).toBeLessThan(standard[1]);
+    await browser.reload();
+    expect(await browser.evaluate(`document.querySelector("#motion-speed").value`)).toBe("fast");
+    expect(await browser.evaluate(`document.querySelector("#effects").value`)).toBe("vivid");
+    await browser.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    await browser.click("#preferences-button");
+    expect(await durations()).toEqual([0, 0]);
+  }, "en");
+}, 20_000);
+
 browserTest("rapid palette changes keep the newest veil and ignore child animation events", async () => {
   await withWorkbench(390, [{ role: "user", content: "Keep the current view." }], async browser => {
     const state = await browser.evaluate(`(async () => {

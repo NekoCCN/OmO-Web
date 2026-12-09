@@ -43,15 +43,10 @@
 }
 
 #runtime-subagent .task-run {
-  border: var(--stroke) solid var(--line);
-  border-inline-start: var(--focus) solid var(--task-spine);
+  border: var(--stroke) solid var(--material-line);
   border-radius: var(--r2);
   background-color: var(--surface);
-  background-image: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--task-wash), var(--task-ink) 9%),
-    transparent 64%
-  );
+  box-shadow: 0 2px 6px var(--material-depth);
 }
 
 #runtime-subagent .task-run > summary {
@@ -83,6 +78,8 @@
 #runtime-subagent .task-run > summary strong {
   grid-area: 2 / 1 / auto / -1;
   min-inline-size: 0;
+  color: var(--ink);
+  font-size: var(--body);
   text-wrap: pretty;
 }
 #runtime-subagent .task-run > summary .execution-meta { grid-area: 1 / 2; margin: 0; }
@@ -133,7 +130,7 @@
   border-block-end: var(--stroke) solid var(--line);
   border-end-start-radius: 0;
   border-end-end-radius: 0;
-  background: var(--task-wash);
+  background: color-mix(in oklab, var(--task-wash) 44%, var(--surface));
 }
 #runtime-subagent .task-run[open] > summary:hover {
   background: color-mix(in srgb, var(--task-wash), var(--hover) 55%);
@@ -277,13 +274,9 @@
   padding: var(--s2) var(--task-reader-gutter);
   padding-inline-start: max(var(--task-reader-gutter), calc((100% - var(--measure)) / 2));
   border-block-end: var(--stroke) solid var(--line);
-  background: var(--brand-fill);
-  color: var(--brand-ink);
-}
-:root:not([data-theme="dark"]) .task-reader-header {
-  --brand-fill: var(--console-base);
-  --brand-ink: var(--console-ink);
-  background: linear-gradient(110deg, var(--console-base), var(--console-edge));
+  --brand-ink: var(--ink);
+  background: var(--surface);
+  color: var(--ink);
 }
 .task-reader-identity { min-inline-size: 0; }
 .task-reader-identity h2 {
@@ -296,14 +289,14 @@
   align-items: baseline;
   gap: var(--s1) var(--s2);
   overflow-wrap: anywhere;
-  color: color-mix(in srgb, var(--brand-ink), transparent 26%);
+  color: var(--muted);
 }
 .task-reader-facts > :not([hidden]) { min-inline-size: 0; }
 #task-reader-state {
   padding: 0 var(--s2);
   border-radius: var(--pill);
-  background: color-mix(in srgb, var(--brand-ink), transparent 84%);
-  color: var(--brand-ink);
+  background: var(--material-tint);
+  color: var(--accent);
   font-weight: 650;
 }
 #task-reader-state:not([hidden]) + #task-reader-model:not([hidden]) {
@@ -311,8 +304,8 @@
   border-inline-start: var(--stroke) solid color-mix(in srgb, var(--brand-ink), transparent 68%);
 }
 #task-reader-close {
-  border-color: color-mix(in srgb, var(--brand-ink), transparent 70%);
-  background: color-mix(in srgb, var(--brand-ink), transparent 90%);
+  border-color: var(--material-line);
+  background: var(--inset);
   color: var(--brand-ink);
 }
 #task-reader-close:hover:not(:disabled) {
@@ -362,24 +355,24 @@
 /* Local motion: every effect below is paint-only, so opening a run, paging and
    retrying never move a box the reader has already measured. */
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  :is(#runtime-subagent, #task-reader-dialog) .task-output { animation: journal-payload-land 260ms var(--ease-out) both; }
-  :is(#runtime-subagent, #task-reader-dialog) .task-output::before { animation: journal-payload-rule 460ms var(--ease-emphasized) both; }
-  :is(#runtime-subagent, #task-reader-dialog) .task-output-row:nth-child(-n+4) { animation: journal-row-land 300ms var(--ease-out) both; }
-  :is(#runtime-subagent, #task-reader-dialog) .task-output-row:nth-child(2) { animation-delay: 44ms; }
-  :is(#runtime-subagent, #task-reader-dialog) .task-output-row:nth-child(3) { animation-delay: 88ms; }
-  :is(#runtime-subagent, #task-reader-dialog) .task-output-row:nth-child(4) { animation-delay: 132ms; }
+  :is(#runtime-subagent, #task-reader-dialog) .task-output { animation: journal-payload-land calc(260ms * var(--motion-rate)) var(--ease-out) both; }
+  :is(#runtime-subagent, #task-reader-dialog) .task-output::before { animation: journal-payload-rule calc(460ms * var(--motion-rate)) var(--ease-emphasized) both; }
+  :is(#runtime-subagent, #task-reader-dialog) .task-output-row:nth-child(-n+4) { animation: journal-row-land calc(300ms * var(--motion-rate)) var(--ease-out) both; }
+  :is(#runtime-subagent, #task-reader-dialog) .task-output-row:nth-child(2) { animation-delay: calc(44ms * var(--motion-rate)); }
+  :is(#runtime-subagent, #task-reader-dialog) .task-output-row:nth-child(3) { animation-delay: calc(88ms * var(--motion-rate)); }
+  :is(#runtime-subagent, #task-reader-dialog) .task-output-row:nth-child(4) { animation-delay: calc(132ms * var(--motion-rate)); }
   #runtime-subagent .task-run > summary .execution-state[data-state="running"]::before {
-    animation: journal-live 1500ms var(--ease-out) infinite;
+    animation: journal-live calc(1500ms * var(--motion-rate)) var(--ease-out) infinite;
   }
   #runtime-subagent .task-run[open] > summary::after {
     content: "";
     position: absolute;
-    inset: 0;
+    inset: auto 0 0;
+    block-size: var(--focus);
     pointer-events: none;
     opacity: 0;
-    background: linear-gradient(110deg, transparent, var(--hud-sweep-glint), transparent);
-    mask-image: linear-gradient(110deg, transparent 31%, currentColor 50%, transparent 69%);
-    mask-size: 240% 100%;
+    background: linear-gradient(90deg, transparent, var(--fx-light) 49%, transparent);
+    transform-origin: left center;
     animation: journal-sweep var(--hud-sweep);
   }
   #task-reader-dialog[open]:not([data-keyboard-open]) .task-reader-identity {
@@ -394,24 +387,25 @@
   #task-reader-dialog[data-task-arrival] .task-reader-header::after {
     content: "";
     position: absolute;
-    inset: 0;
+    inset: auto var(--s3) 0 auto;
+    inline-size: min(34%, 12rem);
+    block-size: var(--focus);
     z-index: -1;
     pointer-events: none;
     border-radius: inherit;
-    background: radial-gradient(ellipse at 20% 52%, color-mix(in oklab, currentColor var(--fx-core), transparent) 12%, transparent 76%),
-      linear-gradient(100deg, color-mix(in oklab, currentColor var(--fx-wash), transparent), transparent 62%);
+    background: linear-gradient(90deg, transparent, currentColor 72%, transparent);
     color: var(--accent);
     mask-image: none;
-    transform-origin: 20% center;
-    animation: journal-run-wave 2200ms var(--ease-out) infinite;
+    transform-origin: right center;
+    animation: journal-run-wave calc(2200ms * var(--motion-rate)) var(--ease-out) infinite;
   }
   :is(#runtime-subagent .task-run[data-task-arrival="done"] > summary, #task-reader-dialog[data-task-arrival="done"] .task-reader-header)::after {
     color: var(--success);
-    animation: journal-receipt-wave 620ms var(--ease-out) both;
+    animation: journal-receipt-wave calc(620ms * var(--motion-rate)) var(--ease-out) both;
   }
   :is(#runtime-subagent .task-run[data-task-arrival="failed"] > summary, #task-reader-dialog[data-task-arrival="failed"] .task-reader-header)::after {
     color: var(--error);
-    animation: journal-refusal-wave 680ms var(--ease-out) both;
+    animation: journal-refusal-wave calc(680ms * var(--motion-rate)) var(--ease-out) both;
   }
   @keyframes journal-run-wave {
     from { transform: scaleX(.27); opacity: .02; }
@@ -438,9 +432,9 @@
     to { box-shadow: 0 0 0 var(--s2) transparent; }
   }
   @keyframes journal-sweep {
-    0% { mask-position: 100% 0; opacity: 0; }
-    25% { opacity: 1; }
-    100% { mask-position: 0 0; opacity: 0; }
+    from { transform: scaleX(.12); opacity: .35; }
+    29% { opacity: .72; }
+    to { transform: scaleX(1); opacity: 0; }
   }
   @keyframes journal-identity-land {
     from { opacity: 0; transform: translateY(var(--s1)); }

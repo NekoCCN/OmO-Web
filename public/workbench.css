@@ -1,8 +1,8 @@
 :root {
-  --hud-sweep: 620ms var(--ease-out);
-  --hud-panel-enter: 240ms var(--ease-emphasized) backwards;
-  --hud-panel-step: 44ms;
-  --activity-spin: 900ms linear infinite;
+  --hud-sweep: calc(620ms * var(--motion-rate)) var(--ease-out);
+  --hud-panel-enter: calc(240ms * var(--motion-rate)) var(--ease-emphasized) backwards;
+  --hud-panel-step: calc(44ms * var(--motion-rate));
+  --activity-spin: calc(900ms * var(--motion-rate)) linear infinite;
   --hud-sweep-glint: color-mix(in srgb, var(--accent), transparent 83%);
 }
 
@@ -267,7 +267,7 @@
   @keyframes folder-created {
     from { background: var(--success-tint); transform: translateY(var(--s1)); opacity: 0; }
   }
-  #engine-restart[data-restarting] { animation: restart-breathe 1400ms var(--ease-in-out) infinite; }
+  #engine-restart[data-restarting] { animation: restart-breathe calc(1400ms * var(--motion-rate)) var(--ease-in-out) infinite; }
   @keyframes restart-breathe { 50% { opacity: .55; } }
 }
 .workspace-path-form input, #workspace-browser-root { inline-size: 100%; min-inline-size: 0; }
@@ -317,17 +317,17 @@ button.workspace-entry { color: var(--accent); }
 .main {
   container: workbench / inline-size;
   --workbench-inset: var(--s6);
-  --ledger-gutter: calc(var(--s8) * 2);
+  --ledger-gutter: calc(var(--s8) * 2 - var(--s2));
   --ledger-gap: var(--s4);
-  --ledger-padding: var(--s2);
+  --ledger-padding: var(--s3);
   --ledger-control: var(--control-compact);
 }
-.workspace-head { padding-block: var(--s1); }
+.workspace-head { padding-block: var(--s2); }
 .workspace-head :is(#open-navigation, .workspace-actions .button) { border-radius: var(--r1); }
 .session-heading h1 { line-height: 1.2; }
-.session-heading .path { line-height: 1.3; }
+.session-heading .path { line-height: 1.3; margin-block-start: 1px; }
 #session-path-preview, #session-path-trigger { display: none; }
-#transcript { padding-block: var(--s2); }
+#transcript { padding-block: var(--s4) var(--s3); }
 #conversation { position: relative; }
 .transcript-latest {
   position: absolute;
@@ -351,7 +351,7 @@ button.workspace-entry { color: var(--accent); }
   max-inline-size: 100%;
   margin-inline: max(0px, (100cqi - 2 * var(--workbench-inset) - var(--measure)) / 2) 0;
 }
-:is(#messages, #cli-follow-messages) { gap: var(--s1); }
+:is(#messages, #cli-follow-messages) { gap: var(--s2); }
 :is(#messages, #cli-follow-messages) > .message {
   display: grid;
   grid-template-columns: var(--ledger-gutter) minmax(0, 1fr);
@@ -363,9 +363,12 @@ button.workspace-entry { color: var(--accent); }
   background: transparent;
 }
 :is(#messages, #cli-follow-messages) > .message--user > .message-body {
-  padding: var(--s1) var(--ledger-padding);
+  inline-size: fit-content;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: var(--s2) var(--ledger-padding);
   border: var(--stroke) solid var(--edge);
-  border-radius: var(--r1);
+  border-radius: var(--r1) var(--r2) var(--r2);
   background: var(--user-surface);
 }
 .message-identity { display: inline-flex; align-items: start; gap: var(--s1); }
@@ -422,7 +425,7 @@ button.workspace-entry { color: var(--accent); }
     border-radius: var(--pill);
     background: currentColor;
     vertical-align: middle;
-    animation: thinking-breathe 1050ms var(--ease-in-out) infinite;
+    animation: thinking-breathe calc(1050ms * var(--motion-rate)) var(--ease-in-out) infinite;
   }
   @keyframes thinking-breathe {
     0%, 100% { opacity: .35; transform: scale(.7); }
@@ -744,6 +747,7 @@ button.workspace-entry { color: var(--accent); }
   .runtime-index {
     grid-template-columns: repeat(6, minmax(var(--touch), 1fr));
     overflow-x: auto;
+    gap: var(--s1);
   }
   :is(.details-toolbar-actions, .runtime-index) .button > span {
     position: absolute;
@@ -756,6 +760,32 @@ button.workspace-entry { color: var(--accent); }
   :is(.details-toolbar-actions, .runtime-index) .button > .icon {
     inline-size: var(--s4);
     block-size: var(--s4);
+  }
+}
+
+@media (width <= 760px) {
+  .main { --ledger-padding: var(--s2); }
+  .workspace-head { padding-block: var(--s1); }
+  #transcript { padding-block-start: var(--s3); }
+}
+
+@media (375px <= width <= 760px) {
+  #details-dialog .runtime-index .button {
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: 2px;
+    padding-inline: 2px;
+    line-height: 1;
+  }
+  #details-dialog .runtime-index .button > span {
+    position: static;
+    inline-size: auto;
+    max-inline-size: 100%;
+    block-size: auto;
+    clip-path: none;
+    text-overflow: ellipsis;
+    font-size: calc(var(--caption) * .875);
   }
 }
 
@@ -943,37 +973,37 @@ button.workspace-entry { color: var(--accent); }
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .activity[data-phase] { animation: activity-arrive var(--motion-row); }
   .activity[data-kind="running"] .activity-glyph { animation: activity-running var(--activity-spin); }
-  .activity[data-kind="running"] .activity-signal i { animation: activity-run-pulse 1500ms var(--ease-in-out) infinite; }
-  .activity[data-kind="thinking"] .activity-glyph { animation: activity-think-glyph 2200ms var(--ease-in-out) infinite; }
-  .activity[data-kind="thinking"] .activity-signal i { animation: activity-think 1680ms var(--ease-in-out) infinite; }
-  .activity[data-kind="tool"] .activity-glyph { animation: activity-tool-glyph 1120ms var(--ease-out) infinite; }
-  .activity[data-kind="tool"] .activity-signal i { animation: activity-call 1120ms var(--ease-out) infinite; }
+  .activity[data-kind="running"] .activity-signal i { animation: activity-run-pulse calc(1500ms * var(--motion-rate)) var(--ease-in-out) infinite; }
+  .activity[data-kind="thinking"] .activity-glyph { animation: activity-think-glyph calc(2200ms * var(--motion-rate)) var(--ease-in-out) infinite; }
+  .activity[data-kind="thinking"] .activity-signal i { animation: activity-think calc(1680ms * var(--motion-rate)) var(--ease-in-out) infinite; }
+  .activity[data-kind="tool"] .activity-glyph { animation: activity-tool-glyph calc(1120ms * var(--motion-rate)) var(--ease-out) infinite; }
+  .activity[data-kind="tool"] .activity-signal i { animation: activity-call calc(1120ms * var(--motion-rate)) var(--ease-out) infinite; }
   .activity[data-kind="writing"] .activity-signal i:not(:last-child) {
     transform-origin: left;
-    animation: activity-write-stream 1360ms var(--ease-out) infinite;
+    animation: activity-write-stream calc(1360ms * var(--motion-rate)) var(--ease-out) infinite;
   }
-  .activity[data-kind="writing"] .activity-signal i:last-child { animation: activity-write 920ms steps(2, jump-none) infinite; }
-  .activity[data-kind="compacting"] .activity-glyph { animation: activity-compact-glyph 1800ms var(--ease-in-out) infinite; }
-  .activity[data-kind="compacting"] .activity-signal i:nth-child(1) { animation: activity-compact-outer-left 1560ms var(--ease-in-out) infinite; }
-  .activity[data-kind="compacting"] .activity-signal i:nth-child(2) { animation: activity-compact-inner-left 1560ms var(--ease-in-out) infinite; }
-  .activity[data-kind="compacting"] .activity-signal i:nth-child(3) { animation: activity-compact-core 1560ms var(--ease-in-out) infinite; }
-  .activity[data-kind="compacting"] .activity-signal i:nth-child(4) { animation: activity-compact-inner-right 1560ms var(--ease-in-out) infinite; }
-  .activity[data-kind="compacting"] .activity-signal i:nth-child(5) { animation: activity-compact-outer-right 1560ms var(--ease-in-out) infinite; }
-  .activity[data-kind="running"] .activity-signal i:nth-child(2) { animation-delay: 130ms; }
-  .activity[data-kind="running"] .activity-signal i:nth-child(3) { animation-delay: 260ms; }
-  .activity[data-kind="running"] .activity-signal i:nth-child(4) { animation-delay: 390ms; }
-  .activity[data-kind="running"] .activity-signal i:nth-child(5) { animation-delay: 520ms; }
-  .activity[data-kind="thinking"] .activity-signal i:nth-child(2) { animation-delay: 140ms; }
-  .activity[data-kind="thinking"] .activity-signal i:nth-child(3) { animation-delay: 280ms; }
-  .activity[data-kind="thinking"] .activity-signal i:nth-child(4) { animation-delay: 420ms; }
-  .activity[data-kind="thinking"] .activity-signal i:nth-child(5) { animation-delay: 560ms; }
-  .activity[data-kind="tool"] .activity-signal i:nth-child(2) { animation-delay: 110ms; }
-  .activity[data-kind="tool"] .activity-signal i:nth-child(3) { animation-delay: 220ms; }
-  .activity[data-kind="tool"] .activity-signal i:nth-child(4) { animation-delay: 330ms; }
-  .activity[data-kind="tool"] .activity-signal i:nth-child(5) { animation-delay: 440ms; }
-  .activity[data-kind="writing"] .activity-signal i:nth-child(2) { animation-delay: 130ms; }
-  .activity[data-kind="writing"] .activity-signal i:nth-child(3) { animation-delay: 260ms; }
-  .activity[data-kind="writing"] .activity-signal i:nth-child(4) { animation-delay: 390ms; }
+  .activity[data-kind="writing"] .activity-signal i:last-child { animation: activity-write calc(920ms * var(--motion-rate)) steps(2, jump-none) infinite; }
+  .activity[data-kind="compacting"] .activity-glyph { animation: activity-compact-glyph calc(1800ms * var(--motion-rate)) var(--ease-in-out) infinite; }
+  .activity[data-kind="compacting"] .activity-signal i:nth-child(1) { animation: activity-compact-outer-left calc(1560ms * var(--motion-rate)) var(--ease-in-out) infinite; }
+  .activity[data-kind="compacting"] .activity-signal i:nth-child(2) { animation: activity-compact-inner-left calc(1560ms * var(--motion-rate)) var(--ease-in-out) infinite; }
+  .activity[data-kind="compacting"] .activity-signal i:nth-child(3) { animation: activity-compact-core calc(1560ms * var(--motion-rate)) var(--ease-in-out) infinite; }
+  .activity[data-kind="compacting"] .activity-signal i:nth-child(4) { animation: activity-compact-inner-right calc(1560ms * var(--motion-rate)) var(--ease-in-out) infinite; }
+  .activity[data-kind="compacting"] .activity-signal i:nth-child(5) { animation: activity-compact-outer-right calc(1560ms * var(--motion-rate)) var(--ease-in-out) infinite; }
+  .activity[data-kind="running"] .activity-signal i:nth-child(2) { animation-delay: calc(130ms * var(--motion-rate)); }
+  .activity[data-kind="running"] .activity-signal i:nth-child(3) { animation-delay: calc(260ms * var(--motion-rate)); }
+  .activity[data-kind="running"] .activity-signal i:nth-child(4) { animation-delay: calc(390ms * var(--motion-rate)); }
+  .activity[data-kind="running"] .activity-signal i:nth-child(5) { animation-delay: calc(520ms * var(--motion-rate)); }
+  .activity[data-kind="thinking"] .activity-signal i:nth-child(2) { animation-delay: calc(140ms * var(--motion-rate)); }
+  .activity[data-kind="thinking"] .activity-signal i:nth-child(3) { animation-delay: calc(280ms * var(--motion-rate)); }
+  .activity[data-kind="thinking"] .activity-signal i:nth-child(4) { animation-delay: calc(420ms * var(--motion-rate)); }
+  .activity[data-kind="thinking"] .activity-signal i:nth-child(5) { animation-delay: calc(560ms * var(--motion-rate)); }
+  .activity[data-kind="tool"] .activity-signal i:nth-child(2) { animation-delay: calc(110ms * var(--motion-rate)); }
+  .activity[data-kind="tool"] .activity-signal i:nth-child(3) { animation-delay: calc(220ms * var(--motion-rate)); }
+  .activity[data-kind="tool"] .activity-signal i:nth-child(4) { animation-delay: calc(330ms * var(--motion-rate)); }
+  .activity[data-kind="tool"] .activity-signal i:nth-child(5) { animation-delay: calc(440ms * var(--motion-rate)); }
+  .activity[data-kind="writing"] .activity-signal i:nth-child(2) { animation-delay: calc(130ms * var(--motion-rate)); }
+  .activity[data-kind="writing"] .activity-signal i:nth-child(3) { animation-delay: calc(260ms * var(--motion-rate)); }
+  .activity[data-kind="writing"] .activity-signal i:nth-child(4) { animation-delay: calc(390ms * var(--motion-rate)); }
   @keyframes activity-arrive { from { opacity: .45; transform: translateY(var(--s1)); } }
   @keyframes activity-running { to { transform: rotate(1turn); } }
   @keyframes activity-run-pulse {
@@ -1414,7 +1444,7 @@ button.workspace-entry { color: var(--accent); }
     background: currentColor;
     transform-origin: left;
     pointer-events: none;
-    animation: removal-receipt 420ms var(--ease-out) both;
+    animation: removal-receipt calc(420ms * var(--motion-rate)) var(--ease-out) both;
   }
   @keyframes removal-receipt {
     from { transform: scaleX(.06); opacity: .9; }
@@ -1453,80 +1483,61 @@ button.workspace-entry { color: var(--accent); }
 }
 #session-overview-marquee { position: fixed; pointer-events: none; z-index: 2; border: var(--stroke) solid var(--accent); background: var(--accent-tint); opacity: .65; }
 
-/* Console chrome: the reading surfaces keep their own semantic palette. */
 :root {
-  --console-base: color-mix(in oklab, #0b0e18 78%, var(--accent-bg));
-  --console-edge: color-mix(in oklab, #202431 51%, var(--accent-bg));
-  --console-signal: color-mix(in oklab, #f1f5fc 63%, var(--accent-bg));
-  --console-ink: #f7faff;
-  --console-grid: color-mix(in srgb, var(--console-signal) 20%, transparent);
-  --console-shade: 0 16px 36px color-mix(in srgb, var(--console-base) 29%, transparent);
-}
-:root[data-theme="dark"] {
-  --console-edge: color-mix(in oklab, #11141f 73%, var(--accent-bg));
-  --console-shade: 0 16px 36px #050615a3;
-}
-:root:not([data-theme="dark"]) {
-  --console-base: color-mix(in srgb, var(--surface) 62%, var(--accent-tint));
-  --console-edge: color-mix(in srgb, var(--accent-tint) 87%, var(--accent));
+  --console-base: var(--surface);
+  --console-edge: color-mix(in oklab, var(--page) 73%, var(--surface));
   --console-signal: var(--accent);
   --console-ink: var(--ink);
-  --console-grid: color-mix(in srgb, var(--console-signal) 14%, transparent);
-  --console-shade: 0 16px 36px color-mix(in srgb, var(--accent) 16%, transparent);
+  --console-grid: color-mix(in oklab, var(--console-signal) 11%, transparent);
+  --console-shade: 0 16px 36px var(--material-depth);
 }
 .workspace-head {
   color: var(--console-ink);
-  background: linear-gradient(112deg, var(--console-base) 12%, var(--console-edge));
-  border-block-end-color: color-mix(in srgb, var(--console-signal) 52%, var(--console-base));
+  background: var(--surface);
+  border-block-end-color: var(--material-line);
 }
 @media (forced-colors: none) {
-  :root:not([data-effects="gentle"]) .workspace-head {
-    background: radial-gradient(ellipse at 78% 0, color-mix(in oklab, var(--fx-secondary) var(--fx-wash), transparent), transparent 64%),
-      linear-gradient(112deg, var(--console-base) 12%, var(--console-edge));
-    box-shadow: inset 0 -1px color-mix(in oklab, var(--fx-light) var(--fx-core), transparent);
-  }
   .composer-shell:has(#activity-row[data-phase="active"]) .compose-box {
-    box-shadow: 0 0 0 1px color-mix(in oklab, var(--fx-light) var(--fx-core), transparent),
-      0 7px 24px color-mix(in oklab, var(--fx-secondary) var(--fx-wash), transparent);
+    box-shadow: 0 6px 22px var(--material-depth);
   }
   #session-list .session-link[aria-current="true"] {
-    box-shadow: inset var(--fx-stroke) 0 var(--fx-light), 0 4px 18px color-mix(in oklab, var(--fx-light) var(--fx-wash), transparent);
+    box-shadow: 0 2px 6px var(--material-depth);
   }
 }
 .workspace-head .session-heading :is(#session-path, #session-path-preview) {
-  --accent: var(--console-signal);
-  color: var(--console-signal);
+  color: var(--muted);
 }
 .workspace-head :is(.workspace-actions > .button, #open-navigation) {
-  --accent: var(--console-signal);
-  color: var(--console-ink);
+  color: var(--muted);
   border-color: transparent;
   background: transparent;
 }
 .workspace-head :is(.workspace-actions > .button, #open-navigation):is(:hover, :focus-visible, [aria-expanded="true"]) {
-  color: var(--console-ink);
-  background: color-mix(in srgb, var(--console-signal) 18%, transparent);
+  color: var(--ink);
+  background: var(--inset);
 }
-.workspace-head #details-button[aria-expanded="true"] {
-  border-color: var(--console-signal);
-  background: color-mix(in srgb, var(--console-signal) 23%, transparent);
+.workspace-head #details-button:not([hidden]) {
+  border-color: var(--material-line);
+  background: var(--inset);
+  color: var(--ink);
 }
-.workspace-head .preference-globe-mark { background: var(--console-edge); }
+.workspace-head #details-button[aria-expanded="true"] { background: var(--material-tint); color: var(--accent); }
+.workspace-head .preference-globe-mark { background: var(--surface); }
 #workspace-preferences { color: var(--ink); }
 .sidebar {
-  background: linear-gradient(160deg, var(--accent-tint), var(--rail) 40%);
+  background: color-mix(in oklab, var(--rail) 57%, var(--surface));
 }
 .sidebar-brand {
-  border-block-end-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  border-block-end-color: var(--material-line);
 }
 .sidebar-brand .brand { font-weight: 820; letter-spacing: -.035em; }
 .sidebar-brand .brand-mark { color: var(--accent); flex: none; }
 #session-list .session-link[aria-current="true"] {
-  background: linear-gradient(105deg, var(--session-selected-surface), var(--inset));
-  border-color: color-mix(in srgb, var(--accent) 60%, var(--edge));
+  background: var(--material-tint);
+  border-color: var(--material-line);
 }
 .compose-box {
-  box-shadow: 0 6px 20px color-mix(in srgb, var(--console-base) 13%, transparent);
+  box-shadow: 0 7px 24px var(--material-depth);
 }
 .composer-shell:has(#activity-row[data-phase="active"]) .compose-box {
   border-color: color-mix(in srgb, var(--accent) 65%, var(--edge));
@@ -1695,13 +1706,13 @@ button.workspace-entry { color: var(--accent); }
     inline-size: 63%;
     background: linear-gradient(90deg, transparent, var(--console-grid) 35%, var(--console-signal) 51%, transparent 68%);
     opacity: 0;
-    animation: console-startup-scan 880ms cubic-bezier(.35, .05, .43, 1);
+    animation: console-startup-scan calc(880ms * var(--motion-rate)) cubic-bezier(.35, .05, .43, 1);
   }
   #welcome:not([hidden]) .welcome-instrument svg {
     transform-origin: 53% 44%;
-    animation: instrument-assembly 760ms var(--ease-out) both;
+    animation: instrument-assembly calc(760ms * var(--motion-rate)) var(--ease-out) both;
   }
-  #welcome:not([hidden]) .instrument-node { animation: instrument-nodes 840ms var(--ease-out); }
+  #welcome:not([hidden]) .instrument-node { animation: instrument-nodes calc(840ms * var(--motion-rate)) var(--ease-out); }
   @keyframes console-startup-scan {
     from { opacity: .14; transform: translateX(0) skewX(-21deg); }
     22% { opacity: .58; }
@@ -1725,51 +1736,51 @@ button.workspace-entry { color: var(--accent); }
     inline-size: 54%;
     pointer-events: none;
     background: linear-gradient(90deg, transparent, var(--console-grid) 38%, var(--console-signal) 61%, transparent);
-    animation: console-live-scan 680ms var(--ease-out);
+    animation: console-live-scan calc(680ms * var(--motion-rate)) var(--ease-out);
   }
   .activity[data-kind="thinking"]::before {
     inset: 0 18%;
     inline-size: auto;
     background: radial-gradient(ellipse at 50% 62%, color-mix(in oklab, var(--fx-light) var(--fx-core), transparent), transparent 72%);
-    animation: activity-band-think 2600ms var(--ease-in-out) infinite;
+    animation: activity-band-think calc(2600ms * var(--motion-rate)) var(--ease-in-out) infinite;
   }
   .activity[data-kind="thinking"]::after {
     transform-origin: center;
-    animation: activity-rail-think 2600ms var(--ease-in-out) infinite;
+    animation: activity-rail-think calc(2600ms * var(--motion-rate)) var(--ease-in-out) infinite;
   }
   .activity[data-kind="tool"]::before {
     inset: 0 4% 0 18%;
     inline-size: auto;
     transform-origin: 83% center;
     background: radial-gradient(ellipse at 83% 52%, color-mix(in oklab, var(--fx-secondary) var(--fx-core), transparent), transparent 72%);
-    animation: activity-band-diffusion 1850ms var(--ease-out) infinite;
+    animation: activity-band-diffusion calc(1850ms * var(--motion-rate)) var(--ease-out) infinite;
   }
   .activity[data-kind="tool"]::after {
     transform-origin: 85% center;
-    animation: activity-rail-diffusion 1850ms var(--ease-out) infinite;
+    animation: activity-rail-diffusion calc(1850ms * var(--motion-rate)) var(--ease-out) infinite;
   }
   .activity[data-kind="writing"]::before {
     inset: 0 auto 0 -42%;
     inline-size: 42%;
     background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--fx-secondary) var(--fx-wash), transparent) 42%,
       color-mix(in oklab, var(--fx-light) var(--fx-core), transparent) 72%, transparent);
-    animation: activity-band-write 2400ms linear infinite;
+    animation: activity-band-write calc(2400ms * var(--motion-rate)) linear infinite;
   }
   .activity[data-kind="writing"]::after {
     inset: auto auto 0 -34%;
     inline-size: 34%;
-    animation: activity-rail-write 2200ms var(--ease-in-out) infinite;
+    animation: activity-rail-write calc(2200ms * var(--motion-rate)) var(--ease-in-out) infinite;
   }
   .activity[data-kind="compacting"]::before {
     inset: 0;
     inline-size: auto;
     transform-origin: center;
     background: linear-gradient(90deg, transparent 4%, color-mix(in srgb, var(--console-signal) 30%, transparent) 18%, transparent 40%, transparent 60%, color-mix(in srgb, var(--console-signal) 30%, transparent) 82%, transparent 96%);
-    animation: activity-band-compact 1800ms var(--ease-in-out) infinite;
+    animation: activity-band-compact calc(1800ms * var(--motion-rate)) var(--ease-in-out) infinite;
   }
   .activity[data-kind="compacting"]::after {
     transform-origin: center;
-    animation: activity-rail-compact 1800ms var(--ease-in-out) infinite;
+    animation: activity-rail-compact calc(1800ms * var(--motion-rate)) var(--ease-in-out) infinite;
   }
   @keyframes console-live-scan {
     from { opacity: 0; transform: translateX(0) skewX(-23deg); }
@@ -1827,11 +1838,8 @@ button.workspace-entry { color: var(--accent); }
   #welcome { border-color: CanvasText; }
 }
 
-/* With a session open, the console continues into the ledger and the dock. */
 #transcript:has(#active-session:not([hidden])) {
-  background:
-    radial-gradient(ellipse at 94% 0%, color-mix(in oklab, var(--accent-tint) 62%, transparent), transparent 58%),
-    linear-gradient(180deg, color-mix(in oklab, var(--inset) 70%, var(--page)), var(--page) 22rem);
+  background: color-mix(in oklab, var(--page) 64%, var(--surface));
 }
 #active-session { position: relative; isolation: isolate; }
 #no-messages {
@@ -1841,19 +1849,14 @@ button.workspace-entry { color: var(--accent); }
     linear-gradient(110deg, var(--surface), var(--accent-tint));
 }
 #messages > .message--user > .message-body {
-  border-color: color-mix(in srgb, var(--accent) 58%, var(--edge));
-  background-color: var(--user-surface);
-  background-image: linear-gradient(115deg, transparent, color-mix(in oklab, var(--user-surface) 48%, var(--accent-tint)));
-  box-shadow: 0 5px 12px color-mix(in srgb, var(--console-base) 12%, transparent);
+  border-color: var(--material-line);
+  background: var(--material-tint);
+  box-shadow: 0 2px 8px var(--material-depth);
 }
 #messages > .message--assistant .message-body > .prose {
-  border-radius: var(--r1);
-  background: linear-gradient(106deg, color-mix(in oklab, var(--surface) 84%, transparent), transparent 84%);
+  background: transparent;
 }
 .message--assistant > .message-body:has(> .reply-signal) { position: relative; }
-.message--assistant > .message-body > .prose[data-reply-live] {
-  background: linear-gradient(111deg, var(--accent-tint), color-mix(in oklab, var(--accent-tint) 27%, transparent) 70%, transparent);
-}
 .reply-signal {
   position: absolute;
   inset-block-end: calc(-1 * var(--s1));
@@ -1874,14 +1877,15 @@ button.workspace-entry { color: var(--accent); }
 }
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .reply-signal::after {
-    animation: reply-ink-flow 1240ms var(--ease-out) infinite;
+    animation: reply-ink-flow calc(1240ms * var(--motion-rate)) var(--ease-out) infinite;
     animation-play-state: paused;
   }
   .reply-signal[data-in-view]::after { animation-play-state: running; }
   @keyframes reply-ink-flow {
-    from { transform: translateX(-85%); opacity: .28; }
-    55% { opacity: 1; }
-    to { transform: translateX(85%); opacity: .28; }
+    from { transform: translateX(-85%) scaleX(.55); opacity: .28; }
+    39% { opacity: .88; }
+    65% { opacity: .7; }
+    to { transform: translateX(85%) scaleX(.65); opacity: .2; }
   }
 }
 @media (forced-colors: active) {
@@ -1901,19 +1905,19 @@ button.workspace-entry { color: var(--accent); }
   }
 }
 #messages > .message--assistant .message-body > details[data-thinking] {
-  background: linear-gradient(118deg, var(--inset), var(--accent-tint));
+  background: color-mix(in oklab, var(--inset) 55%, var(--surface));
 }
 #messages > .message--assistant .message-body > details[data-thinking-live] {
   box-shadow: inset 0 0 0 var(--stroke) color-mix(in srgb, var(--accent) 49%, var(--line));
 }
 .compose-toolbar {
-  background: linear-gradient(112deg, var(--inset), var(--accent-tint));
+  background: color-mix(in oklab, var(--inset) 41%, var(--surface));
 }
 .composer-shell {
-  background: linear-gradient(120deg, var(--page) 52%, color-mix(in oklab, var(--accent-tint) 62%, var(--page)));
+  background: color-mix(in oklab, var(--page) 64%, var(--surface));
 }
 .compose-box:focus-within {
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: 0 8px 24px var(--material-depth);
 }
 .activity:is([data-kind="thinking"], [data-kind="tool"], [data-kind="writing"], [data-kind="compacting"]) {
   box-shadow: 0 5px 12px color-mix(in srgb, var(--console-base) 26%, transparent);
@@ -1931,31 +1935,31 @@ button.workspace-entry { color: var(--accent); }
 }
 
 #details-dialog .details-toolbar {
-  color: var(--console-ink);
-  background: linear-gradient(112deg, var(--console-base) 15%, var(--console-edge));
-  --hud-sweep-glint: color-mix(in srgb, var(--console-signal) 57%, transparent);
+  color: var(--ink);
+  background: var(--surface);
+  --hud-sweep-glint: color-mix(in oklab, var(--fx-light) 24%, transparent);
   isolation: isolate;
 }
 #details-dialog .details-toolbar::after { z-index: -1; }
 #details-dialog .details-toolbar .button {
-  color: var(--console-ink);
-  background: color-mix(in srgb, var(--console-signal) 9%, transparent);
+  color: var(--muted);
+  background: transparent;
 }
 #details-dialog .details-toolbar .button:is(:hover, :focus-visible) {
-  background: color-mix(in srgb, var(--console-signal) 24%, transparent);
+  color: var(--ink);
+  background: var(--inset);
 }
 #details-dialog .details-toolbar .button:focus-visible { outline-color: var(--console-signal); }
 #details-dialog .runtime-index {
-  background: linear-gradient(155deg, var(--accent-tint), var(--inspect-surface) 83%);
+  --inspect-selected-surface: var(--material-tint);
+  --inspect-selected-ink: var(--accent);
+  background: var(--surface);
 }
 #details-dialog .runtime-index .button[aria-selected="true"]:enabled {
-  background: linear-gradient(130deg, var(--inspect-selected-surface), color-mix(in oklab, var(--inspect-selected-surface) 81%, var(--accent-bg)));
-  box-shadow: 0 4px 10px color-mix(in srgb, var(--console-base) 23%, transparent);
+  background: var(--inspect-selected-surface);
 }
 .details-scroll {
-  background:
-    radial-gradient(ellipse at 100% 0%, color-mix(in oklab, var(--accent-tint) 69%, transparent), transparent 58%),
-    var(--inspect-surface);
+  background: color-mix(in oklab, var(--page) 70%, var(--surface));
 }
 .todo-counts { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); }
 .todo-phases, .todo-phase-tasks { list-style: none; margin: 0; padding: 0; }
@@ -1969,15 +1973,14 @@ button.workspace-entry { color: var(--accent); }
 .todo-state[data-state="completed"] { color: var(--success); background: var(--success-tint); }
 .todo-task[data-todo-status="in_progress"] > :first-child { font-weight: 700; }
 .runtime-panel > .subpanel {
-  background: linear-gradient(130deg, var(--surface) 45%, color-mix(in srgb, var(--surface) 79%, var(--inset)));
+  background: var(--surface);
 }
 .metric-tile {
   --gauge-ink: var(--accent);
-  background: linear-gradient(147deg, var(--inset), var(--surface));
-  box-shadow: inset 0 0 0 var(--stroke) color-mix(in srgb, var(--edge) 17%, transparent);
+  background: color-mix(in oklab, var(--inset) 45%, var(--surface));
+  box-shadow: inset 0 0 0 var(--stroke) var(--material-line);
 }
-.metric-tile[data-tone="context"] { background: linear-gradient(147deg, var(--accent-tint), var(--surface)); }
-.metric-tile[data-tone="cache"] { --gauge-ink: var(--success); background: linear-gradient(147deg, var(--success-tint), var(--surface)); }
+.metric-tile[data-tone="cache"] { --gauge-ink: var(--success); }
 .metric-gauge {
   display: block;
   inline-size: 100%;
@@ -1994,26 +1997,26 @@ button.workspace-entry { color: var(--accent); }
   #active-session:not([hidden])::before {
     content: "";
     position: absolute;
-    inset: 0 0 auto;
-    block-size: min(100%, 26rem);
-    z-index: -1;
+    inset: 0 auto auto 0;
+    inline-size: min(36%, 12rem);
+    block-size: var(--focus);
     opacity: 0;
     pointer-events: none;
-    background: repeating-linear-gradient(0deg, transparent 0 5px, color-mix(in oklab, var(--fx-secondary) var(--fx-wash), transparent) 5px 6px),
-      linear-gradient(135deg, transparent, color-mix(in oklab, var(--fx-light) var(--fx-wash), transparent) 38%, transparent 79%);
+    background: linear-gradient(90deg, var(--fx-light), var(--fx-secondary), transparent);
+    transform-origin: left center;
     animation: session-console-pass var(--fx-pass) var(--ease-out);
   }
   @keyframes session-console-pass {
-    from { clip-path: polygon(0 0, 16% 0, 0 38%); opacity: 1; }
-    42% { opacity: var(--fx-peak); }
-    to { clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%); opacity: 0; }
+    from { transform: scaleX(.14); opacity: .22; }
+    27% { opacity: var(--fx-peak); }
+    to { transform: scaleX(1); opacity: 0; }
   }
   #details-dialog[open] .details-scroll {
     animation: inspector-signal var(--fx-pass) var(--ease-out);
   }
   @keyframes inspector-signal {
-    from { box-shadow: inset 0 5px 0 var(--fx-light), inset 0 38px 48px -24px var(--fx-secondary); }
-    to { box-shadow: inset 0 0 0 transparent; }
+    from { box-shadow: inset 0 2px 0 color-mix(in oklab, var(--fx-light) var(--fx-wash), transparent); }
+    to { box-shadow: inset 0 2px 0 transparent; }
   }
 }
 
@@ -2083,13 +2086,9 @@ button.workspace-entry { color: var(--accent); }
   inline-size: var(--tab-w, 0px);
   block-size: var(--tab-h, 0px);
   border-radius: var(--r1);
-  border: var(--stroke) solid color-mix(in oklab, var(--inspect-selected-surface) 78%, var(--accent));
+  border: var(--stroke) solid var(--material-line);
   background-color: var(--inspect-selected-surface);
-  background-image: linear-gradient(130deg, var(--inspect-selected-surface),
-    color-mix(in oklab, var(--inspect-selected-surface) 81%, var(--accent-bg)));
-  box-shadow:
-    inset 0 -2px 0 color-mix(in oklab, var(--inspect-selected-ink) 34%, var(--accent)),
-    0 4px 10px color-mix(in srgb, var(--console-base) 23%, transparent);
+  box-shadow: 0 2px 6px var(--material-depth);
   transform: translate3d(var(--tab-x, 0px), var(--tab-y, 0px), 0);
   pointer-events: none;
   z-index: 0;
@@ -2140,4 +2139,64 @@ button.workspace-entry { color: var(--accent); }
   #details-dialog .runtime-index[data-tab-track] .button[aria-selected="true"]:enabled {
     border-color: Highlight;
   }
+}
+
+.workspace-head :is(.workspace-actions > .button, #open-navigation),
+.compose-submit > .button, #new-sidebar, #attach, #compose-options-button { position: relative; }
+.compose-submit > .button { border-radius: var(--r2); }
+.compose-submit .button--primary:disabled { background: var(--inset); color: var(--muted); }
+#new-sidebar:not(:disabled) { color: var(--accent); background: var(--surface); border-color: var(--material-line); }
+#new-sidebar:not(:disabled):hover { background: var(--material-tint); }
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :is(.workspace-actions > .button, #new-sidebar, #attach, #compose-options-button, .compose-submit > .button):enabled::before {
+    content: "";
+    position: absolute;
+    inset: auto var(--s2) 2px;
+    block-size: var(--focus);
+    pointer-events: none;
+    border-radius: var(--pill);
+    background: linear-gradient(90deg, transparent, currentColor 48%, transparent);
+    opacity: 0;
+    transform: scaleX(.28);
+    transition: transform var(--motion-row), opacity var(--motion-disclosure);
+  }
+  :is(.workspace-actions > .button, #new-sidebar, #attach, #compose-options-button, .compose-submit > .button):enabled:active::before {
+    transform: scaleX(1);
+    opacity: .54;
+  }
+  .compose-box:focus-within::after {
+    content: "";
+    position: absolute;
+    inset: -1px var(--s5) auto;
+    block-size: var(--focus);
+    border-radius: var(--pill);
+    pointer-events: none;
+    opacity: 0;
+    background: linear-gradient(90deg, transparent, var(--fx-light) 52%, transparent);
+    animation: composer-glint var(--motion-sweep);
+  }
+  @keyframes composer-glint {
+    from { opacity: .68; transform: scaleX(.17); }
+    to { opacity: 0; transform: scaleX(1); }
+  }
+  #workspace-preferences:popover-open {
+    transform-origin: top right;
+    animation: preference-open var(--motion-enter);
+  }
+  :root:has(#compact-preferences-slot > #preferences-button) #workspace-preferences { transform-origin: bottom right; }
+  @keyframes preference-open { from { opacity: .62; transform: scale(.975); } }
+  .activity[data-kind="thinking"]::before,
+  .activity[data-kind="tool"]::before,
+  .activity[data-kind="writing"]::before { block-size: 36%; inset-block-start: auto; }
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :is(.workspace-actions > .button, #new-sidebar, #attach, #compose-options-button, .compose-submit > .button):enabled:hover::before {
+    transform: scaleX(.9);
+    opacity: .36;
+  }
+  #session-list .session-link[aria-current="true"]::after { transition: color var(--motion-row), opacity var(--motion-row); }
+  #session-list .session-link[aria-current="true"]:hover::after { color: var(--accent); }
+  .runtime-index .button > .icon { transition: transform var(--motion-row); }
+  .runtime-index .button:hover > .icon { transform: translateY(-1px); }
 }

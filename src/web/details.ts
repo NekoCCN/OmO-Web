@@ -7,6 +7,7 @@ import { projectCacheRates, projectContextUsage } from "../runtime-metrics.ts";
 import { thinkingLabels } from "./session-sidebar.ts";
 import type { GenerationSpeed } from "../stream-speed.ts";
 import { tr, uiLocale } from "./locale.ts";
+import { motionTime } from "./motion.ts";
 
 export type DetailsReadKind =
   | "stats"
@@ -129,7 +130,7 @@ export function bindDetailsTabMarker(inspector: HTMLDialogElement, tablist: HTML
     if (motion) {
       tablist.dataset.tabTrack = "move";
       clearTimeout(clearTimer);
-      clearTimer = window.setTimeout(stopMoving, 260);
+      clearTimer = window.setTimeout(stopMoving, motionTime(180) + 80);
     } else {
       stopMoving();
       tablist.dataset.tabTrack = "ready";
@@ -213,7 +214,7 @@ const NO_NUMBER = tr("已报告，无数值", "Reported without a value");
 const NOT_MEASURED = tr("未测得", "Not measured");
 const NO_SIGNAL_KEY = tr("— 表示原生未报告", "— means the native host did not report a value");
 const MAX_METRIC_FLASHES = 6;
-const METRIC_FLASH_CLEANUP_MS = 650;
+const METRIC_FLASH_CLEANUP_MS = 900;
 
 function readMetricReadings(section: Element): Map<string, string> {
   const readings = new Map<string, string>();
