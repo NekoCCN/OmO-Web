@@ -259,6 +259,9 @@ browserTest("durable archived view restores without opening a conversation or ta
       expect(seen).toBe(false);
     }
     expect(await a.evaluate(`document.querySelector("#archived").getAttribute("aria-pressed") === "true"`)).toBe(true);
+    // Every wait below observes a real server transition, not the pre-click value.
+    await b.click("#archived");
+    await waitArchived(true);
     await a.click("#recent");
     await waitArchived(false);
     await b.click("#archived");

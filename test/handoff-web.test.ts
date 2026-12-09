@@ -85,7 +85,8 @@ async function fixture(supported = true) {
     if (path === "/api/cli-history") {
       const directory = searchParams.get("cwd");
       catalogRequests.push(directory);
-      return Response.json({ available: true, sessions: directory === cwd ? [{ ...record, adopted: published }] : [] });
+      return Response.json({ available: true, sessions: directory === cwd
+        ? [{ ...record, adopted: published, ...(published ? { webSessionId: bookmarkId } : {}) }] : [] });
     }
     if (path === `/api/cli-history/${historyId}`) {
       if (gates.oversized) return Response.json({ code: "history_too_large", error: "预览受限" }, { status: 400 });
@@ -185,7 +186,7 @@ for (const width of [1440, 390]) {
       await p.chooseDirectory();
       await p.visible(`#cli-history-web-list button[data-session="${bookmarkId}"]`);
       await p.visible(`#cli-history-list button[data-history="${historyId}"]`, row.name);
-      await p.visible(`#cli-history-list button[data-history="${historyId}"] .cli-history-linked`, "已关联 Web");
+      await p.visible(`#cli-history-list button[data-history="${historyId}"] .cli-history-linked`, "已在 Web 打开");
       await p.click(`#cli-history-web-list button[data-session="${bookmarkId}"]`);
       await p.visible("#composer-shell #prompt");
       expect(await view.evaluate('document.querySelector("#session-list .session-link[aria-current=true]").dataset.session')).toBe(bookmarkId);
