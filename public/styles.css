@@ -644,8 +644,12 @@ legend { padding-inline: var(--s1); font-size: var(--small); color: var(--muted)
 .compose-submit svg { display: none; }
 .compose-submit .button--primary:disabled { color: var(--accent); background: var(--accent-tint); border-color: transparent; opacity: 1; }
 .composer-meta { column-gap: var(--s4); }
-.attachment { display: inline-flex; align-items: center; gap: var(--s2); padding: var(--s1); background: var(--rail); border-radius: var(--r2); }
-.attachment img { width: var(--thumb); height: var(--thumb); object-fit: cover; border-radius: var(--r1); }
+.attachments { display: flex; flex-wrap: wrap; gap: var(--s2); padding: var(--s2) var(--s3) 0; max-block-size: min(22dvh, 9rem); overflow: auto; }
+.attachment { display: inline-flex; min-inline-size: 0; max-inline-size: min(100%, 17rem); align-items: center; gap: var(--s2); padding-inline-start: var(--s2); background: var(--rail); border: var(--stroke) solid var(--line); border-radius: var(--r2); }
+.attachment img { width: 2rem; height: 2rem; object-fit: cover; border-radius: var(--r1); }
+.attachment-file { flex: none; padding: var(--s1); color: var(--accent); background: var(--accent-tint); border-radius: var(--r1); font-size: var(--small); }
+.attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--small); }
+.attachment button { flex: none; inline-size: 44px; block-size: 44px; min-inline-size: 44px; padding: 0; font-size: 1.2rem; }
 .details-list { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); column-gap: var(--s4); row-gap: var(--s1); overflow-wrap: anywhere; }
 .details-list dt { color: var(--muted); }
 .subpanel { border-block-start: var(--stroke) solid var(--line); padding-block-start: var(--s3); }

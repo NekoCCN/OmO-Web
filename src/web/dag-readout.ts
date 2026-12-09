@@ -676,6 +676,16 @@ export function dagView(data: Wire, links: DagTaskLinks, listedName: string,
       // On a stacked inspector the readout is below the graph, not an adjacent pane.
       select(id, !pointer || matchMedia("(width > 1000px)").matches, { origin, pointer });
     });
+    const outgoing = new Map<number, number>();
+    for (const node of nodes) for (const id of node.upstream) outgoing.set(id, (outgoing.get(id) ?? 0) + 1);
+    for (const card of graphMap.querySelectorAll<HTMLButtonElement>(".dag-graph-node")) {
+      const id = Number(card.dataset.node);
+      // The shorter face still covers the full port spread; the graph owns the button and route geometry.
+      if (Math.max(lookup.get(id)?.upstream.length ?? 0, outgoing.get(id) ?? 0) > 5 || card.childElementCount > 3) continue;
+      const face = el("span", "dag-graph-node-face");
+      face.setAttribute("aria-hidden", "true");
+      card.prepend(face);
+    }
     const workspace = el("div", "dag-graph-workspace");
     const detailAction = el("div", "dag-detail-action");
     detailAction.append(showDetails);

@@ -1,20 +1,20 @@
 import { constants } from "node:fs";
 import type { Stats } from "node:fs";
 import { lstat, mkdir, open, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { Database } from "bun:sqlite";
 import { z, ZodError } from "zod";
 import { selectAttachmentRange } from "./attachment-range.ts";
-import { sessionKey, WebError } from "./protocol.ts";
+import { COMPOSER_FILE_BYTES } from "./composer-attachments.ts";
+import { attachmentId, sessionKey, WebError } from "./protocol.ts";
 import type { SessionKey } from "./protocol.ts";
 
-const attachmentId = z.uuid().regex(/^[a-f0-9-]+$/u);
 const displayControls = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
 const nameSchema = z.string().min(1).max(255).refine(name => !displayControls.test(name) && !/[:/\\]/u.test(name));
 const receiptSchema = z.strictObject({ omoWebAttachment: z.literal(1), id: attachmentId, name: nameSchema,
   size: z.number().int().nonnegative() });
-const metadataSchema = z.strictObject({ sessionId: sessionKey, receipt: receiptSchema });
+const metadataSchema = z.strictObject({ sessionId: sessionKey, receipt: receiptSchema, input: z.literal(true).optional() });
 const registrationSchema = z.strictObject({ sessionId: z.string().min(1).max(200), sessionFile: z.string().min(1).max(4096),
   cwd: z.string().min(1).max(4096),
   path: z.string().min(1).max(4096) });
@@ -25,6 +25,12 @@ type ResolveBinding = (input: Registration) => Promise<AttachmentBinding>;
 const refused = () => new WebError(403, "attachment_refused", "无法从此会话发送该文件。");
 const missing = () => new WebError(404, "attachment_not_found", "找不到此附件。");
 const quotaExceeded = () => new WebError(507, "attachment_quota_exceeded", "附件存储配额不足。");
+const tooLarge = () => new WebError(413, "upload_too_large", "文件超过 8 MiB。");
+
+function inputFilename(id: string, name: string): string {
+  const extension = extname(name);
+  return `${id}.input${/^\.[\da-z]{1,16}$/iu.test(extension) ? extension : ""}`;
+}
 
 function privateDirectory(info: Stats): boolean {
   return info.isDirectory() && (process.platform === "win32" ||
@@ -35,6 +41,7 @@ export class AttachmentStore {
   readonly #dataDir: string;
   #directory = "";
   #used = 0n;
+  #uploads = 0;
   readonly #quota: bigint | undefined;
   #queue: Promise<unknown> = Promise.resolve();
   #lock: Database | undefined;
@@ -110,6 +117,78 @@ export class AttachmentStore {
     return operation;
   }
 
+  async upload(name: string, body: ReadableStream<Uint8Array> | null, binding: AttachmentBinding, signal: AbortSignal) {
+    if (!nameSchema.safeParse(name).success || name === "." || name === ".." || Buffer.byteLength(name) > 255) {
+      throw new WebError(400, "invalid_upload_name", "文件名无效。");
+    }
+    if (!body) throw new WebError(400, "empty_upload", "文件为空。");
+    if (this.#uploads >= 8) throw new WebError(429, "upload_busy", "正在处理其他附件，请稍后重试。");
+    this.#uploads++;
+    const operation = this.#queue.then(() => this.#upload(name, body, binding, signal));
+    this.#queue = operation.then(() => undefined, () => undefined);
+    try { return await operation; } finally { this.#uploads--; }
+  }
+
+  async #upload(name: string, body: ReadableStream<Uint8Array>, binding: AttachmentBinding, signal: AbortSignal) {
+    signal.throwIfAborted();
+    await binding.verify();
+    await this.#verifyDirectory();
+    const id = crypto.randomUUID();
+    const path = join(this.#directory, inputFilename(id, name));
+    const meta = join(this.#directory, `${id}.json`);
+    let size = 0, created = false, createdMeta = false, committed = false;
+    try {
+      const file = await open(path, "wx", 0o600);
+      created = true;
+      const reader = body.getReader();
+      const cancel = () => { void reader.cancel().catch(() => undefined); };
+      signal.addEventListener("abort", cancel, { once: true });
+      try {
+        for (;;) {
+          signal.throwIfAborted();
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > COMPOSER_FILE_BYTES) throw tooLarge();
+          if (this.#quota !== undefined && this.#used + BigInt(size) > this.#quota) throw quotaExceeded();
+          await file.writeFile(value);
+        }
+      } finally {
+        signal.removeEventListener("abort", cancel);
+        cancel();
+        reader.releaseLock();
+        await file.close();
+      }
+      signal.throwIfAborted();
+      if (!size) throw new WebError(400, "empty_upload", "文件为空。");
+      const receipt = { omoWebAttachment: 1, id, name, size };
+      const metadata = JSON.stringify({ sessionId: binding.id, receipt, input: true });
+      const bytes = BigInt(size + Buffer.byteLength(metadata));
+      if (this.#quota !== undefined && this.#used + bytes > this.#quota) throw quotaExceeded();
+      await binding.verify();
+      await this.#verifyDirectory();
+      signal.throwIfAborted();
+      const index = await open(meta, "wx", 0o600);
+      createdMeta = true;
+      try { await index.writeFile(metadata); } finally { await index.close(); }
+      this.#used += bytes;
+      committed = true;
+      return { id, name, size };
+    } catch (error) {
+      if (signal.aborted) throw new WebError(408, "upload_aborted", "附件上传已取消或超时。");
+      if (error instanceof Error && "code" in error && ["EDQUOT", "ENOSPC"].includes(String(error.code))) {
+        throw new WebError(507, "upload_no_space", "空间不足，无法上传。");
+      }
+      throw error;
+    } finally {
+      if (!committed && (created || createdMeta)) {
+        await this.#verifyDirectory();
+        if (createdMeta) await unlink(meta);
+        if (created) await unlink(path);
+      }
+    }
+  }
+
   async #copy(input: Registration, binding: AttachmentBinding, signal?: AbortSignal): Promise<Receipt> {
     signal?.throwIfAborted();
     await binding.verify();
@@ -179,7 +258,7 @@ export class AttachmentStore {
     }
   }
 
-  async download(sessionId: SessionKey, id: string, requestHeaders = new Headers()): Promise<Response> {
+  async #read(sessionId: SessionKey, id: string) {
     await this.#verifyDirectory();
     const parsed = attachmentId.safeParse(id);
     if (!parsed.success) throw missing();
@@ -210,14 +289,27 @@ export class AttachmentStore {
     const meta = metadataSchema.safeParse(data);
     if (!meta.success || meta.data.sessionId !== sessionId || meta.data.receipt.id !== id) throw missing();
     await this.#verifyDirectory();
-    const blob = join(this.#directory, `${id}.blob`);
+    const { receipt, input } = meta.data;
+    const blob = join(this.#directory, input ? inputFilename(id, receipt.name) : `${id}.blob`);
     const file = await open(blob, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") throw missing();
       throw error;
     });
     const info = await file.stat({ bigint: true }).finally(() => file.close());
-    const { name, size } = meta.data.receipt;
-    if (!info.isFile() || info.nlink !== 1n || info.size !== BigInt(size)) throw missing();
+    if (!info.isFile() || info.nlink !== 1n || info.size !== BigInt(receipt.size)) throw missing();
+    return { blob, info, receipt, input };
+  }
+
+  async inputReferences(sessionId: SessionKey, ids: readonly string[]): Promise<string[]> {
+    return Promise.all([...new Set(ids)].map(async id => {
+      const { blob, receipt, input } = await this.#read(sessionId, id);
+      if (!input) throw missing();
+      return `- ${JSON.stringify(receipt.name)}: ${JSON.stringify(blob)}`;
+    }));
+  }
+
+  async download(sessionId: SessionKey, id: string, requestHeaders = new Headers()): Promise<Response> {
+    const { blob, info, receipt: { name, size } } = await this.#read(sessionId, id);
     // A copy is never rewritten. Include its on-disk identity so even a
     // replaced blob cannot make a client splice bytes from two versions.
     const etag = `"${createHash("sha256")

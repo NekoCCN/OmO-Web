@@ -42,7 +42,8 @@ for await (const line of lines) {
       const afterPageRead = guarded && session.stateReads === 5;
       if (afterPageRead && session.name === "Paged fixture release") send({ type: "session_released", sessionId: route });
       if (afterPageRead && session.name === "Paged fixture engine-disconnect") process.exit(0);
-      data = { model, sessionName: session?.name, isStreaming: false, thinkingLevel: "off", permissionPreset: "ask",
+      data = { model: session?.name === "Other session" ? { ...model, input: ["text"] } : model,
+        sessionName: session?.name, isStreaming: false, thinkingLevel: "off", permissionPreset: "ask",
         ...(guarded ? { cwd: session.cwd, sessionId: `durable-${route}`,
           sessionFile: afterPageRead && session.name === "Paged fixture source-change" ? "different-source" : session.sessionFile } : {}),
         ...(session?.name === "Ceiling fixture" ? {
@@ -135,7 +136,7 @@ for await (const line of lines) {
     case "prompt": {
       data = { disposition: "started", turnId: "turn-1" };
       const hidden = { role: "custom", content: "hidden test context", display: false, timestamp: 9 };
-      const user = { role: "user", content: [{ type: "text", text: request.message }], timestamp: 8 };
+      const user = { role: "user", content: [{ type: "text", text: request.message }, ...request.images ?? []], timestamp: 8 };
       const message = { role: "assistant", content: [{ type: "text", text: `Echo: ${request.message}` }], timestamp: 10 };
       session?.messages.push(user, hidden, message);
       send({ type: "agent_start", sessionId: route });

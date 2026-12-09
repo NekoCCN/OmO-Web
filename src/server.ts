@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { z, ZodError } from "zod";
 import { CliHistory, historyQuarantineSupported, quarantineCliHistory, sessionDirName } from "./cli-history.ts";
 import type { HistoryDeleteStatus, ScopedSummary } from "./cli-history.ts";
+import { COMPOSER_FILE_BYTES } from "./composer-attachments.ts";
 import { Engine } from "./engine.ts";
 import type { EngineStatus } from "./engine.ts";
 import { modelTarget } from "./model-options.ts";
@@ -705,6 +706,19 @@ export async function startApp(settings: AppSettings) {
         await sessions.authorizeAttachment(id);
         return await sendFile.store.download(id, attachment[2], request.headers);
       }
+      const inputAttachment = /^\/api\/sessions\/([a-z0-9-]+)\/attachments$/u.exec(pathname);
+      if (request.method === "POST" && inputAttachment) {
+        if (!sendFile) throw new WebError(501, "upload_unavailable", "此服务不能发送文件。");
+        const id = sessionKey.parse(inputAttachment[1]);
+        const name = searchParams.get("name");
+        if (searchParams.size !== 1 || name === null) throw new WebError(400, "invalid_request", "请求参数不正确。");
+        if (Number(request.headers.get("Content-Length")) > COMPOSER_FILE_BYTES) {
+          throw new WebError(413, "upload_too_large", "文件超过 8 MiB。");
+        }
+        listener?.timeout(request, 30);
+        const signal = AbortSignal.any([request.signal, AbortSignal.timeout(25_000)]);
+        return json(await sendFile.store.upload(name, request.body, sessions.composerAttachmentBinding(id), signal), 201);
+      }
       const download = /^\/api\/downloads\/(web|history|overview|live)\/([a-z0-9-]+)$/u.exec(pathname);
       if (download?.[1] && download?.[2]) {
         if (request.method !== "GET") throw new WebError(405, "method_not_allowed", "此入口只支持 GET。");
@@ -736,7 +750,7 @@ export async function startApp(settings: AppSettings) {
           if (action.action === "navigate" && searchParams.size > 0) {
             throw new WebError(400, "invalid_request", "请求参数不正确。");
           }
-          return json(await sessions.action(id, action));
+          return json(await sessions.action(id, action, sendFile?.store));
         }
         if (request.method === "POST" && route[2] === "branches") {
           const result = await sessions.branchWeb(id, branchSelection.parse(await payload(request)));

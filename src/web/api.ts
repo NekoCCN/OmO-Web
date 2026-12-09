@@ -40,7 +40,7 @@ export type BranchChoice = { readonly kind: "fork"; readonly entryId: string } |
 export type Image = { readonly type: "image"; readonly data: string; readonly mimeType: string };
 export type Action =
   | { readonly action: "resume" | "abort" | "clearQueue" }
-  | { readonly action: "prompt"; readonly message: string; readonly mode: Mode; readonly expectedTurnId?: string; readonly clientMessageId: string; readonly images?: readonly Image[] }
+  | { readonly action: "prompt"; readonly message: string; readonly mode: Mode; readonly expectedTurnId?: string; readonly clientMessageId: string; readonly images?: readonly Image[]; readonly files?: readonly string[] }
   | { readonly action: "command"; readonly invocation: string; readonly arguments?: string; readonly clientMessageId?: string }
   | { readonly action: "rename"; readonly name: string }
   | { readonly action: "archive" | "settle" | "fast" | "autoCompaction"; readonly enabled: boolean }
@@ -68,6 +68,11 @@ const serviceErrors = new Map([
   ["history_too_large", tr("记录过长，请在 CLI 查看。", "Record too large. View it in the CLI.")],
   ["history_delete_busy", tr("正在删除另一批记录，请稍后刷新。", "Another deletion is in progress. Refresh shortly.")],
   ["authentication_required", tr("请重新登录。", "Sign in again.")],
+  ["attachment_not_found", tr("找不到附件，请重试。", "Attachment not found. Try again.")],
+  ["attachment_quota_exceeded", tr("附件存储空间不足。", "Not enough space for attachments.")],
+  ["image_input_unsupported", tr("当前模型不接收图片。请换模型或移除图片。", "This model doesn't accept images. Switch models or remove the images.")],
+  ["upload_aborted", tr("上传已取消或超时。", "Upload cancelled or timed out.")],
+  ["upload_unavailable", tr("此会话不能发送文件。", "This session cannot send files.")],
   ["invalid_request", tr("请求无效。", "Invalid request.")],
 ]);
 

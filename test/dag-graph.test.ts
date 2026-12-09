@@ -759,6 +759,44 @@ for (const [width, height, theme] of [[1440, 900, "light"], [1440, 900, "dark"],
           map.scrollWidth > map.clientWidth];
       })()`);
       expect(layout).toEqual([true, true, true, true, true, width === 390]);
+      expect(await browser.evaluate(`(() => {
+        const bar = document.querySelector(".details-toolbar").getBoundingClientRect();
+        const tabs = document.querySelector(".runtime-index").getBoundingClientRect();
+        const plot = document.querySelector(".dag-graph-map").getBoundingClientRect();
+        const summary = document.querySelector(".dag-run[data-dag-wide-run] > summary");
+        const readout = document.querySelector(".dag-graph-toolbar");
+        const bounds = summary.getBoundingClientRect();
+        const strip = readout.getBoundingClientRect();
+        const size = ${width} === 390 ? 44 : 24;
+        return [bar.bottom <= tabs.top && tabs.bottom < bounds.top,
+          bounds.left === plot.left && strip.right === plot.right && strip.bottom === plot.top,
+          getComputedStyle(summary).backgroundColor === getComputedStyle(readout).backgroundColor,
+          ["#dag-canvas-back", "#details-refresh", ".details-toolbar [data-close]"].every(selector => {
+            const control = document.querySelector(selector), box = control.getBoundingClientRect();
+            return box.width >= size && box.height >= size &&
+              control.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+          })];
+      })()`)).toEqual([true, true, true, true]);
+      if (height === 420) {
+        expect(await browser.evaluate(`(() => {
+          const plot = document.querySelector(".dag-graph-map").getBoundingClientRect();
+          return [plot.top <= 180, plot.height >= 240, plot.bottom <= innerHeight];
+        })()`)).toEqual([true, true, true]);
+      }
+      if (width === 1440) {
+        expect(await browser.evaluate(`(() => {
+          const plot = document.querySelector(".dag-graph-map");
+          const card = id => plot.querySelector('[data-node="' + id + '"]');
+          const face = card(5).querySelector(".dag-graph-node-face").getBoundingClientRect();
+          const route = [...plot.querySelectorAll('path[data-to="5"]')];
+          const y = plot.querySelector("svg").getBoundingClientRect().top;
+          return [face.height < card(5).getBoundingClientRect().height, !card(1).querySelector(".dag-graph-node-face"),
+            route.length, route.every(path => {
+              const end = path.getPointAtLength(path.getTotalLength()).y + y;
+              return end > face.top && end < face.bottom;
+            })];
+        })()`)).toEqual([true, true, 3, true]);
+      }
       expect(await browser.evaluate(`document.querySelector(".dag-graph-node[data-node='1']").innerText`)).toContain("fixture/observed");
       expect(await browser.evaluate(`document.querySelector(".dag-graph-node[data-node='1']").innerText`)).toContain("delivery-worker");
       expect(await browser.evaluate(`document.querySelector(".dag-graph-node[data-node='2']").innerText`)).toContain("Configured");
@@ -901,6 +939,15 @@ for (const [width, height, theme] of [[1440, 900, "light"], [1440, 900, "dark"],
         document.activeElement.closest("[data-selected-node]")?.dataset.selectedNode,
         document.querySelector("#dag-canvas-back").hidden
       ]`)).toEqual(["1", true]);
+      expect(requests).toEqual([currentDagRead, currentDagRead, ...Array(3).fill(`GET ${outputPath}`),
+        `GET ${outputPath}?cursor=${cursor}`, `GET ${outputPath}?cursor=${previousCursor}`, currentDagRead]);
+      await clickAt(browser, ".dag-canvas-open");
+      await clickAt(browser, ".details-toolbar [data-close]", false);
+      expect(await browser.evaluate(`[
+        document.querySelector("#details-dialog").open,
+        document.querySelector("#details-dialog").hasAttribute("data-dag-wide"),
+        document.activeElement.id
+      ]`)).toEqual([false, false, "details-button"]);
       expect(requests).toEqual([currentDagRead, currentDagRead, ...Array(3).fill(`GET ${outputPath}`),
         `GET ${outputPath}?cursor=${cursor}`, `GET ${outputPath}?cursor=${previousCursor}`, currentDagRead]);
     }, { height, theme, output });

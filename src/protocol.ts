@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { COMPOSER_FILE_LIMIT } from "./composer-attachments.ts";
 
 export const sessionKey = z.uuid().brand<"WebSessionId">();
 export type SessionKey = z.infer<typeof sessionKey>;
@@ -37,6 +38,7 @@ const noControlChars = (value: string): boolean => {
 export const openInput = z.strictObject({ cwd: z.string().min(1).max(4096), name: z.string().trim().min(1).max(120).optional() });
 export const emptyBody = z.strictObject({});
 export const entryId = z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/u);
+export const attachmentId = z.uuid().regex(/^[a-f0-9-]+$/u);
 export const actions = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("resume") }),
   z.strictObject({ action: z.literal("close") }),
@@ -44,6 +46,7 @@ export const actions = z.discriminatedUnion("action", [
     action: z.literal("prompt"), message: z.string().max(200_000),
     mode: z.enum(["prompt", "steer", "follow_up"]).default("prompt"),
     clientMessageId: z.uuid().optional(), expectedTurnId: z.string().min(1).max(100).optional(),
+    files: z.array(attachmentId).max(COMPOSER_FILE_LIMIT).optional(),
     images: z.array(z.strictObject({
       type: z.literal("image"),
       data: z.string().min(4).max(2_800_000).refine(value => value.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(value)),

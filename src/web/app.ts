@@ -25,7 +25,7 @@ import { cliHistory } from "./cli-history.ts";
 import { cliLive } from "./cli-live.ts";
 import { cliFollow } from "./cli-follow.ts";
 import { workspaceBrowser, workspacePaths, workspaceRemovalError } from "./workspace-browser.ts";
-import { uploadError, uploadFile } from "./workspace-upload.ts";
+import { COMPOSER_FILE_BYTES, COMPOSER_FILE_LIMIT } from "../composer-attachments.ts";
 import { opensReadOnlyView, parseBuiltinInput, terminalCommandReason } from "./builtin-commands.ts";
 import { terminalOnlyCommands } from "../command-ownership.ts";
 import type { BuiltinCommand } from "./builtin-commands.ts";
@@ -103,12 +103,15 @@ const thinkingSources: Readonly<Record<string, string>> = {
   "model-default": tr("模型默认", "Model default"), default: tr("默认设置", "Default"), fallback: tr("回退档位", "Fallback"),
   clamped: tr("按模型能力调整", "Adjusted for this model"),
 };
-type Attachment = Image & { readonly name: string; readonly url: string };
+type Attachment = { readonly name: string; readonly file: File } & (
+  | { readonly kind: "image"; readonly source: Image; readonly url: string }
+  | { readonly kind: "file"; uploadedId?: string }
+);
 type Draft = {
-  text: string; mode: Mode; images: Attachment[]; reading: number; error: string;
+  text: string; mode: Mode; attachments: Attachment[]; reading: boolean; error: string;
   commandMode: boolean; commandText: string; commandError: string; commandStatus?: { readonly message: string; readonly temporary: true; readonly discard?: true };
   commandAdmission?: { readonly text: string; readonly id: string };
-  admission?: { readonly imageList: readonly Attachment[]; readonly text: string; readonly mode: Mode; readonly turn: string; readonly id: string };
+  admission?: { readonly attachments: readonly Attachment[]; readonly text: string; readonly mode: Mode; readonly turn: string; readonly id: string };
 };
 type RequestChange =
   | { readonly type: "upsert"; readonly request: Wire }
@@ -234,7 +237,7 @@ const workbenchState = createWorkbenchState(api, [...rail.entries()].map(([id]) 
   }
   const language = state.preferences.language;
   if ((language === "en" || language === "zh-CN") && language !== uiLocale) {
-    if ([...drafts.values()].some(draft => draft.text || draft.commandText || draft.images.length || draft.reading) ||
+    if ([...drafts.values()].some(draft => draft.text || draft.commandText || draft.attachments.length || draft.reading) ||
       createPending || sending.size || writes.size || current?.requests.size || follow.active ||
       [...railClosures.values()].some(close => close.status === "pending")) {
       notice(box("language-feedback"), tr("语言设置已更改；请先处理草稿和当前操作。", "Language changed; finish drafts and current actions first."));
@@ -427,7 +430,7 @@ function enterBranch(session: Session, editorText: string, source: BranchSource)
 function draftFor(id: string): Draft {
   let draft = drafts.get(id);
   if (!draft) {
-    draft = { text: restoreComposerDraft(id), mode: "prompt", images: [], reading: 0, error: "", commandMode: false, commandText: "", commandError: "" };
+    draft = { text: restoreComposerDraft(id), mode: "prompt", attachments: [], reading: false, error: "", commandMode: false, commandText: "", commandError: "" };
     drafts.set(id, draft);
   }
   return draft;
@@ -529,7 +532,7 @@ function startLanguage(): void {
       select.value = uiLocale;
       notice(feedback, message);
     };
-    if ([...drafts.values()].some(draft => draft.text || draft.commandText || draft.images.length || draft.reading)) {
+    if ([...drafts.values()].some(draft => draft.text || draft.commandText || draft.attachments.length || draft.reading)) {
       refuse(tr("发送或清空草稿后切换语言。", "Send or clear your drafts before changing the language."));
       return;
     }
@@ -1388,7 +1391,7 @@ function renderView(): void {
   if (code && code.textContent !== (receipt?.command ?? "")) code.textContent = receipt?.command ?? "";
   notice(box("handoff-copy-status"), receipt?.copyStatus);
   notice(box("handoff-draft-note"), !available && (receipt || pending || release?.status === "uncertain") &&
-    (draft.text || draft.commandText || draft.images.length || draft.reading) ? tr("草稿仍在这页。", "Your draft is still on this page.") : "");
+    (draft.text || draft.commandText || draft.attachments.length || draft.reading) ? tr("草稿仍在这页。", "Your draft is still on this page.") : "");
   notice(box("session-error"), view.error || (release?.status === "uncertain" && view.status !== "loading" ? release.error : ""));
   const resume = btn("resume");
   resume.hidden = available || view.status === "loading";
@@ -1417,7 +1420,7 @@ function renderView(): void {
   btn("stop").classList.toggle("button--danger", !primaryStop);
   const send = btn("send");
   send.hidden = commandInput || (view.running && (chosenMode === "prompt" || blocked));
-  send.disabled = !canSend || busy || posting || draft.reading > 0 || (!draft.text.trim() && !draft.images.length);
+  send.disabled = !canSend || busy || posting || draft.reading || (!draft.text.trim() && !draft.attachments.length);
   const sendLabel = chosenMode === "follow_up" ? tr("排队", "Queue") : chosenMode === "steer" ? tr("发送引导", "Steer") : tr("发送", "Send");
   box("send-label").textContent = send.title = sendLabel;
   const execute = btn("send-command");
@@ -1432,7 +1435,7 @@ function renderView(): void {
   btn("command-picker").disabled = !online || blocked || closing;
   box("prompt-label").textContent = commandMode ? tr("命令及参数", "Command and arguments") : tr("消息", "Message");
   prompt.placeholder = commandMode ? tr("输入 /命令 或 $技能，可加参数…", "Enter a /command or $skill…") : tr("输入消息…", "Write a message…");
-  btn("attach").disabled = commandMode || blocked || draft.reading > 0 || busy;
+  btn("attach").disabled = commandInput || blocked || draft.reading || busy || posting;
   btn("attach").hidden = commandMode;
   (mode.closest("label") ?? mode).hidden = commandMode;
   mode.disabled = blocked || busy;
@@ -1453,12 +1456,13 @@ function renderView(): void {
           ? tr("等本轮和队列结束后再执行命令。", "Wait for this turn and queue to finish before running a command.")
            : tr("Shift + Enter 执行命令；开头加空格就按文字发送。", "Shift + Enter runs the command. Add a leading space to send it as text.")
           : view.compacting ? tr("等压缩完成后再发送。", "Send after compaction finishes.") : draft.reading ? tr("正在处理附件…", "Preparing attachments…")
+            : posting && draft.attachments.length ? tr("正在发送附件…", "Sending attachments…")
             : view.running && chosenMode === "prompt" ? tr("停止本轮，或选引导或排队。", "Stop this turn, or choose Steer or Queue.")
               : !view.running && chosenMode !== "prompt" ? tr("消息将进入下一轮。", "Starts in the next turn.")
                  : tr("Shift + Enter 发送", "Shift + Enter to send"));
   box("composer-hint").textContent = hint;
   box("composer-hint").classList.toggle("sr-only", online && !pending && !blocked &&
-    !draft.reading && !view.compacting && !commandInput && (chosenMode === "prompt" || view.running));
+    !draft.reading && !(posting && draft.attachments.length) && !view.compacting && !commandInput && (chosenMode === "prompt" || view.running));
   notice(box("compose-error"), (commandMode ? draft.commandError : draft.error) || view.optionsError ||
     (!manager.open && release?.status === "failed" ? release.error : ""));
   interactions.render(view.requests, online && !pending, (id, answer) => answerRequest(view, id, answer));
@@ -2139,121 +2143,91 @@ function renderAttachments(): void {
   const view = current;
   const host = box("attachments");
   const draft = view && draftFor(view.session.id);
-  host.hidden = !draft?.images.length || draft.commandMode;
+  host.hidden = !draft?.attachments.length || draft.commandMode;
   host.replaceChildren();
-  if (!draft) return;
-  for (const image of draft.images) {
+  if (!draft || !view) return;
+  for (const attachment of draft.attachments) {
     const node = el("div", "attachment");
-    const thumb = el("img");
-    thumb.alt = image.name;
-    thumb.src = image.url;
-    const remove = button(tr("移除", "Remove"), () => {
-      draft.images = draft.images.filter(item => item !== image);
+    if (attachment.kind === "image") {
+      const thumb = el("img");
+      thumb.alt = attachment.name;
+      thumb.src = attachment.url;
+      node.append(thumb);
+    } else {
+      const badge = el("span", "attachment-file", tr("文件", "File"));
+      badge.setAttribute("aria-hidden", "true");
+      node.append(badge);
+    }
+    const name = el("bdi", "attachment-name", attachment.name);
+    name.title = attachment.name;
+    const remove = button("×", () => {
+      if (sending.has(view.session.id)) return;
+      const index = draft.attachments.indexOf(attachment);
+      draft.attachments = draft.attachments.filter(item => item !== attachment);
+      draft.error = "";
       renderAttachments();
       renderView();
-      (host.querySelector("button") ?? btn("attach")).focus();
+      const buttons = host.querySelectorAll("button");
+      (buttons.item(Math.min(index, buttons.length - 1)) ?? (btn("attach").disabled ? prompt : btn("attach"))).focus();
     }, "button--quiet");
-    remove.setAttribute("aria-label", tr(`移除图片：${image.name}`, `Remove image: ${image.name}`));
-    node.append(thumb, remove);
+    remove.disabled = sending.has(view.session.id);
+    remove.setAttribute("aria-label", tr(`移除附件：${attachment.name}`, `Remove attachment: ${attachment.name}`));
+    node.append(name, remove);
     host.append(node);
   }
 }
 
-async function addImages(files: readonly File[]): Promise<void> {
-  const view = current;
-  if (!view || view.status !== "ready" || view.session.archived || railClosePending(view.session.id) || draftFor(view.session.id).commandMode) return;
-  const draft = draftFor(view.session.id);
-  const errors: string[] = [];
-  const jobs: Promise<Attachment>[] = [];
-  for (const file of files) {
-    const type = file.type;
-    if (!isImageType(type)) { errors.push(tr(`不支持图片格式：${file.name}`, `Unsupported image format: ${file.name}`)); continue; }
-    if (!file.size || file.size > 2_100_000) {
-      errors.push(tr(`图片为空或超过 2.1 MB：${file.name}`, `Image is empty or larger than 2.1 MB: ${file.name}`)); continue;
-    }
-    if (draft.images.length + draft.reading >= 4) { errors.push(tr("最多可添加 4 张图片。", "Attach up to 4 images.")); break; }
-    draft.reading++;
-    jobs.push(new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.addEventListener("error", () => reject(new Error(tr(`无法读取图片：${file.name}`, `Couldn't read image: ${file.name}`))), { once: true });
-      reader.addEventListener("load", () => {
-        const url = typeof reader.result === "string" ? reader.result : "";
-        const encoded = url.slice(url.indexOf(",") + 1);
-        if (!encoded || !url.startsWith(`data:${type};base64,`)) {
-          reject(new Error(tr(`图片编码无效：${file.name}`, `Invalid image data: ${file.name}`))); return;
-        }
-        resolve({ type: "image", mimeType: type, data: encoded, name: file.name || tr("粘贴的图片", "Pasted image"), url });
-      }, { once: true });
-      reader.readAsDataURL(file);
-    }));
-  }
-  if (view === current) renderView();
-  const results = await Promise.allSettled(jobs);
-  draft.reading -= jobs.length;
-  for (const result of results) {
-    if (result.status === "fulfilled") draft.images = [...draft.images, result.value];
-    else errors.push(errorText(result.reason));
-  }
-  draft.error = [...new Set(errors)].join(" ");
-  if (view === current) { renderAttachments(); renderView(); }
+function readImage(file: File, name: string, mimeType: string): Promise<Attachment> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    const failed = () => reject(new Error(tr(`无法读取图片：${name}`, `Couldn't read image: ${name}`)));
+    reader.addEventListener("error", failed, { once: true });
+    reader.addEventListener("abort", failed, { once: true });
+    reader.addEventListener("load", () => {
+      const url = typeof reader.result === "string" ? reader.result : "";
+      const prefix = `data:${mimeType};base64,`;
+      if (!url.startsWith(prefix) || url.length <= prefix.length) { failed(); return; }
+      const preview = new window.Image();
+      preview.src = url;
+      void preview.decode().then(() => {
+        resolve({ kind: "image", file, name, url, source: { type: "image", mimeType, data: url.slice(prefix.length) } });
+      }, failed);
+    }, { once: true });
+    reader.readAsDataURL(file.type === mimeType ? file : file.slice(0, file.size, mimeType));
+  });
 }
 
 async function addFiles(files: readonly File[]): Promise<void> {
   const view = current;
-  if (!view || view.status !== "ready" || view.session.archived || railClosePending(view.session.id)) return;
-  const { id, cwd } = view.session;
-  const draft = draftFor(id);
-  if (draft.commandMode || draft.reading) return;
-  const selected = files.slice(0, 16);
-  const images = selected.filter(file => isImageType(file.type));
-  const documents = selected.filter(file => !isImageType(file.type));
+  if (!files.length || !view || view.status !== "ready" || btn("attach").disabled || btn("attach").hidden) return;
+  const draft = draftFor(view.session.id);
+  draft.reading = true;
+  renderView();
   const errors: string[] = [];
-  if (images.length) {
-    const reading = addImages(images);
-    // Ordinary files do not consume the four Native image slots.
-    if (documents.length) draft.reading++;
-    await reading;
-    if (draft.error) errors.push(draft.error);
-  } else if (documents.length) draft.reading++;
-  if (files.length > selected.length) errors.push(tr("每次最多添加 16 个文件。", "Attach up to 16 files at a time."));
-  if (documents.length) {
-    if (view === current) renderView();
-    const token = api.token;
+  for (const file of files) {
+    if (draft.attachments.length >= COMPOSER_FILE_LIMIT) {
+      errors.push(tr("最多添加 16 个附件。", "Attach up to 16 items.")); break;
+    }
+    const suffix = /\.(png|jpe?g|gif|webp)$/iu.exec(file.name)?.[1].toLowerCase();
+    const type = isImageType(file.type) || !suffix ? file.type : `image/${suffix === "jpg" ? "jpeg" : suffix}`;
+    const image = isImageType(type);
+    const name = file.name || tr("粘贴的图片", "Pasted image");
+    if (!file.size || file.size > (image ? 2_100_000 : COMPOSER_FILE_BYTES)) {
+      errors.push(`${name} · ${!file.size ? tr("文件为空。", "Empty file.") : image
+        ? tr("图片超过 2.1 MB。", "Image exceeds 2.1 MB.") : tr("文件超过 8 MiB。", "File exceeds 8 MiB.")}`);
+      continue;
+    }
+    if (image && draft.attachments.filter(item => item.kind === "image").length >= 4) {
+      errors.push(tr("最多添加 4 张图片。", "Attach up to 4 images.")); continue;
+    }
     try {
-      const listed = await api.request("/api/workspaces/browse", { path: cwd }, AbortSignal.timeout(10_000));
-      const target = str(listed.uploadTarget);
-      if (listed.path !== cwd || !target) {
-        throw new RequestError(tr("此目录不能上传文件。", "This folder doesn't accept uploads."), 403, "folder_upload_unavailable");
-      }
-      for (const file of documents) {
-        if (sessions.get(id)?.cwd !== cwd || token !== api.token) {
-          errors.push(tr("会话目录或连接已变更，已停止上传。", "The session folder or connection changed. Upload stopped."));
-          break;
-        }
-        try {
-          const reference = JSON.stringify(`./${file.name}`);
-          const line = tr(`文件：${reference}`, `File: ${reference}`);
-          if (draft.text.length + line.length + 1 > prompt.maxLength) {
-            errors.push(tr("草稿已满，无法添加文件引用。", "The draft is full. No file reference added."));
-            break;
-          }
-          await uploadFile(api, cwd, target, file, AbortSignal.timeout(20_000));
-          if (draft.text.length + line.length + 1 > prompt.maxLength) {
-            errors.push(tr(`已保存 ${reference}，草稿已满。`, `Saved ${reference}. The draft is full.`));
-            continue;
-          }
-          draft.text += `${draft.text ? "\n" : ""}${line}`;
-          saveComposerDraft(id, draft.text);
-          if (view === current && !draft.commandMode) prompt.value = draft.text;
-        } catch (error) { errors.push(`${file.name} · ${uploadError(error)}`); }
-      }
-    } catch (error) {
-      errors.push(error instanceof RequestError && error.code === "folder_upload_unavailable"
-        ? error.message : tr("无法打开会话目录。", "Couldn't open the session folder."));
-    } finally { draft.reading--; }
+      const item: Attachment = image ? await readImage(file, name, type) : { kind: "file", name, file };
+      draft.attachments = [...draft.attachments, item];
+    } catch (error) { errors.push(errorText(error)); }
   }
-  draft.error = errors.join(" ");
-  if (view === current) renderView();
+  draft.reading = false;
+  draft.error = [...new Set(errors)].join(" ");
+  if (view === current) { renderAttachments(); renderView(); }
 }
 
 async function sendPrompt(): Promise<void> {
@@ -2261,38 +2235,64 @@ async function sendPrompt(): Promise<void> {
   if (!view || btn("send").disabled || btn("send").hidden) return;
   const id = view.session.id;
   const draft = draftFor(id);
-  const { text, mode: selectedMode, images } = draft;
+  const { text, mode: selectedMode, attachments } = draft;
   const turn = selectedMode === "prompt" ? "" : str(view.state.currentTurnId);
   const old = draft.admission;
-  const clientMessageId = old && old.text === text && old.mode === selectedMode && old.turn === turn && old.imageList === images
+  const clientMessageId = old && old.text === text && old.mode === selectedMode && old.turn === turn && old.attachments === attachments
     ? old.id : newClientMessageId();
-  draft.admission = { id: clientMessageId, text, mode: selectedMode, turn, imageList: images };
-  // Keep uncertain submissions in memory only; a reload is not a send retry.
-  forgetComposerDraft(id, text);
   draft.error = "";
   sending.add(id);
   renderView();
+  renderAttachments();
   try {
+    const authGeneration = api.authGeneration;
+    const images: Image[] = [];
+    const files: string[] = [];
+    for (const attachment of attachments) {
+      if (attachment.kind === "image") { images.push(attachment.source); continue; }
+      if (view !== current || authGeneration !== api.authGeneration) {
+        throw new Error(tr("会话已切换，附件未发送。", "Session changed. Attachments were not sent."));
+      }
+      if (!attachment.uploadedId) {
+        const receipt = await api.request(`${sessionPath(id)}/attachments?${new URLSearchParams({ name: attachment.name })}`,
+          attachment.file, AbortSignal.timeout(30_000), 201);
+        if (typeof receipt.id !== "string" || receipt.name !== attachment.name || receipt.size !== attachment.file.size) {
+          throw new Error(tr("未确认附件上传。", "Upload unconfirmed."));
+        }
+        attachment.uploadedId = receipt.id;
+      }
+      files.push(attachment.uploadedId);
+    }
+    if (authGeneration !== api.authGeneration) throw new Error(tr("连接已变更，消息未发送。", "Connection changed. Message not sent."));
+    draft.admission = { id: clientMessageId, text, mode: selectedMode, turn, attachments };
+    // Keep uncertain submissions in memory only; a reload is not a send retry.
+    forgetComposerDraft(id, text);
     await write(view, {
       action: "prompt", message: text, mode: selectedMode, clientMessageId,
       ...(turn ? { expectedTurnId: turn } : {}),
-      ...(images.length ? { images: images.map(({ type, mimeType, data }) => ({ type, mimeType, data })) } : {}),
+      ...(images.length ? { images } : {}),
+      ...(files.length ? { files } : {}),
     });
     draft.admission = undefined;
     if (draft.text === text) {
       draft.text = "";
       if (view === current && !draft.commandMode) prompt.value = "";
     }
-    draft.images = draft.images.filter(image => !images.includes(image));
-    if (view === current) renderAttachments();
+    draft.attachments = draft.attachments.filter(attachment => !attachments.includes(attachment));
     scheduleSnapshot(view);
   } catch (error) {
     draft.error = tr(`未能发送：${errorText(error)}`, `Couldn't send: ${errorText(error)}`);
-    if (error instanceof RequestError && error.status >= 400 && error.status < 500) draft.admission = undefined;
+    if (error instanceof RequestError && error.status >= 400 && error.status < 500) {
+      draft.admission = undefined;
+      if (draft.text === text) saveComposerDraft(id, text);
+      if (error.code === "attachment_not_found") for (const attachment of attachments) {
+        if (attachment.kind === "file") attachment.uploadedId = undefined;
+      }
+    }
     scheduleSnapshot(view);
   } finally {
     sending.delete(id);
-    if (view === current) renderView();
+    if (view === current) { renderAttachments(); renderView(); }
   }
 }
 
@@ -3908,8 +3908,20 @@ function listen(): void {
   prompt.addEventListener("focus", renderView);
   prompt.maxLength = 200_000;
   prompt.addEventListener("paste", event => {
-    const images = [...(event.clipboardData?.files ?? [])].filter(file => file.type.startsWith("image/"));
-    if (images.length) void addImages(images);
+    const files = [...(event.clipboardData?.files ?? [])];
+    if (!files.length || btn("attach").hidden || btn("attach").disabled) return;
+    if (!event.clipboardData?.types.includes("text/plain")) event.preventDefault();
+    void addFiles(files);
+  });
+  const composeBox = prompt.closest<HTMLElement>(".compose-box");
+  composeBox?.addEventListener("dragover", event => {
+    if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+  });
+  composeBox?.addEventListener("drop", event => {
+    const files = [...event.dataTransfer?.files ?? []];
+    if (!files.length) return;
+    event.preventDefault();
+    void addFiles(files);
   });
   btn("attach").addEventListener("click", () => inp("files").click());
   inp("files").addEventListener("change", event => {

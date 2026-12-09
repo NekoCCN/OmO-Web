@@ -278,7 +278,6 @@
         <form id="composer" class="composer stack stack--tight">
           <p id="compose-error" class="notice error small" role="alert" hidden></p>
           <p id="extension-notice" class="notice small" role="status" hidden></p>
-          <div id="attachments" class="row attachments" aria-label="待发送图片" data-en-aria-label="Images to send" hidden></div>
           <p id="activity-row" class="activity sr-only" role="status">
             <span class="activity-glyph" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="currentColor" focusable="false"><use href="/icons.svg#live"/></svg>
@@ -287,6 +286,7 @@
             <span class="activity-signal" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
           </p>
           <div class="compose-box">
+            <div id="attachments" class="attachments" role="group" aria-label="待发送附件" data-en-aria-label="Attachments to send" hidden></div>
             <label for="prompt" id="prompt-label" class="sr-only" data-en="Message">消息</label>
             <textarea id="prompt" rows="1" placeholder="输入消息…" data-en-placeholder="Type a message…" aria-describedby="composer-hint" aria-autocomplete="list" aria-controls="inline-commands"></textarea>
             <ul id="inline-commands" class="inline-commands" role="listbox" aria-label="命令与技能候选" data-en-aria-label="Command and skill suggestions" hidden></ul>
@@ -299,8 +299,8 @@
                   <option value="prompt" data-en="Normal">普通发送</option><option value="steer" data-en="Steer">引导当前轮</option><option value="follow_up" data-en="Queue">本轮后发送</option>
                 </select></label>
               </div>
-              <button class="button button--quiet" id="attach" type="button" title="添加文件" data-en-title="Attach files">
-                <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#attach"/></svg><span class="sr-only" data-en="Attach files">添加文件</span>
+              <button class="button button--quiet" id="attach" type="button" title="添加图片或文件" data-en-title="Attach images or files" aria-controls="attachments">
+                <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#attach"/></svg><span data-en="Attach">附件</span>
               </button>
               <input id="files" type="file" multiple hidden>
               <div class="row compose-submit">

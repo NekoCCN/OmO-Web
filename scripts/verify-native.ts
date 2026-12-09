@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startApp } from "../src/server.ts";
@@ -14,6 +14,10 @@ const cliMarker = "CLI history smoke test.";
 const commandMarker = "Native template expansion for workbench smoke.";
 const compactMarker = "Keep the isolated compaction verification marker.";
 const automaticTitle = "Workbench Title Smoke";
+const attachmentPrompt = "Read the browser attachment and inspect the image.";
+const attachmentText = "浏览器选择的真实文件。\n";
+const attachmentImage = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l0sAAAAASUVORK5CYII=";
+const attachmentSeen = Promise.withResolvers<void>();
 let titleRequests = 0;
 let received = 0;
 let expandedCommand = false;
@@ -31,6 +35,18 @@ const provider = Bun.serve({
     received++;
     if (JSON.stringify(params.messages.at(-1)).includes(commandMarker)) expandedCommand = true;
     if (JSON.stringify(params.messages.at(-1)).includes(compactMarker)) compactInstructionsSeen = true;
+    const last = params.messages.at(-1);
+    if (last?.role === "user" && JSON.stringify(last.content).includes(attachmentPrompt)) {
+      try {
+        const text = last.content.find((part: { type: string }) => part.type === "text").text as string;
+        const ref = text.match(/"浏览器附件\.txt": ("[^"\n]+\.txt")/u)?.[1];
+        assert(ref, text);
+        assert.equal(await readFile(JSON.parse(ref), "utf8"), attachmentText);
+        assert(last.content.some((part: { type: string; image_url?: { url: string } }) =>
+          part.type === "image_url" && part.image_url?.url === `data:image/png;base64,${attachmentImage}`), "Native did not send the original image bytes");
+        attachmentSeen.resolve();
+      } catch (error) { attachmentSeen.reject(error); }
+    }
     const data = (delta: object, finish_reason: string | null) => `data: ${JSON.stringify({
       id: "chatcmpl-web-smoke", object: "chat.completion.chunk", created: 1795460000, model: modelId,
       choices: [{ index: 0, delta, finish_reason }],
@@ -47,13 +63,13 @@ try {
   await writeFile(join(profile, "prompts", "web-workbench-smoke.md"), commandMarker + "\n");
   await writeFile(join(profile, "models.json"), JSON.stringify({ providers: { "web-test": {
     baseUrl: `${provider.url.origin}/v1`, api: "openai-completions", apiKey: "local-dummy",
-    models: [{ id: modelId, name: "Web Smoke Model", input: ["text"], contextWindow: 128000, maxTokens: 4000 }],
+    models: [{ id: modelId, name: "Web Smoke Model", input: ["text", "image"], contextWindow: 128000, maxTokens: 4000 }],
   } } }));
   await writeFile(join(profile, "settings.json"), JSON.stringify({ defaultProvider: "web-test", defaultModel: modelId,
     compaction: { enabled: false, keepRecentTokens: 1 } }));
   process.env.OMO_CODING_AGENT_DIR = profile;
   const settings: AppSettings = {
-    dataDir: join(directory, "web"), workspaces: [workspace], port: 0,
+    dataDir: join(directory, "web"), workspaces: [workspace], port: 0, sendFile: true,
     cliAgentDir: profile,
     engineCommand: [process.env.OMO_WEB_BIN || "omo", "--mode", "rpc", "--multi-session", "--offline", "--no-approve", "--session-runtime", "in-process"],
   };
@@ -205,6 +221,24 @@ try {
       document.querySelector("#session-list").textContent.includes(${JSON.stringify(automaticTitle)})`);
     assert.equal(titleRequests, 2);
     console.log("NATIVE_TITLE_BROWSER_OK");
+    await browser.evaluate(`(() => {
+      const input = document.querySelector('#files'), selection = new DataTransfer();
+      selection.items.add(new File([${JSON.stringify(attachmentText)}], '浏览器附件.txt', { type: 'text/plain' }));
+      selection.items.add(new File([Uint8Array.from(atob(${JSON.stringify(attachmentImage)}), c => c.charCodeAt(0))], 'attachment.png', { type: 'image/png' }));
+      input.files = selection.files; input.dispatchEvent(new Event('change'));
+    })()`);
+    await wait('document.querySelectorAll("#attachments .attachment").length === 2 && !document.querySelector("#send").disabled');
+    await browser.click("#prompt");
+    await browser.type(attachmentPrompt);
+    await browser.click("#send");
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([attachmentSeen.promise, new Promise((_, reject) => {
+        deadline = setTimeout(() => reject(Error("Native model did not receive the browser attachment prompt")), 12_000);
+      })]);
+    } finally { clearTimeout(deadline); }
+    await wait('document.querySelector("#attachments").hidden');
+    console.log("NATIVE_COMPOSER_ATTACHMENT_BYTES_OK");
   }
 
   const cli = Bun.spawn([settings.engineCommand[0], "-p", "--offline", "--no-approve", "--name", "CLI smoke history", cliMarker], {

@@ -17,7 +17,7 @@ import { WebError, array, browserEvent, model, pick, record, sessionKey, state, 
 import type { BackgroundAge, MonitorEnded, MonitorSnapshot, ShellSnapshot } from "./protocol.ts";
 import type { Action, SessionKey, WireObject } from "./protocol.ts";
 import type { Engine } from "./engine.ts";
-import type { AttachmentBinding } from "./send-file.ts";
+import type { AttachmentBinding, AttachmentStore } from "./send-file.ts";
 import { readOwnedJournalHeader, sessionDirName } from "./cli-history.ts";
 import type { HistoryDeleteStatus, HistoryOwner, ScopedBranchSource, ScopedSummary } from "./cli-history.ts";
 import { projectSessionMemory } from "./runtime-metrics.ts";
@@ -193,6 +193,18 @@ export class Sessions {
       }
       throw error;
     }
+  }
+
+  composerAttachmentBinding(id: SessionKey): AttachmentBinding {
+    const row = this.#row(id);
+    const live = this.#binding(id);
+    const current = () => !this.#stopping && this.engine.status.online && this.#live.get(id) === live &&
+      !this.#rows.get(id)?.archived && !this.#releasing.has(id);
+    return { id, verify: async () => {
+      if (!current()) throw sessionChanged();
+      await this.#requireRowWorkspace(row);
+      if (!current()) throw sessionChanged();
+    } };
   }
 
   /** Verified workspace directory for a direct file download. Same exact
@@ -1563,7 +1575,7 @@ export class Sessions {
     return { inputs, truncated };
   }
 
-  async action(id: SessionKey, action: Action): Promise<{ result: WireObject; session: SessionView }> {
+  async action(id: SessionKey, action: Action, attachments?: AttachmentStore): Promise<{ result: WireObject; session: SessionView }> {
     // Inputs and UI answers must still work while compaction or a prompt is active.
     const row = this.#row(id);
     if (this.#releasing.has(id)) throw releaseInProgress();
@@ -1602,9 +1614,24 @@ export class Sessions {
     let result: WireObject = {};
     switch (action.action) {
       case "prompt": {
-        if (!action.message.trim() && !action.images?.length) throw new WebError(400, "empty_prompt", "请输入内容或添加图片。");
+        if (!action.message.trim() && !action.images?.length && !action.files?.length) {
+          throw new WebError(400, "empty_prompt", "请输入内容或添加附件。");
+        }
         refuseRuntimeCommandRelay(action.message);
-        result = pick(await request(action.mode, { message: action.message, images: action.images,
+        if (action.images?.length) {
+          const input = record(state(await request("get_state")).model).input;
+          if (Array.isArray(input) && input.length && !input.includes("image")) {
+            throw new WebError(400, "image_input_unsupported", "当前模型不接收图片。请换模型或移除图片。");
+          }
+        }
+        let message = action.message;
+        if (action.files?.length) {
+          if (!attachments || row.archived) throw new WebError(409, "upload_unavailable", "此会话不能发送文件。");
+          const references = await attachments.inputReferences(id, action.files);
+          message += `${message ? "\n\n" : ""}Attached files on this machine (read the indicated path to access each file):\n${references.join("\n")}`;
+          await this.#requireRowWorkspace(row);
+        }
+        result = pick(await request(action.mode, { message, images: action.images,
           clientMessageId: action.clientMessageId, expectedTurnId: action.expectedTurnId }, 90_000),
         ["disposition", "turnId", "clientMessageId", "duplicate"]);
         await this.#persist(id, previous => ({ ...(previous ?? row), updatedAt: Date.now() }));

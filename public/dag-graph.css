@@ -920,8 +920,272 @@
   overflow-wrap: anywhere;
 }
 
+#details-dialog[data-dag-wide] {
+  --dag-gutter: var(--s6);
+  --dag-deck: var(--surface);
+  --dag-deck-trim: var(--material-line);
+  background: var(--page);
+}
+#details-dialog[open][data-dag-wide] { border: 0; }
+#details-dialog[data-dag-wide] :is(.details-toolbar, .runtime-index) {
+  padding-inline: var(--dag-gutter);
+  background: var(--dag-deck);
+}
+#details-dialog[data-dag-wide] .details-toolbar {
+  gap: var(--s2);
+  padding-block: var(--s2);
+}
+#details-dialog[data-dag-wide] .details-toolbar-heading { gap: var(--s3); }
+#details-dialog[data-dag-wide] #details-title {
+  font-size: var(--h2);
+  line-height: 1.2;
+  letter-spacing: -.025em;
+}
+#details-dialog[data-dag-wide] :is(#dag-canvas-back, .details-toolbar-actions) {
+  border: var(--stroke) solid var(--dag-deck-trim);
+  border-radius: var(--r1);
+  background: var(--console-edge);
+}
+#details-dialog[data-dag-wide] #dag-canvas-back { color: var(--ink); }
+#details-dialog[data-dag-wide] #dag-canvas-back::before {
+  content: "";
+  inline-size: var(--s2);
+  block-size: var(--s2);
+  border-block-end: var(--focus) solid currentColor;
+  border-inline-start: var(--focus) solid currentColor;
+  rotate: 45deg;
+}
+#details-dialog[data-dag-wide] .details-toolbar-actions { gap: 0; }
+#details-dialog[data-dag-wide] :is(#dag-canvas-back, .details-toolbar-actions .button):is(:hover, :active, :focus-visible) {
+  background: var(--inset);
+  color: var(--ink);
+}
+#details-dialog[data-dag-wide] .runtime-index {
+  border-block-start: 0;
+  border-block-end-color: var(--dag-deck-trim);
+}
+#details-dialog[data-dag-wide] .details-scroll {
+  padding: var(--s4) var(--dag-gutter) max(var(--s4), env(safe-area-inset-bottom));
+  background: var(--page);
+}
+
+/* The run disclosure and live readout form the heading of the plotting deck. */
+#runtime-dag .dag-run[data-dag-wide-run] {
+  --dag-deck-pad: var(--s4);
+}
+#runtime-dag .dag-run[data-dag-wide-run] > summary {
+  min-block-size: var(--control);
+  padding: var(--s3) var(--dag-deck-pad) var(--s1) calc(var(--dag-deck-pad) + var(--s4));
+  border: var(--stroke) solid var(--dag-deck-trim);
+  border-block-end: 0;
+  border-radius: var(--r2) var(--r2) 0 0;
+}
+#runtime-dag .dag-run[data-dag-wide-run] > summary:not(:hover, :active) { background: var(--dag-deck); }
+#runtime-dag .dag-run[data-dag-wide-run] > summary:is(:hover, :active) { background: var(--hover); }
+.dag-run[data-dag-wide-run] > summary::before {
+  inset-inline-start: var(--dag-deck-pad);
+  inset-block-start: calc(var(--s3) + var(--s2));
+}
+.dag-run[data-dag-wide-run] > summary .execution-heading {
+  grid-template-columns: minmax(0, max-content) fit-content(45%);
+  align-items: baseline;
+  column-gap: var(--s3);
+}
+.dag-run[data-dag-wide-run] > summary .execution-heading strong {
+  font-size: var(--h3);
+  font-weight: 700;
+  line-height: 1.2;
+  text-wrap: pretty;
+}
+#runtime-dag .dag-run[data-dag-wide-run] > .dag-content { padding-block: 0; }
+.dag-run[data-dag-wide-run] .dag-graph-toolbar {
+  padding: 0 var(--dag-deck-pad) var(--s2);
+  padding-inline-start: calc(var(--dag-deck-pad) + var(--s4));
+  border-inline: var(--stroke) solid var(--dag-deck-trim);
+  background: var(--dag-deck);
+}
+.dag-run[data-dag-wide-run] .dag-graph-view { gap: 0; }
+.dag-run[data-dag-wide-run] .dag-graph-view > :is(.metric-label, .capability-list) {
+  padding: var(--s1) var(--dag-deck-pad) var(--s2);
+  border-inline: var(--stroke) solid var(--dag-deck-trim);
+  background: var(--dag-deck);
+}
+.dag-run[data-dag-wide-run] .dag-graph-workspace ~ .dag-graph-text { margin-block-start: var(--s2); }
+.dag-run[data-dag-wide-run] .dag-graph-text > summary {
+  color: var(--muted);
+  border-radius: var(--r1);
+  padding-inline: var(--dag-deck-pad);
+}
+.dag-run[data-dag-wide-run] .dag-graph-text > summary:is(:hover, :focus-visible) {
+  color: var(--ink);
+  background: var(--inset);
+}
+.dag-run[data-dag-wide-run] .dag-graph-text > .dag-readout {
+  padding: var(--s2) var(--dag-deck-pad);
+  border: var(--stroke) solid var(--dag-deck-trim);
+  border-radius: var(--r2);
+  background: var(--dag-deck);
+}
+
+.dag-run[data-dag-wide-run] .dag-graph-map[data-wide] {
+  --dag-field-bg: color-mix(in oklab, var(--page) 78%, var(--inset));
+  --dag-field-glow: color-mix(in oklab, var(--accent) 10%, transparent);
+  --dag-grid-pip: color-mix(in oklab, var(--edge) 33%, transparent);
+  --dag-edge-ink: color-mix(in oklab, var(--edge) 65%, var(--ink));
+  --dag-lane-bg: color-mix(in oklab, var(--dag-deck) 42%, transparent);
+  --dag-lane-border: var(--dag-deck-trim);
+  --dag-lane-running-bg: linear-gradient(var(--material-tint), transparent);
+  --dag-lane-running-border: var(--dag-deck-trim);
+  --dag-node-wide-shadow: 0 var(--s1) var(--s3) var(--material-depth);
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+  background-image:
+    radial-gradient(ellipse 74% 56% at 16% 0%, var(--dag-field-glow), transparent 72%),
+    radial-gradient(circle, var(--dag-grid-pip) var(--stroke), transparent var(--stroke));
+  background-size: 100% 100%, var(--s6) var(--s6);
+  scrollbar-color: var(--edge) var(--dag-field-bg);
+}
+.dag-run[data-dag-wide-run] .dag-graph-map[data-wide][data-has-selection] .dag-graph-edges > path:not([data-related]) {
+  opacity: .52;
+}
+.dag-run[data-dag-wide-run] .dag-graph-map[data-wide][data-horizontal] .dag-graph-wave {
+  padding-inline: var(--s3);
+  border: var(--stroke) solid var(--dag-deck-trim);
+  border-radius: var(--r1);
+  background: var(--dag-deck);
+  box-shadow: none;
+}
+.dag-run[data-dag-wide-run] .dag-graph-map[data-wide][data-horizontal] .dag-graph-wave-index {
+  min-inline-size: var(--s6);
+  border: 0;
+  border-radius: calc(var(--r1) / 2);
+  background: var(--inset);
+  color: var(--ink);
+  box-shadow: none;
+  font-size: var(--caption);
+  font-variant-numeric: tabular-nums;
+}
+.dag-run[data-dag-wide-run] .dag-graph-map[data-wide][data-horizontal] .dag-wave-running .dag-graph-wave-index {
+  background: var(--accent-bg);
+  color: var(--accent-on);
+}
+.dag-run[data-dag-wide-run] .dag-graph-map[data-wide][data-horizontal] [data-wave-state="completed"] .dag-graph-wave-index {
+  background: var(--success-tint);
+  color: var(--success);
+}
+.dag-run[data-dag-wide-run] .dag-graph-map[data-wide][data-horizontal] [data-wave-state="failed"] .dag-graph-wave-index {
+  background: var(--error-tint);
+  color: var(--error);
+}
+.dag-run[data-dag-wide-run] .dag-graph-wave-progress { color: var(--muted); }
+.dag-run[data-dag-wide-run] .dag-graph-map[data-wide][data-horizontal] .dag-graph-node { border-radius: var(--r2); }
+.dag-graph-node-face { display: none; }
+@media (width > 1000px) and (forced-colors: none) {
+  .dag-run[data-dag-wide-run] .dag-graph-map[data-wide][data-horizontal] .dag-graph-wave-lane {
+    border: 0;
+    background: none;
+  }
+  .dag-run[data-dag-wide-run] .dag-graph-map[data-wide][data-horizontal] .dag-graph-node:has(> .dag-graph-node-face) {
+    --dag-face-inset: var(--s6);
+    --dag-face-ink: var(--dag-node-border);
+    --dag-face-fill: linear-gradient(155deg, var(--dag-node-paper), var(--dag-node-paper-end));
+    clip-path: inset(0);
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+    outline: none;
+  }
+  .dag-run[data-dag-wide-run] .dag-graph-map[data-wide][data-horizontal] .dag-graph-node-face {
+    display: block;
+    position: absolute;
+    inset: var(--dag-face-inset) calc(-1 * var(--stroke));
+    z-index: -1;
+    pointer-events: none;
+    border: inherit;
+    border-color: var(--dag-face-ink);
+    border-radius: inherit;
+    background: var(--dag-face-fill);
+    box-shadow: var(--dag-node-wide-shadow);
+  }
+  .dag-run[data-dag-wide-run] .dag-graph-node:has(> .dag-graph-node-face):is(:hover, [data-related], [aria-pressed="true"]) {
+    --dag-face-ink: var(--accent);
+    --dag-face-fill: var(--material-tint);
+  }
+  .dag-run[data-dag-wide-run] .dag-graph-node:has(> .dag-graph-node-face):is(:active, [aria-pressed="true"]) {
+    --dag-face-fill: var(--selection-surface);
+  }
+  .dag-run[data-dag-wide-run] .dag-graph-node:focus-visible > .dag-graph-node-face {
+    outline: var(--focus) solid var(--accent);
+    outline-offset: calc(-1 * var(--focus));
+  }
+  .dag-run[data-dag-wide-run] .dag-graph-node:has(> .dag-graph-node-face)[data-dag-transition]::before {
+    inset-block-start: var(--dag-face-inset);
+    inset-block-end: var(--dag-face-inset);
+  }
+  .dag-run[data-dag-wide-run] .dag-graph-node:has(> .dag-graph-node-face)[data-dag-node-feedback]::after {
+    inset-block-start: var(--dag-face-inset);
+  }
+}
+.dag-run[data-dag-wide-run] .dag-selected-node > .runtime-execution {
+  border-color: var(--dag-deck-trim);
+  border-radius: var(--r2);
+  background: var(--dag-deck);
+}
+.dag-run[data-dag-wide-run] .dag-selected-node > .runtime-execution > summary {
+  padding-inline: var(--s6) var(--s3);
+  border-start-start-radius: calc(var(--r2) - var(--stroke));
+  border-start-end-radius: calc(var(--r2) - var(--stroke));
+}
+.dag-run[data-dag-wide-run] .dag-selected-node > .runtime-execution > .fold-body { gap: var(--s3); }
+.dag-run[data-dag-wide-run] .node-task-jump { font-size: var(--small); }
+
+@media (width <= 1000px) {
+  #details-dialog[data-dag-wide] { --dag-gutter: var(--s3); }
+  #details-dialog[data-dag-wide] .details-toolbar { padding-block: var(--s1); }
+  #details-dialog[data-dag-wide] #details-title { font-size: var(--h3); }
+  .dag-run[data-dag-wide-run] .dag-graph-toolbar { flex-wrap: nowrap; padding-block: 0; }
+  .dag-run[data-dag-wide-run] .dag-graph-toolbar .dag-detail-open {
+    flex: none;
+    border-radius: var(--r1);
+    font-weight: 650;
+  }
+}
+@media (width <= 760px) {
+  #details-dialog[data-dag-wide] { --dag-gutter: var(--s2); }
+  #details-dialog[data-dag-wide] .details-toolbar-heading { gap: var(--s2); }
+  #details-dialog[data-dag-wide] #details-title { font-size: var(--h4); }
+  #details-dialog[data-dag-wide] .details-scroll { padding-block-start: var(--s2); }
+  #runtime-dag .dag-run[data-dag-wide-run] { --dag-deck-pad: var(--s2); }
+  .dag-run[data-dag-wide-run] > summary .execution-heading { column-gap: var(--s2); }
+  .dag-run[data-dag-wide-run] > summary .execution-heading strong { font-size: var(--h4); }
+}
+@media (width <= 1000px) and (height > 36rem) {
+  .dag-run[data-dag-wide-run] .dag-graph-map[data-wide] { max-block-size: 59dvh; }
+}
+@media (width <= 760px) and (height <= 36rem) {
+  #details-dialog[data-dag-wide] :is(.details-toolbar, .runtime-index) { padding-block: 0; }
+  #details-dialog[data-dag-wide] .details-scroll { padding-block-start: var(--s1); }
+  #runtime-dag .dag-run[data-dag-wide-run] {
+    --dag-detail-slot: calc(7 * var(--s4));
+    position: relative;
+  }
+  #runtime-dag .dag-run[data-dag-wide-run] > summary { padding-block: var(--s2) var(--s1); }
+  .dag-run[data-dag-wide-run] > summary::before { inset-block-start: var(--s4); }
+  .dag-run[data-dag-wide-run] .dag-graph-toolbar { padding-block-end: var(--s2); }
+  #runtime-dag .dag-run[data-dag-wide-run]:has(.dag-detail-open:enabled) > summary,
+  .dag-run[data-dag-wide-run]:has(.dag-detail-open:enabled) .dag-graph-toolbar {
+    padding-inline-end: var(--dag-detail-slot);
+  }
+  .dag-run[data-dag-wide-run] .dag-graph-toolbar .dag-detail-open {
+    position: absolute;
+    inset: var(--s2) var(--dag-deck-pad) auto auto;
+  }
+  .dag-run[data-dag-wide-run] .dag-graph-map[data-wide] { max-block-size: 58dvh; }
+}
+
 @media (forced-colors: active) {
-  .dag-graph-map {
+  .dag-graph-map,
+  .dag-run[data-dag-wide-run] .dag-graph-map[data-wide] {
     background-image: none;
     box-shadow: none;
     border-color: CanvasText;
@@ -935,7 +1199,8 @@
     --dag-edge-selected-ink: Highlight;
   }
   .dag-graph-map[data-has-selection] .dag-graph-node:not([aria-pressed="true"], [data-related]),
-  .dag-graph-map[data-has-selection] .dag-graph-edges > path:not([data-related]) { opacity: 1; }
+  .dag-graph-map[data-has-selection] .dag-graph-edges > path:not([data-related]),
+  .dag-run[data-dag-wide-run] .dag-graph-map[data-wide][data-has-selection] .dag-graph-edges > path:not([data-related]) { opacity: 1; }
   .dag-graph-wave { box-shadow: none; border: var(--stroke) solid CanvasText; }
   .dag-graph-node { box-shadow: none; }
   .runtime-panel .dag-graph-toolbar .button.dag-canvas-open {
