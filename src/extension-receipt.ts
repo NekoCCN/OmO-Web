@@ -75,7 +75,11 @@ function parseReceipt(frame: WireObject & { message: string }, command: string):
   const envelope = { version: 1, command } as const;
   let receipt: ExtensionReceipt;
   if (value.ok === true && Object.hasOwn(value, "result") && !Object.hasOwn(value, "error")) {
-    receipt = { ...envelope, ok: true, result: projectResult(value.result) };
+    const projected = projectResult(value.result);
+    const result = command === "acp-model" && objectValue(value.result) && Array.isArray(value.result.agents) && objectValue(projected)
+      ? { ...projected, manifestConfigured: typeof value.result.manifest === "string" && value.result.manifest.length > 0 }
+      : projected;
+    receipt = { ...envelope, ok: true, result };
   } else if (value.ok === false && !Object.hasOwn(value, "result") && objectValue(value.error) &&
       typeof value.error.code === "string" && /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/u.test(value.error.code) &&
       typeof value.error.message === "string") {

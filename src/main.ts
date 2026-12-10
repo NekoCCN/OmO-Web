@@ -6,6 +6,7 @@ import { WebError } from "./protocol.ts";
 import { WebAccessConfigError } from "./web-access.ts";
 import { missingWebAssets } from "./web-assets.ts";
 import { prepareExtraStartup } from "./extra-startup.ts";
+import { nativeCommand } from "./native-launch-command.ts";
 
 const port = Number(process.env.OMO_WEB_PORT ?? "4317");
 if (!Number.isInteger(port) || port < 0 || port > 65535) {
@@ -25,15 +26,14 @@ const workspaces = configured ? configured.split(delimiter).filter(Boolean).map(
 const configuredProfile = process.env.OMO_WEB_CLI_AGENT_DIR ?? (process.env.OMO_CODING_AGENT_DIR
   || process.env.SENPI_CODING_AGENT_DIR || process.env.PI_CODING_AGENT_DIR || join(homedir(), ".omo", "agent"));
 const cliProfile = configuredProfile.trim() ? resolve(configuredProfile) : undefined;
-const nativeScript = process.platform === "win32" ? process.env.OMO_WEB_NATIVE_SCRIPT : undefined;
-const native: [string, ...string[]] = nativeScript
-  ? [process.execPath, "--no-env-file", nativeScript] : [process.env.OMO_WEB_BIN || "omo"];
+const native = nativeCommand(process.env, process.platform, process.execPath);
 const app = await startApp({
   port,
   webEnv: process.env,
   dataDir: resolve(process.env.OMO_WEB_DATA ?? join(homedir(), ".omo-web")),
   workspaces,
   sendFile: true,
+  renderGenui: true,
   ...(cliProfile === undefined ? {} : {
     cliAgentDir: cliProfile,
     async prepareEngine(cwd) {

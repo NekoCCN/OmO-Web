@@ -8,6 +8,7 @@ import type { SessionDownloadKind } from "./path-download.ts";
 import { parseSkillInput, skillInputInstructions, skillInputNames } from "../skill-input.ts";
 import { groupToolCalls, ToolDisplay, visibleToolTarget } from "./tool-display.ts";
 import type { ToolTrace } from "./tool-display.ts";
+import type { GenuiSelection } from "./genui.ts";
 import type { HistoryContent, HistoryControl, HistoryRender } from "./transcript-history.ts";
 export type { ToolTrace } from "./tool-display.ts";
 
@@ -317,7 +318,7 @@ export class Transcript {
 
   constructor(private readonly root: HTMLElement, private readonly scroller: HTMLElement, private readonly empty: HTMLElement,
     private readonly followTail = true, private readonly downloadKind?: SessionDownloadKind,
-    private readonly latestButton?: HTMLButtonElement) {
+    private readonly latestButton?: HTMLButtonElement, private readonly selectGenui?: GenuiSelection) {
     this.status.setAttribute("role", "status");
     this.olderError.setAttribute("role", "status");
     latestButton?.addEventListener("click", () => this.jumpToLatest());
@@ -416,10 +417,11 @@ export class Transcript {
     const expand = expandLocal || prepended !== undefined;
     const active = document.activeElement;
     const rowFocus = active instanceof HTMLElement && this.root.contains(active)
-      && active.closest(".tool-details, .tool-group, .tool-attachment, .transcript-content, .skill-instructions, .prose") ? active : undefined;
+      && active.closest(".tool-details, .tool-group, .tool-attachment, .genui-card, .transcript-content, .skill-instructions, .prose") ? active : undefined;
     const toolFocus = rowFocus?.matches(".tool-group-summary")
       ? rowFocus.parentElement?.querySelector<HTMLElement>(".tool-summary")
-      : rowFocus?.querySelector<HTMLElement>(".tool-summary");
+      : rowFocus?.closest(".genui-card")?.parentElement?.querySelector<HTMLElement>(".tool-summary") ??
+        rowFocus?.querySelector<HTMLElement>(".tool-summary");
     const tailEntry = entries.at(-1);
     const appended = this.lastEntry && tailEntry && (tailEntry.key !== this.lastEntry.key || tailEntry.message !== this.lastEntry.message);
     this.lastEntry = tailEntry;
@@ -540,7 +542,9 @@ export class Transcript {
       usedTools.add(key);
       let view = this.toolViews.get(key);
       if (!view) {
-        view = new ToolDisplay(part => renderPart(part, "tool"));
+        const select = this.downloadKind === "web" ? this.selectGenui : undefined;
+        view = new ToolDisplay(part => renderPart(part, "tool"), select && ((id, selection) =>
+          this.latest?.sessionId === id && select(id, selection)));
         view.open = this.openTools.delete(key);
         this.toolViews.set(key, view);
       }

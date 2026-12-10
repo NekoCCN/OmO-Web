@@ -88,6 +88,58 @@
 .tool-attachment:is(:hover, :active) { background: var(--hover); }
 .tool-attachment:focus-visible { outline: var(--focus) solid var(--accent); }
 
+.genui-card {
+  margin-block: var(--s2);
+  background: var(--field-surface);
+  background-image: linear-gradient(to bottom, var(--material-tint), transparent var(--s8));
+  border-color: var(--material-line);
+}
+.genui-heading { padding-block-end: var(--s3); border-block-end: var(--stroke) solid var(--line); }
+.genui-title { color: var(--accent); text-wrap: wrap; }
+.genui-card .markdown-table { font-size: var(--small); }
+.genui-card .markdown-table :is(th, td) { padding: var(--s2) var(--s3); }
+.genui-progress { color: var(--ink); }
+.genui-count { color: var(--accent); font-weight: 650; }
+.genui-progress > progress {
+  display: block;
+  inline-size: 100%;
+  block-size: var(--s2);
+  accent-color: var(--accent-bg);
+}
+@media (forced-colors: none) {
+  .genui-progress > progress {
+    appearance: none;
+    border: 0;
+    border-radius: var(--pill);
+    background: var(--inset);
+    overflow: hidden;
+  }
+  .genui-progress > progress::-webkit-progress-bar { background: var(--inset); }
+  .genui-progress > progress::-webkit-progress-value { background: var(--accent-bg); }
+  .genui-progress > progress::-moz-progress-bar { background: var(--accent-bg); }
+}
+.genui-options { padding: var(--s2) var(--s3) var(--s3); }
+.genui-options > legend { color: var(--accent); font-weight: 650; }
+.genui-choice { min-block-size: var(--touch); font-size: var(--small); text-align: start; }
+.genui-choice-mark {
+  flex: none;
+  visibility: hidden;
+  inline-size: var(--s2);
+  block-size: var(--s1);
+  border-inline-start: var(--focus) solid currentColor;
+  border-block-end: var(--focus) solid currentColor;
+  transform: rotate(-45deg);
+}
+.genui-choice[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-tint);
+}
+.genui-choice[aria-pressed="true"] .genui-choice-mark { visibility: visible; }
+.genui-draft-status { min-block-size: var(--s5); }
+@media (max-width: 760px) {
+  .genui-card { padding: var(--s3); }
+}
+
 .message--tool:not(.tool-group *):has(> .tool-card-preview) {
   --tool-card-tint: var(--material-tint);
   position: relative;

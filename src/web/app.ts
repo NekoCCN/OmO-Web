@@ -33,6 +33,8 @@ import { commandCatalog, commandToken, inlineCommandCompletion, installedExtensi
 import { bindCommandListKeys } from "./command-list-keys.ts";
 import { createExtensionPanel } from "./extension-panel.ts";
 import type { ExtensionRun } from "./extension-panel.ts";
+import { createAcpBackends } from "./acp-backends.ts";
+import { createAcpRoutes } from "./acp-routes.ts";
 import { projectCacheRates, projectContextUsage } from "../runtime-metrics.ts";
 import { bindProjectRules, readGenerationSpeed, thinkingLabels } from "./session-sidebar.ts";
 import { sessionRail } from "./session-rail.ts";
@@ -53,7 +55,8 @@ const inp = (id: string) => byId(id, HTMLInputElement);
 const form = (id: string) => byId(id, HTMLFormElement);
 const dialog = (id: string) => byId(id, HTMLDialogElement);
 const api = new Api(requireSignIn);
-const stream = new Transcript(box("messages"), box("transcript"), box("no-messages"), true, "web", btn("transcript-latest"));
+const stream = new Transcript(box("messages"), box("transcript"), box("no-messages"), true, "web", btn("transcript-latest"),
+  (sessionId, selection) => appendToDraft(sessionId, tr(`选择：${selection}`, `Selection: ${selection}`), false));
 const transcriptNotice = el("p", "notice small");
 transcriptNotice.id = "transcript-status";
 transcriptNotice.setAttribute("role", "status");
@@ -1312,6 +1315,7 @@ function renderQuestionShortcut(requests: ReadonlyMap<string, Wire>): void {
 
 function renderView(): void {
   renderExtraEntries(current);
+  syncAcpEntries(current);
   extensionPanel.sync();
   const following = follow.active;
   box("cli-follow-view").hidden = !following;
@@ -1994,6 +1998,7 @@ function onEvent(event: Wire): void {
       view.tools.set(id, {
         id, name: str(event.toolName) || old?.name || "", args: event.args ?? old?.args, output: result.content ?? old?.output,
         afterMessage,
+        ...(type === "tool_execution_end" && event.isError === false && result.genui !== undefined ? { genui: result.genui } : {}),
         stage: event.isError === true ? "error" : type === "tool_execution_end" ? "done" : "running",
       });
       break;
@@ -2753,9 +2758,18 @@ const extraEntries = [
   { id: "prompt-library-button", invocation: "/prompts", owner: promptLibrary, slot: "prompt-library-slot" },
   { id: "session-mode-settings", invocation: "/mode", owner: manager, slot: "session-extension-slot" },
   { id: "auto-compaction-settings", invocation: "/auto-compact", owner: manager, slot: "session-extension-slot" },
-  { id: "subagent-route-settings", invocation: "/subagent-model", owner: inspector, slot: "subagent-extension-slot" },
-  { id: "acp-settings", invocation: "/acp-model", owner: inspector, slot: "subagent-extension-slot" },
 ] as const;
+
+const acpEntries = {
+  backends: { trigger: "acp-settings", host: "acp-backend-panel", visibility: "acp-capability", tab: "runtime-open-capabilities",
+    invocation: "/acp-model", create: createAcpBackends },
+  routes: { trigger: "subagent-route-settings", host: "subagent-route-panel", visibility: "subagent-extra", tab: "runtime-open-subagents",
+    invocation: "/subagent-model", create: createAcpRoutes },
+  dag: { trigger: "dag-acp-models", host: "dag-acp-panel", visibility: "dag-acp-actions", tab: "runtime-open-dag",
+    invocation: "/acp-model", create: createAcpBackends },
+} as const;
+type AcpEntry = (typeof acpEntries)[keyof typeof acpEntries];
+let activeAcp: { readonly entry: AcpEntry; readonly view: View; readonly controller: ReturnType<typeof createAcpBackends> } | undefined;
 
 function extraSession(view: View | undefined): view is View {
   return Boolean(view && view === current && view.status === "ready" && view.session.active && !view.session.archived && !follow.active);
@@ -2771,17 +2785,15 @@ function nativeExtra(view: View, invocation: string) {
 }
 
 function renderExtraEntries(view: View | undefined): void {
-  let sessionControls = false, agentControls = false;
+  let sessionControls = false;
   for (const { id, invocation, owner } of extraEntries) {
     const origin = btn(id);
     const shown = extraSession(view) && Boolean(nativeExtra(view, invocation));
     origin.hidden = !shown;
     if (shown && owner === manager) sessionControls = true;
-    if (shown && owner === inspector) agentControls = true;
     if (!shown && owner === promptLibrary && promptLibrary.open) promptLibrary.close();
   }
   box("session-extra").hidden = !sessionControls;
-  box("subagent-extra").hidden = !agentControls;
 }
 
 function openExtraEntry({ id, invocation, owner, slot }: typeof extraEntries[number]): void {
@@ -2789,7 +2801,7 @@ function openExtraEntry({ id, invocation, owner, slot }: typeof extraEntries[num
   if (!extraSession(view) || sessionTransitionPending(view.session.id)) return;
   const command = nativeExtra(view, invocation);
   if (!command) return;
-  const owningView = () => owner.open && (owner !== inspector || nativePanel() === "tasks");
+  const owningView = () => owner.open;
   if (owner === promptLibrary && !promptLibrary.open) promptLibrary.showModal();
   if (!owningView()) return;
   const origin = btn(id);
@@ -2804,6 +2816,86 @@ function openExtraEntry({ id, invocation, owner, slot }: typeof extraEntries[num
     } });
 }
 
+function closeAcp(): void {
+  const open = activeAcp;
+  if (!open) return;
+  activeAcp = undefined;
+  open.controller.close();
+  box(open.entry.host).hidden = true;
+  btn(open.entry.trigger).setAttribute("aria-expanded", "false");
+}
+
+function renderDagAcp(available: boolean): void {
+  const host = box(acpEntries.dag.visibility);
+  if (!available) {
+    if (activeAcp?.entry === acpEntries.dag) closeAcp();
+    if (host.firstElementChild) host.replaceChildren();
+    host.hidden = true;
+    return;
+  }
+  if (!host.firstElementChild) {
+    const trigger = button(tr("DAG 草稿选模型", "Models for a DAG draft"), () => toggleAcp(acpEntries.dag), "button--quiet");
+    trigger.id = acpEntries.dag.trigger;
+    trigger.setAttribute("aria-controls", acpEntries.dag.host);
+    trigger.setAttribute("aria-expanded", "false");
+    host.append(trigger);
+  }
+  host.hidden = false;
+}
+
+function syncAcpEntries(view: View | undefined): void {
+  for (const entry of Object.values(acpEntries)) {
+    const available = extraSession(view) && Boolean(nativeExtra(view, entry.invocation));
+    if (entry === acpEntries.dag) {
+      renderDagAcp(available);
+      if (activeAcp?.entry === entry && (activeAcp.view !== view || !inspector.open)) closeAcp();
+      continue;
+    }
+    box(entry.visibility).hidden = !available;
+    btn(entry.trigger).hidden = !available;
+    if (activeAcp?.entry === entry && (!available || activeAcp.view !== view || !inspector.open)) closeAcp();
+  }
+  activeAcp?.controller.sync();
+}
+
+function toggleAcp(entry: AcpEntry): void {
+  if (activeAcp?.entry === entry) { closeAcp(); return; }
+  const view = current;
+  if (!extraSession(view) || !inspector.open || !nativeExtra(view, entry.invocation)) return;
+  closeAcp();
+  const host = box(entry.host);
+  const controller = entry.create(host, {
+    availability: () => extensionAvailability(view),
+    async send(invocation, input, signal) {
+      if (activeAcp?.view !== view || activeAcp.entry !== entry || extensionAvailability(view) !== "ready" || !nativeExtra(view, invocation)) {
+        throw new Error(tr("当前会话不能执行此操作。", "This action is unavailable in the current session."));
+      }
+      const timeout = AbortSignal.timeout(40_000);
+      const response = await executeExtension(view, { action: "command", invocation, input, clientMessageId: newClientMessageId() },
+        signal ? AbortSignal.any([signal, timeout]) : timeout);
+      const receipt = object(object(response.result).extension);
+      if (receipt.version !== 1 || receipt.command !== invocation.slice(1) || typeof receipt.ok !== "boolean") {
+        throw new Error(tr("Native 未确认结果。", "Native did not confirm the result."));
+      }
+      if (receipt.ok && receipt.result && typeof receipt.result === "object" && !Array.isArray(receipt.result)) return object(receipt.result);
+      const error = object(receipt.error);
+      throw new RequestError(str(error.message) || tr("操作未完成。", "The action did not complete."), 502, str(error.code));
+    },
+    insertRef(ref) {
+      if (!/^acp:external-[a-z0-9_-]+\/[^\s\p{Cc}\p{Cf}]+$/iu.test(ref)) return false;
+      const instruction = entry === acpEntries.dag
+        ? tr(`为 DAG 节点使用 ACP 模型 ${ref}。`, `Use ACP model ${ref} for the DAG node.`)
+        : tr(`使用 ACP 模型 ${ref} 派发子代理。`, `Dispatch a subagent using ACP model ${ref}.`);
+      return appendToDraft(view.session.id, instruction);
+    },
+    ...(entry === acpEntries.dag ? { selectionOnly: true } : {}),
+  });
+  activeAcp = { entry, view, controller };
+  host.hidden = false;
+  btn(entry.trigger).setAttribute("aria-expanded", "true");
+  controller.open();
+}
+
 function extensionAvailability(view: View) {
   if (connection !== "online") return connection;
   const id = view.session.id;
@@ -2813,7 +2905,7 @@ function extensionAvailability(view: View) {
   return "ready";
 }
 
-async function executeExtension(view: View, action: ExtensionRun, signal?: AbortSignal): Promise<Wire> {
+async function executeExtension(view: View, action: Omit<ExtensionRun, "input"> & { readonly input: Wire }, signal?: AbortSignal): Promise<Wire> {
   const id = view.session.id;
   writes.add(id);
   renderView();
@@ -2834,14 +2926,27 @@ async function executeExtension(view: View, action: ExtensionRun, signal?: Abort
   }
 }
 
-function showCommandMode(view: View, enabled: boolean): void {
+function appendToDraft(sessionId: string, text: string, focusComposer = true): boolean {
+  const view = current;
+  if (!extraSession(view) || view.session.id !== sessionId || sessionTransitionPending(sessionId) || prompt.disabled) return false;
+  const draft = draftFor(sessionId);
+  if (composerCommand(draft.text) || draft.text.length + text.length + 2 > 200_000) return false;
+  draft.text += draft.text ? `\n\n${text}` : text;
+  saveComposerDraft(sessionId, draft.text);
+  if (focusComposer && inspector.matches(":modal")) closeDetails(false);
+  showCommandMode(view, false, focusComposer);
+  if (focusComposer) prompt.setSelectionRange(draft.text.length, draft.text.length);
+  return true;
+}
+
+function showCommandMode(view: View, enabled: boolean, focus = true): void {
   if (view !== current) return;
   const draft = draftFor(view.session.id);
   draft.commandMode = enabled;
   prompt.value = enabled ? draft.commandText : draft.text;
   renderAttachments();
   renderView();
-  prompt.focus();
+  if (focus) prompt.focus();
 }
 
 function insertCommand(view: View, invocation: string): void {
@@ -3116,6 +3221,7 @@ function loadCapabilities(view: View): void {
 
 function selectDetailsView(tab: HTMLButtonElement, load = true): void {
   if (tab.getAttribute("aria-selected") === "true") return;
+  if (activeAcp && activeAcp.entry.tab !== tab.id) closeAcp();
   if (backgroundSelected()) {
     background.leave();
     nativeData = undefined;
@@ -3239,6 +3345,7 @@ function dockDetailsOnReady(view: View | undefined, enteringDesktop = false): vo
 
 function closeDetails(restoreFocus = true): void {
   if (!inspector.open) return;
+  closeAcp();
   extensionPanel.reset(inspector);
   inspector.close();
   detailsTabMarker.reset();
@@ -3837,6 +3944,7 @@ function listen(): void {
   }
   for (const owner of [commandDialog, promptLibrary, manager, inspector]) extensionPanel.bind(owner);
   for (const entry of extraEntries) btn(entry.id).addEventListener("click", () => openExtraEntry(entry));
+  for (const entry of [acpEntries.routes, acpEntries.backends]) btn(entry.trigger).addEventListener("click", () => toggleAcp(entry));
   promptLibrary.addEventListener("close", () => {
     if (promptLibrary.open || document.querySelector("dialog:modal") || document.activeElement !== document.body) return;
     const origin = btn("prompt-library-button");

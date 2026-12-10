@@ -407,14 +407,15 @@
           <div id="runtime-subagent" class="runtime-panel stack" role="tabpanel" aria-labelledby="runtime-open-subagents" tabindex="0" hidden>
             <div id="subagent-extra" class="stack stack--tight" hidden>
               <div class="row extension-settings">
-                <button type="button" class="button" id="subagent-route-settings" aria-controls="extension-panel" aria-expanded="false" data-en="Subagent routes" hidden>子代理路由</button>
-                <button type="button" class="button" id="acp-settings" aria-controls="extension-panel" aria-expanded="false" data-en="ACP models and backends" hidden>ACP 模型与后端</button>
+                <button type="button" class="button" id="subagent-route-settings" aria-controls="subagent-route-panel" aria-expanded="false" data-en="Subagent routes" hidden>子代理路由</button>
               </div>
-              <div id="subagent-extension-slot" class="extension-inline-slot"></div>
+              <div id="subagent-route-panel" hidden></div>
             </div>
             <div id="runtime-subagent-runs" class="runtime-panel stack"></div>
           </div>
           <div id="runtime-dag" class="runtime-panel stack" role="tabpanel" aria-labelledby="runtime-open-dag" tabindex="0" hidden>
+            <div id="dag-acp-actions" class="row" hidden></div>
+            <section id="dag-acp-panel" class="subpanel stack stack--tight" aria-label="DAG 模型" data-en-aria-label="DAG models" hidden></section>
             <div id="runtime-dag-current" class="runtime-panel stack"></div>
             <details id="runtime-dag-history" class="metric-breakdown">
               <summary data-en="History · Read-only">历史 · 只读</summary>
@@ -423,6 +424,10 @@
           </div>
         </div>
         <div id="runtime-capabilities" class="runtime-panel stack" role="tabpanel" aria-labelledby="runtime-open-capabilities" tabindex="0" hidden>
+          <section id="acp-capability" class="subpanel stack stack--tight" aria-labelledby="acp-settings" hidden>
+            <h3><button type="button" class="button button--quiet" id="acp-settings" aria-controls="acp-backend-panel" aria-expanded="false" data-en="ACP backends">ACP 后端</button></h3>
+            <div id="acp-backend-panel" hidden></div>
+          </section>
           <p id="capabilities-status" class="sr-only" role="status"></p>
           <div id="capabilities-content" class="runtime-panel stack"></div>
         </div>

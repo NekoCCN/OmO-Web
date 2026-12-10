@@ -161,6 +161,29 @@ test("filters invisible CLI roles and empty non-text assistant rows before alloc
   expect(receipt(line, "terminal")).toEqual({ messages: [oldest, publicDelivery], historyTruncated: false });
 });
 
+test("retains only normalized final GenUI details in a bounded Web row", () => {
+  const genui = { version: 1, title: "Checkpoint", summary: "Review", blocks: [{ type: "text", text: "Ready" }] };
+  const result = { role: "toolResult", toolName: "render_genui", toolCallId: "genui-1", isError: false,
+    content: [{ type: "text", text: "Plain fallback" }] };
+  const details = { genui: { ...genui, title: "  Checkpoint  " }, privateField: "not retained" };
+  const final = { ...result, details };
+  const rejected = [
+    { toolName: "Render_genui" }, { toolName: "bash" }, { toolCallId: " " }, { isError: true },
+    { isError: null }, { partial: true }, { truncated: true }, { errorMessage: "failed" },
+    { content: [] }, { content: [{ type: "text", text: "界".repeat(6000) }] },
+    { details: { genui: { ...genui, extra: true } } },
+    { details: { genui: { ...genui, blocks: Array.from({ length: 3 }, () => ({ type: "text", text: "界".repeat(1900) })) } } },
+  ];
+  const edit = { ...result, toolName: "edit" };
+  const user = { role: "user", content: "Visible in both surfaces" };
+  const rows = [final, ...rejected.map(fields => ({ ...final, ...fields })), { ...result, genui },
+    { ...edit, details: { ...details, diff: "+change" } }, user];
+  const line = start + JSON.stringify(rows).slice(1, -1) + end;
+  expect(receipt(line, "terminal")).toEqual({ messages: [user], historyTruncated: false });
+  expect(receipt(line)).toEqual({ messages: [{ ...result, details: { genui } }, ...rejected.map(({ details: _details, ...fields }) =>
+    ({ ...result, ...fields })), result, { ...edit, details: { diff: "+change" } }, user], historyTruncated: false });
+});
+
 test("bounds CLI raw history bytes independently of its count and plain-text budgets", () => {
   const content = "x".repeat(180 * 1024);
   const rows = Array.from({ length: 6 }, (_, timestamp) => ({ role: "user", timestamp, content }));

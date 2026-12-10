@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { COMPOSER_FILE_LIMIT } from "./composer-attachments.ts";
+import { genuiToolName, hasGenuiFallback, isGenuiCallId, parseGenuiSurface } from "./web/genui-schema.ts";
 
 export const sessionKey = z.uuid().brand<"WebSessionId">();
 export type SessionKey = z.infer<typeof sessionKey>;
@@ -104,14 +105,23 @@ export function nativeFileDetails(result: WireObject): WireObject | undefined {
   if (evidence) return edit ? evidence : { ...evidence, operation };
 }
 
-export function message(value: unknown, includeFileChange = true): WireObject {
+export function genuiResult(result: WireObject) {
+  if (result.role !== "toolResult" || result.toolName !== genuiToolName || !isGenuiCallId(result.toolCallId) ||
+      result.isError !== false || result.partial === true || result.truncated === true || result.errorMessage ||
+      !hasGenuiFallback(result.content)) return;
+  return parseGenuiSurface(record(result.details).genui);
+}
+
+export function message(value: unknown, includeFinalDetails = true): WireObject {
   const m = pick(value, ["role", "content", "timestamp", "toolName", "toolCallId", "isError", "stopReason", "errorMessage", "usage", "provider", "model", "customType"]);
   if (m.role === "toolResult") {
     const raw = record(value);
     for (const key of ["partial", "truncated"]) if (raw[key] === true) m[key] = true;
-    if (includeFileChange) {
+    if (includeFinalDetails) {
       const details = nativeFileDetails(raw);
       if (details) m.fileChange = pick(details, ["patch", "diff", "omitted"]);
+      const genui = genuiResult(raw);
+      if (genui) m.genui = genui;
     }
   }
   if (Array.isArray(m.content)) m.content = m.content.flatMap((part: unknown) => {
@@ -122,12 +132,12 @@ export function message(value: unknown, includeFileChange = true): WireObject {
   return m.role === "bashExecution" ? { ...m, ...pick(value, ["command", "output", "exitCode", "cancelled", "truncated"]) } : m;
 }
 
-export function transcriptMessage(value: unknown, includeFileChange = true): WireObject | undefined {
+export function transcriptMessage(value: unknown, includeFinalDetails = true): WireObject | undefined {
   const raw = record(value);
   if (raw.role === "custom" ? raw.display !== true : !["user", "assistant", "toolResult", "bashExecution"].includes(String(raw.role))) {
     return;
   }
-  return message(raw, includeFileChange);
+  return message(raw, includeFinalDetails);
 }
 
 const safeLabel = z.string().trim().min(1).max(120).refine(noControlChars);
@@ -330,14 +340,28 @@ export function browserEvent(value: WireObject): WireObject | undefined {
     case "message_update":
     case "message_end": {
       const visible = transcriptMessage(value.message, value.type === "message_end");
+      // The execution events already carry progress. Don't let a non-final
+      // tool message supersede an admitted execution-end receipt by call ID.
+      if (value.type !== "message_end" && visible?.role === "toolResult" && visible.toolName === genuiToolName) return;
       return visible && { type: value.type, message: visible };
     }
     case "tool_execution_start":
     case "tool_execution_update":
     case "tool_execution_end": {
       const result = record(value.result ?? value.partialResult);
+      const projected = result.content === undefined ? undefined : message(result, false);
+      if (projected && value.type === "tool_execution_end" && value.result != null && value.toolName === genuiToolName &&
+          value.isError === false && value.partial !== true && value.truncated !== true && !value.errorMessage &&
+          (result.role === undefined || result.role === "toolResult") &&
+          (result.toolName === undefined || result.toolName === value.toolName) &&
+          (result.toolCallId === undefined || result.toolCallId === value.toolCallId) &&
+          (result.isError === undefined || result.isError === false)) {
+        // The live RPC attributes bare tool output on the event envelope.
+        const genui = genuiResult({ ...result, role: "toolResult", toolName: value.toolName, toolCallId: value.toolCallId, isError: false });
+        if (genui) projected.genui = genui;
+      }
       return { ...pick(value, ["type", "toolName", "toolCallId", "args", "isError"]),
-        ...(result.content === undefined ? {} : { result: message(result, false) }) };
+        ...(projected === undefined ? {} : { result: projected }) };
     }
     case "extension_ui_request": {
       if (value.method === "notify") {

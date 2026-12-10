@@ -26,8 +26,10 @@ test.skipIf(!node)("a managed launch reloads the TUI file from the same profile 
   const entry = join(root, "server.js");
   const service = new URL("../packaging/npm/service.js", import.meta.url).href;
   const manifest = join(cwd, "ACP manifest.json");
+  const selectedLauncher = join(cwd, "staged Native.mjs");
   const env = { ...process.env, OMO_WEB_DATA: data, OMO_WEB_HOST: "0.0.0.0", OMO_WEB_ORIGIN: "https://old.invalid",
-    OMO_WEB_PASSWORD_FILE: join(root, "old-password"), OMO_WEB_PORT: "4317", OMO_EXTERNAL_SUBAGENTS_MANIFEST: "ACP manifest.json" };
+    OMO_WEB_PASSWORD_FILE: join(root, "old-password"), OMO_WEB_PORT: "4317", OMO_WEB_BIN: "omo",
+    OMO_EXTERNAL_SUBAGENTS_MANIFEST: "ACP manifest.json" };
   const source = `import { serviceCommand } from ${JSON.stringify(service)};
     import { snapshotService } from ${JSON.stringify(service)};
     const payload = await snapshotService();
@@ -36,15 +38,17 @@ test.skipIf(!node)("a managed launch reloads the TUI file from the same profile 
   try {
     await Promise.all([mkdir(dirname(config), { recursive: true, mode: 0o700 }), mkdir(cwd)]);
     for (const [revision, host] of [["first", "127.0.0.1"], ["second", "::1"]]) {
-      await writeFile(config, JSON.stringify({ OMO_WEB_HOST: host, OMO_WEB_PASSWORD_FILE: null, httpsEnabled: "0" }), { mode: 0o600 });
+      const overrides = revision === "second" ? { OMO_WEB_BIN: selectedLauncher, OMO_EXTERNAL_SUBAGENTS_MANIFEST: join(cwd, "other manifest.json") } : {};
+      await writeFile(config, JSON.stringify({ OMO_WEB_HOST: host, OMO_WEB_PASSWORD_FILE: null, httpsEnabled: "0", ...overrides }), { mode: 0o600 });
       await writeFile(entry, `import {writeFileSync} from 'node:fs';
         writeFileSync(${JSON.stringify(runLog)}, JSON.stringify({revision:${JSON.stringify(revision)}, cwd:process.cwd(), host:process.env.OMO_WEB_HOST,
         origin:process.env.OMO_WEB_ORIGIN??null,password:process.env.OMO_WEB_PASSWORD_FILE??null, data:process.env.OMO_WEB_DATA,
-        manifest: process.env.OMO_EXTERNAL_SUBAGENTS_MANIFEST}));`);
+        manifest: process.env.OMO_EXTERNAL_SUBAGENTS_MANIFEST, native: process.env.OMO_WEB_BIN}));`);
       const proc = Bun.spawn([node, "--input-type=module", "-e", source], { cwd, env, stdout: "ignore", stderr: "pipe", timeout: 12_000 });
       const [code, error] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
       expect(code, error).toBe(0);
-      expect(JSON.parse(await readFile(runLog, "utf8"))).toEqual({ revision, cwd, host, origin: null, password: null, data, manifest });
+      expect(JSON.parse(await readFile(runLog, "utf8"))).toEqual({ revision, cwd, host, origin: null, password: null, data,
+        manifest: overrides.OMO_EXTERNAL_SUBAGENTS_MANIFEST ?? manifest, native: overrides.OMO_WEB_BIN ?? env.OMO_WEB_BIN });
     }
   } finally { await rm(root, { recursive: true, force: true }); }
 });

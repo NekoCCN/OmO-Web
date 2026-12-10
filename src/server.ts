@@ -41,6 +41,7 @@ export type AppSettings = {
   readonly cliAgentDir?: string;
   readonly webEnv?: Readonly<NodeJS.ProcessEnv>;
   readonly sendFile?: boolean;
+  readonly renderGenui?: boolean;
   readonly terminalObserver?: boolean;
 };
 
@@ -262,6 +263,14 @@ export async function startApp(settings: AppSettings) {
   const extensions: string[] = [];
   if (extensionPath) extensions.push("--extension", extensionPath);
   if (observerPath) extensions.push("--extension", observerPath);
+  if (settings.renderGenui) {
+    const extension = new URL("../native/web-genui.mjs", import.meta.url);
+    const schema = new URL("../native/web-genui-schema.mjs", import.meta.url);
+    if (!(await Bun.file(extension).exists()) || !(await Bun.file(schema).exists())) {
+      throw new WebError(500, "missing_extension", "缺少 GenUI 扩展。");
+    }
+    extensions.push("--extension", fileURLToPath(extension));
+  }
   const prepared = await settings.prepareEngine?.(root);
   for (const path of prepared?.paths ?? []) extensions.push("--extension", path);
   const sendFile = extensionPath

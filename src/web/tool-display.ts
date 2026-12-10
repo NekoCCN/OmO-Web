@@ -9,9 +9,13 @@ import { createToolScene, toolOutputLabels } from "./tool-scenes.ts";
 import { recapTool, toolGlyphs } from "./tool-semantics.ts";
 import type { ToolRecap } from "./tool-semantics.ts";
 import type { TranscriptEntry } from "./transcript.ts";
+import { genuiToolName, hasGenuiFallback, isGenuiCallId, parseGenuiSurface } from "./genui-schema.ts";
+import { renderGenui } from "./genui.ts";
+import type { GenuiSelection } from "./genui.ts";
 
 export type ToolTrace = {
   readonly id: string; readonly name: string; readonly args?: unknown; readonly output?: unknown;
+  readonly genui?: unknown;
   readonly afterMessage?: string | null;
   readonly stage: "running" | "done" | "error";
 };
@@ -80,8 +84,10 @@ export class ToolDisplay {
   private fileRawArgs: unknown;
   private group?: ToolGroupView;
   private attachment?: HTMLAnchorElement;
+  private genui?: HTMLElement;
+  private genuiKey?: string;
 
-  constructor(private readonly renderOutputPart: RenderOutputPart) {
+  constructor(private readonly renderOutputPart: RenderOutputPart, private readonly selectGenui?: GenuiSelection) {
     const summary = el("summary", "tool-summary");
     const chevron = el("span", "tool-chevron");
     chevron.setAttribute("aria-hidden", "true");
@@ -142,6 +148,19 @@ export class ToolDisplay {
     card.append(emblem, renderToolCard(projection));
     this.node.append(card);
     this.card = card;
+  }
+
+  private updateGenui(raw: unknown, sessionId: string | undefined, callId: string | undefined): void {
+    const surface = sessionId && parseGenuiSurface(raw);
+    const key = surface ? JSON.stringify([sessionId, callId, surface]) : undefined;
+    if (this.genuiKey === key) return;
+    this.genuiKey = key;
+    this.genui?.remove();
+    this.genui = undefined;
+    if (!surface || !sessionId) return;
+    const select = this.selectGenui;
+    this.genui = renderGenui(surface, select && (selection => select(sessionId, selection)));
+    this.node.append(this.genui);
   }
 
   update(call?: Wire, trace?: ToolTrace, result?: Wire, sessionId?: string): void {
@@ -208,6 +227,12 @@ export class ToolDisplay {
     notice(this.preview, preview);
     notice(this.name, kind === "unknown" || name.toLowerCase() === label.toLowerCase() ? "" : name);
     this.identity.hidden = this.name.hidden;
+    const genui = name === genuiToolName && isGenuiCallId(callId) && state === "success" && !clipped(call) &&
+      (!call || call.type === "toolCall") && (!trace || (trace.id === callId && trace.name === name && trace.stage !== "error")) &&
+      hasGenuiFallback(output) && (result
+        ? attributed && result.isError === false && !result.errorMessage ? result.genui : undefined
+        : trace?.stage === "done" ? trace.genui : undefined);
+    this.updateGenui(genui, sessionId, callId);
 
     const inputChanged = kindChanged || this.lastArgs !== args || this.lastName !== name;
     if (inputChanged || this.lastOutput !== output) this.updateCard(recap, output);

@@ -8,6 +8,8 @@ const files = [
   ["LICENSE", "LICENSE"],
   ...webAssetPaths.map(path => [path, path] as const),
   ["dist/server.js", "dist/server.js"],
+  ["native/web-genui.mjs", "native/web-genui.mjs"],
+  ["native/web-genui-schema.mjs", "native/web-genui-schema.mjs"],
   ["native/web-send-file.mjs", "native/web-send-file.mjs"],
   ["native/web-terminal-observer.mjs", "native/web-terminal-observer.mjs"],
   ["public/licenses/teenyicons.txt", "public/licenses/teenyicons.txt"],

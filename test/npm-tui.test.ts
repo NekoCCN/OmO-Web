@@ -56,6 +56,9 @@ async function terminalFixture(
           allow: process.env.OMO_WEB_ALLOW_UNAUTHENTICATED,
           host: process.env.OMO_WEB_HOST, passwordFile: process.env.OMO_WEB_PASSWORD_FILE,
           nativeScript: process.env.OMO_WEB_NATIVE_SCRIPT,
+          ...(process.env.OMO_EXTERNAL_SUBAGENTS_MANIFEST ? {
+            native: process.env.OMO_WEB_BIN, manifest: process.env.OMO_EXTERNAL_SUBAGENTS_MANIFEST,
+          } : {}),
         }),
       });
       console.log("OmO Web: " + server.url.href);
@@ -264,6 +267,41 @@ test.skipIf(!supported || process.platform !== "linux")("PTY leaves an existing 
     Bun.serve({ hostname: process.env.OMO_WEB_HOST, port: Number(process.env.OMO_WEB_PORT), fetch: () => new Response() });
     throw new Error("Fixture unexpectedly bound the existing listener's port");
   ` });
+});
+
+test.skipIf(!supported)("the launcher saves the CLI runtime and ACP manifest and uses both at next start", async () => {
+  await terminalFixture(98, 29, false, async view => {
+    const launcherFile = join(view.workspace, "staged Native.mjs");
+    const manifest = join(view.workspace, "ACP manifest.json");
+    await Promise.all([writeFile(launcherFile, "export {};"), writeFile(manifest, '{"version":1,"roles":{}}')]);
+    const down = (count: number) => "\x1b[B".repeat(count);
+    await view.after(/> Start web/u);
+    let mark = view.mark();
+    view.keys(down(5) + "\r");
+    await view.after(/> Choose OmO launcher/u, mark);
+    mark = view.mark();
+    view.keys("\r");
+    await view.after(/Use the same script or executable as the CLI/u, mark);
+    mark = view.mark();
+    view.keys("\x15" + launcherFile + "\r");
+    await view.after(/Saved\. Applies on the next start/u, mark);
+    mark = view.mark();
+    view.keys(down(1) + "\r");
+    await view.after(/Use the same file as the CLI/u, mark);
+    mark = view.mark();
+    view.keys("\x15" + manifest + "\r");
+    await view.after(/Saved\. Applies on the next start/u, mark);
+    mark = view.mark();
+    view.keys(down(1) + "\r");
+    await view.after(/> Start web/u, mark);
+    mark = view.mark();
+    view.keys("\r");
+    const [, url] = await view.after(/(http:\/\/127\.0\.0\.1:\d+\/)/u, mark);
+    const response = await fetch(url);
+    expect(await response.json()).toMatchObject({ native: launcherFile, manifest });
+    view.keys("q");
+    expect(await view.exited).toBe(0);
+  });
 });
 
 test.skipIf(!supported || process.platform !== "linux")("Windows entry dispatch passes an absolute Native script to the foreground launchers", async () => {

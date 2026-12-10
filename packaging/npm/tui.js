@@ -227,7 +227,13 @@ export async function startTui({ entry, version }) {
   const menus = {
     idle: [[cliTr("启动 Web", "Start web"), requestStart], [directoriesLabel, editWorkspaces],
       [cliTr("访问设置", "Access settings"), () => go("settings")],
-      [cliTr("后台服务", "Background service"), openServices], quitAction],
+      [cliTr("后台服务", "Background service"), openServices], quitAction,
+      [cliTr("Native 运行时", "Native runtime"), () => go("runtime")]],
+    runtime: [
+      [cliTr("选择 OmO 启动器", "Choose OmO launcher"), () => editNativePath("OMO_WEB_BIN")],
+      [cliTr("选择 ACP 清单", "Choose ACP manifest"), () => editNativePath("OMO_EXTERNAL_SUBAGENTS_MANIFEST")],
+      backAction,
+    ],
     services: managedServices ? [
       [cliTr("状态", "Status"), () => manageService("status")],
       [cliTr("注册并启动", "Register and start"), () => manageService("register")],
@@ -255,6 +261,7 @@ export async function startTui({ entry, version }) {
       : stopped ? cliTr("已停止", "Stopped") : cliTr("待机", "Idle"), "36"],
     settings: [() => cliTr("访问设置", "Access settings"), "36;1"],
     networks: [() => cliTr("监听地址", "Listen address"), "36;1"],
+    runtime: [() => cliTr("Native 运行时", "Native runtime"), "36;1"],
     services: [() => cliTr("后台服务", "Background service"), "36;1"],
     removeService: [() => cliTr("注销后台服务？", "Unregister background service?"), "33;1"],
     confirming: [() => cliTr("确认远程访问", "Confirm remote access"), "33;1"],
@@ -586,6 +593,37 @@ export async function startTui({ entry, version }) {
       hint: cliTr(`用 "${delimiter}" 分隔路径，留空使用启动目录。`,
         `Separate paths with "${delimiter}". Empty uses the launch directory.`),
       submit: applyWorkspaces,
+    };
+    notice = "";
+  }
+
+  function editNativePath(key) {
+    const manifest = key === "OMO_EXTERNAL_SUBAGENTS_MANIFEST";
+    const text = env[key] ?? "";
+    draft = {
+      text, cursor: text.length,
+      title: manifest ? cliTr("ACP 清单", "ACP manifest") : cliTr("OmO 启动器", "OmO launcher"),
+      hint: manifest ? cliTr("选择 CLI 使用的清单文件。留空由启动器决定。", "Use the same file as the CLI. Leave blank to let the launcher decide.")
+        : cliTr("选择 CLI 使用的启动脚本或程序。留空使用 PATH 中的 omo。", "Use the same script or executable as the CLI. Leave blank to use omo on PATH."),
+      submit(value) {
+        const path = value.trim() ? resolve(cwd, value.trim()) : null;
+        if (path) {
+          try {
+            if (!statSync(path, { throwIfNoEntry: false })?.isFile()) {
+              notice = cliTr("找不到文件。", "File not found.");
+              return;
+            }
+          } catch (error) {
+            if (!(error instanceof Error)) throw error;
+            notice = cliTr("无法读取文件。", "Could not read the file.");
+            return;
+          }
+        }
+        runSetting(async () => {
+          await settings.save({ [key]: path });
+          draft = undefined;
+        });
+      },
     };
     notice = "";
   }

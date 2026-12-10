@@ -1,5 +1,9 @@
 # 在 OmO Web 使用 Extra OmO Extension
 
+ACP 入口不集中：在「运行详情 → 能力 → ACP 后端」查看后端、模型、预检和默认值；在「子代理 → 子代理路由」给原生角色或分类选择 ACP 后端、模型和 Thinking。新配置在下次 Native 启动后生效。模型目录中的「插入草稿」不会发送消息，也不会改主会话模型。运行详情的请求模型和生效模型来自各自的 Native 回执，未报告时不会推断。
+
+如果 CLI 通过自定义启动器准备 ACP，而 Web 的后端列表显示未载入清单，在 `omo-web tui` 的「Native 运行时」中选择和 CLI 相同的启动器；如果 CLI 需要外部提供清单，也选择同一份清单文件。TUI 前台和已注册的后台服务下次启动会读取这两个选项，不需重新注册。非交互 `omo-web serve` 用 `OMO_WEB_BIN` 和 `OMO_EXTERNAL_SUBAGENTS_MANIFEST`；普通 Native 也能加载管理扩展，但仅有清单不等于具备 CLI 的 ACP 派发运行时。
+
 打开 Web 会话后，可以直接在对应页面管理 Extra：
 
 - **侧栏 → 提示词库**：管理提示词。
