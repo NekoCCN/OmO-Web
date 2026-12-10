@@ -8,6 +8,7 @@ async function mount(width = 390, theme = "light") {
   const targets = new Map(["agents", "categories"].map((section, index) => [section, {
     kind: "native", section, name: "reviewer", status: "ready", primary: "native/default", description: "Review changes",
     acpBackendEnabled: true, acpBinding: { backend: index ? "external-category" : "external-fixture", model: null },
+    dag: { source: "acp", model: "acp", backend: index ? "external-category" : "external-fixture" },
   }]));
   const [entry] = (await Bun.build({ entrypoints: ["./src/web/acp-native.ts"], target: "browser" })).outputs;
   if (!entry) throw new Error("Missing ACP browser entry");
@@ -29,6 +30,11 @@ async function mount(width = 390, theme = "light") {
           const response = await fetch(path, { method:'POST', body:JSON.stringify(body), signal });
           return response.json();
         },
+        async readOptions(path, signal) {
+          calls.push({ path, signal, body: { surface: 'options' } });
+          if (window.holdOptions) { window.holdOptions = false; return new Promise(resolve => window.replyOptions = resolve); }
+          return { models: [{ provider: 'native', id: 'vendor/override', name: 'Native override' }] };
+        },
         onAccepted: (surface, id) => accepted.push([surface, id]),
       });
       const inspector = document.querySelector('#details-dialog');
@@ -47,10 +53,22 @@ async function mount(width = 390, theme = "light") {
     "/api/sessions/:id/acp": { async POST(request) {
       const { surface, input } = await request.json();
       if (request.params.id === "unsupported") return Response.json({ ok: false, code: "unsupported" });
-      if (request.params.id === "unconfigured") return Response.json({ ok: true, result: { manifestConfigured: false, agents: [] } });
+      if (request.params.id === "unconfigured" && surface === "backends") return Response.json({ ok: true, result: { manifestConfigured: false, agents: [] } });
       if (surface === "routes") {
-        if (request.params.id !== "native-routes") return Response.json({ ok: true, result: { routes: [] } });
+        if (request.params.id === "unconfigured" || request.params.id === "mixed") return Response.json({ ok: true, result: { routes: [
+          { kind: "native", section: "categories", name: "ordinary", status: "ready", primary: "native/ordinary",
+            dag: { source: "native", model: "route" } },
+          { kind: "native", section: "agents", name: "custom", primary: "native/custom", dag: { source: "native", model: "native" } },
+          ...(request.params.id === "mixed" ? [{ kind: "external", name: "external-fixture",
+            dag: { source: "acp", model: "acp", backend: "external-fixture" } }] : []),
+        ] } });
         const { action, kind, section, name, field, value, confirm } = input;
+        if (action === "list" && kind === undefined) return Response.json({ ok: true, result: { routes: [
+          ...["external-fixture", ...(request.params.id === "native-routes" ? ["external-category"] : [])].map(role => ({
+            kind: "external", name: role, dag: { source: "acp", model: "acp", backend: role },
+          })), ...(request.params.id === "native-routes" ? targets.values() : []),
+        ] } });
+        if (request.params.id !== "native-routes") return Response.json({ ok: true, result: { routes: [] } });
         if (action === "list") return Response.json({ ok: true, result: { routes: [...targets.values(), {
           kind: "native", section: "categories", name: "disabled-example", status: "disabled",
           acpBinding: { backend: "external-category", model: null }, acpBackendEnabled: true,
@@ -119,12 +137,37 @@ async function mount(width = 390, theme = "light") {
   } catch (error) { await dispose(); throw error; }
 }
 
+browserTest("Agents keeps both route settings visible independently of ACP availability and the editor", async () => {
+  await using fixture = await mount(320);
+  const { run, wait, capture, browser } = fixture;
+  const ledger = "document.querySelector('.acp-route-ledger')";
+  await run("openTab('agents','unconfigured')");
+  await wait(`${ledger}?.innerText.includes('native/ordinary')`);
+  await wait("document.querySelector('#acp-agent-directory').innerText.includes('No ACP manifest')");
+  expect(await run(`${ledger}.innerText`)).toContain("Not bound");
+  await run("openTab('agents','native-routes')");
+  await wait(`${ledger}?.innerText.includes('external-category')`);
+  expect(await run(`${ledger}.innerText`)).toContain("native/default");
+  await capture("agents-ledger");
+  await run("const opener = document.querySelector('#subagent-route-settings'); opener.focus(); opener.click()");
+  await wait("control('New route')");
+  expect(await run(`${ledger}.getClientRects().length && document.querySelector('#acp-agent-directory').getClientRects().length`)).toBe(1);
+  expect(await run("document.activeElement.closest('#subagent-route-editor') !== null")).toBe(true);
+  expect(await run(`(() => { const scroller = document.querySelector('#details-scroll').getBoundingClientRect();
+    const focus = document.activeElement.getBoundingClientRect(); return focus.top >= scroller.top && focus.bottom <= scroller.bottom; })()`)).toBe(true);
+  await browser.press("Escape");
+  expect(await run("document.activeElement.id")).toBe("subagent-route-settings");
+  expect(await run(`(() => { const scroller = document.querySelector('#details-scroll').getBoundingClientRect();
+    const focus = document.activeElement.getBoundingClientRect(); return focus.top >= scroller.top && focus.bottom <= scroller.bottom; })()`)).toBe(true);
+  expect(await run("document.querySelector('#subagent-route-settings').getAttribute('aria-expanded')")).toBe("false");
+});
+
 browserTest("Agents opens the roster and only dispatches the selected raw model after explicit confirmation", async () => {
   await using fixture = await mount();
   const { run, wait, capture } = fixture;
   await run("openTab('agents')");
   await wait("control('Run')");
-  expect(await run("calls.map(c => [c.path,c.body])")).toEqual([["/api/sessions/session%3Aa/acp", { surface: "backends", input: { action: "list" } }]]);
+  expect(await run("calls.filter(c => c.body.surface === 'backends').map(c => [c.path,c.body])")).toEqual([["/api/sessions/session%3Aa/acp", { surface: "backends", input: { action: "list" } }]]);
   expect(await run("[...document.querySelectorAll('#acp-agent-directory li')].map(row => row.innerText.replace(/\\s+/g,' '))"))
     .toEqual([expect.stringContaining("Enabled"), expect.stringContaining("Disabled"), expect.stringContaining("Not registered")]);
   await capture("agents");
@@ -142,7 +185,7 @@ browserTest("Agents opens the roster and only dispatches the selected raw model 
   ]);
   expect(await run("[accepted,document.querySelector('#prompt').value]")).toEqual([[['agent', 'session:a']], "Original conversation draft"]);
   await run("document.querySelector('#subagent-route-settings').click()");
-  await wait("document.querySelector('#subagent-route-panel').textContent.includes('No native routes reported')");
+  await wait("document.querySelector('#subagent-route-editor').textContent.includes('No native routes reported')");
   expect(await run("calls.at(-1).body")).toEqual({ surface: "routes", input: { action: "list", kind: "native" } });
   await capture("routes");
   await run("openTab('tools'); document.querySelector('#acp-settings').click()");
@@ -169,12 +212,51 @@ browserTest("DAG validates dependencies, sends per-node selection, and does not 
   await run("control('Confirm start').click()");
   await wait("document.querySelector('#dag-acp-panel').innerText.includes('Native rejected')");
   expect(await run("calls.filter(c=>c.body.surface==='dag').map(c=>c.body.input)")).toEqual([{ name: "Audit", requestId: expect.any(String), nodes: [
-    { id: "node-1", role: "external-fixture", prompt: "Inspect", dependsOn: [] },
-    { id: "node-2", role: "external-fixture", model: "provider/precise", prompt: "Report", dependsOn: ["node-1"] },
+    { id: "node-1", source: "acp", kind: "agent", role: "external-fixture", prompt: "Inspect", dependsOn: [] },
+    { id: "node-2", source: "acp", kind: "agent", role: "external-fixture", model: "provider/precise", prompt: "Report", dependsOn: ["node-1"] },
   ] }]);
   await run("openTab('dag','reject','busy'); openTab('dag','reject')");
   expect(await run("[calls.filter(c=>c.body.surface==='dag').length,accepted.length,document.querySelector('#prompt').value]")).toEqual([1, 0, "Original conversation draft"]);
   await capture("dag-rejected");
+});
+
+browserTest("DAG reads options lazily, fences a stale model read and sends distinct Native and ACP nodes", async () => {
+  await using fixture = await mount(390, "dark");
+  const { run, wait, capture, browser } = fixture;
+  await run(`window.setField = (id, value) => { const control = document.getElementById(id); control.value=value;
+    control.dispatchEvent(new Event('change',{bubbles:true})); }; openTab('dag','unconfigured')`);
+  expect(await run("calls.length")).toBe(0);
+  await run("document.querySelector('#dag-acp-models').click()");
+  await wait("document.querySelector('#acp-dag-role-1 option[value=\"categories:ordinary\"]')");
+  await run("setField('acp-dag-role-1','categories:ordinary')");
+  expect(await run("document.querySelector('#dag-acp-panel').innerText")).toContain("native/ordinary");
+  expect(await run("calls.some(c => c.body.surface === 'options' || c.body.surface === 'backends')")).toBe(false);
+  await run("window.holdOptions = true; setField('acp-dag-role-1','agents:custom')");
+  await wait("window.replyOptions");
+  await run(`openTab('dag','mixed'); document.querySelector('#dag-acp-models').focus(); document.querySelector('#dag-acp-models').click();
+    replyOptions({models:[{provider:'stale',id:'should-not-appear'}]});`);
+  expect(await run("calls.find(c => c.body.surface === 'options').signal.aborted")).toBe(true);
+  await wait("document.querySelector('#acp-dag-role-1 option[value=\"agents:custom\"]')");
+  expect(await run("document.activeElement.id")).toBe("acp-dag-name");
+  await run(`setField('acp-dag-name','Mixed DAG'); setField('acp-dag-role-1','agents:custom'); control('Add node').click();
+    setField('acp-dag-role-2','external-fixture'); setField('acp-dag-prompt-1','Check locally'); setField('acp-dag-prompt-2','Review via ACP');`);
+  await wait(`document.querySelector('#acp-dag-model-1-native option[value="native/vendor/override"]') &&
+    document.querySelector('#acp-dag-model-2 option[value="provider/precise"]')`);
+  expect(await run("!!document.querySelector('#acp-dag-model-1-native option[value^=stale]')")).toBe(false);
+  await run(`setField('acp-dag-model-1-native','native/vendor/override'); setField('acp-dag-model-2','provider/precise');
+    document.querySelector('#acp-dag-dep-2-1').click()`);
+  await capture("dag-mixed-editor");
+  await run("control('Review DAG').click()");
+  expect(await run("document.activeElement.textContent")).toBe("Cancel");
+  await browser.press("Escape");
+  expect(await run("document.activeElement.textContent")).toBe("Review DAG");
+  expect(await run("calls.filter(c => c.body.surface === 'dag').length")).toBe(0);
+  await run("control('Review DAG').click(); control('Confirm start').click()");
+  await wait("accepted.length === 1");
+  expect(await run("calls.at(-1).body.input.nodes")).toEqual([
+    { id: "node-1", source: "native", kind: "agent", role: "custom", model: "native/vendor/override", prompt: "Check locally", dependsOn: [] },
+    { id: "node-2", source: "acp", kind: "agent", role: "external-fixture", model: "provider/precise", prompt: "Review via ACP", dependsOn: ["node-1"] },
+  ]);
 });
 
 browserTest("unsupported model discovery still permits an explicitly confirmed adapter default", async () => {
@@ -191,7 +273,7 @@ browserTest("unsupported model discovery still permits an explicitly confirmed a
   await run("control('Review DAG').click(); control('Confirm start').click()");
   await wait("accepted.length === 1");
   expect(await run("[calls.at(-1).body.input.nodes,accepted,document.querySelector('#prompt').value]")).toEqual([
-    [{ id: "node-1", role: "external-fixture", prompt: "Check the default", dependsOn: [] }], [["dag", "adapter-default"]], "Original conversation draft",
+    [{ id: "node-1", source: "acp", kind: "agent", role: "external-fixture", prompt: "Check the default", dependsOn: [] }], [["dag", "adapter-default"]], "Original conversation draft",
   ]);
   await capture("dag-accepted");
 });
@@ -280,8 +362,8 @@ browserTest("Agents and DAG distinguish equal-named bound routes and use the sel
   await wait("accepted.length === 2");
   expect(await run("[calls.at(-1).body, document.querySelector('#prompt').value]")).toEqual([
     { surface: "dag", input: { name: "Route parity", requestId: expect.any(String), nodes: [
-      { id: "node-1", kind: "agent", role: "reviewer", model: "provider/precise", prompt: "Inspect", dependsOn: [] },
-      { id: "node-2", kind: "category", role: "reviewer", model: "category/precise", prompt: "Report", dependsOn: ["node-1"] },
+      { id: "node-1", source: "acp", kind: "agent", role: "reviewer", model: "provider/precise", prompt: "Inspect", dependsOn: [] },
+      { id: "node-2", source: "acp", kind: "category", role: "reviewer", model: "category/precise", prompt: "Report", dependsOn: ["node-1"] },
     ] } }, "Original conversation draft",
   ]);
 });

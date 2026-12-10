@@ -4,6 +4,8 @@ const assets: Readonly<Record<string, string>> = {
   "/login.css": "public/login.css",
   "/styles.css": "public/styles.css",
   "/workbench.css": "public/workbench.css",
+  "/context-controls.css": "public/context-controls.css",
+  "/acp-placement.css": "public/acp-placement.css",
   "/tool-ledger.css": "public/tool-ledger.css",
   "/dag-graph.css": "public/dag-graph.css",
   "/agent-journal.css": "public/agent-journal.css",

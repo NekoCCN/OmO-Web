@@ -1,7 +1,7 @@
 // allow: SIZE_OK — contextual inspector lifecycles and the two dispatch forms share one bounded ACP transport.
 import { newClientMessageId, sessionPath } from "./api.ts";
 import { catalogue, createAcpBackends, manifestRows, type AcpAvailability, type AcpBackend } from "./acp-backends.ts";
-import { createAcpRoutes, groupName, routeFrom, routeKey } from "./acp-routes.ts";
+import { createAcpRouteLedger, createAcpRoutes, dagCapability, groupName, nativeModel, routeFrom, routeKey } from "./acp-routes.ts";
 import { button, byId, el, field, notice, object, option, str, type Wire } from "./dom.ts";
 import { tr } from "./locale.ts";
 
@@ -16,14 +16,17 @@ export type AcpContext = {
 };
 export type AcpMountOptions = {
   readonly request: (path: string, body: { readonly surface: Surface; readonly input: Wire }, signal: AbortSignal) => Promise<Wire>;
+  readonly readOptions?: (path: string, signal: AbortSignal) => Promise<Wire>;
   readonly onAccepted?: (surface: Dispatch, sessionId: string) => void;
 };
 type Region = { open?(): void; sync(): void; close(): void };
-type Binding = { context: AcpContext; readonly lifetime: AbortController; directory?: Region; disclosure?: Region };
+type Binding = { context: AcpContext; readonly lifetime: AbortController; directory?: Region;
+  routes?: ReturnType<typeof createAcpRouteLedger>; disclosure?: Region };
 type Port = {
   live(): boolean;
   availability(): AcpAvailability;
   request(surface: "backends" | "routes", input: Wire, signal: AbortSignal): Promise<Wire>;
+  readOptions(signal: AbortSignal): Promise<Wire>;
   pendingRoute(key: string): boolean;
   dispatch(surface: Dispatch, input: Wire): Promise<void>;
 };
@@ -41,6 +44,7 @@ const errors = new Map([
   ["session_busy", availabilityText.busy],
   ["unknown_role", tr("角色已不可用。", "This role is no longer available.")],
   ["unknown_route", tr("路由已不可用。", "This route is no longer available.")],
+  ["model_override_unsupported", tr("此路由只能继承模型。", "This route can only inherit its model.")],
   ["incompatible_route", tr("此路由不能通过 ACP 运行。", "This route cannot run through ACP.")],
   ["route_pending_restart", tr("绑定将在下次启动 OmO 后生效。", "The binding applies when OmO next starts.")],
   ["route_exists", tr("路由已存在。", "This route already exists.")],
@@ -98,6 +102,12 @@ export function mountAcpNative(options: AcpMountOptions) {
   const box = (id: string) => byId(id, HTMLElement);
   const btn = (id: string) => byId(id, HTMLButtonElement);
   const agents = box("acp-agent-directory"), routes = box("subagent-route-panel"), routeTrigger = btn("subagent-route-settings");
+  const ledger = el("div", "acp-route-overview stack stack--tight"), editor = el("div");
+  editor.id = "subagent-route-editor";
+  editor.hidden = true;
+  routes.hidden = false;
+  routes.append(ledger, editor);
+  routeTrigger.setAttribute("aria-controls", editor.id);
   const dag = box("dag-acp-panel"), dagTrigger = btn("dag-acp-models");
   const backends = box("acp-backend-panel"), backendTrigger = btn("acp-settings");
   const sections = { agents: box("subagent-extra"), dag: box("dag-acp-actions"), tools: box("acp-capability") };
@@ -128,6 +138,12 @@ export function mountAcpNative(options: AcpMountOptions) {
       }
     }
     return { live, availability, request, pendingRoute: (key: string) => pendingRoutes.get(binding.context.viewKey)?.has(key) === true,
+      async readOptions(signal: AbortSignal) {
+        const reader = options.readOptions;
+        if (!reader || availability() !== "ready") throw new AcpFailure("session_unavailable");
+        const read = AbortSignal.any([branch, signal, AbortSignal.timeout(deadline)]);
+        return abortable(read, () => reader(`${sessionPath(binding.context.sessionId)}/options`, read));
+      },
       async dispatch(surface: Dispatch, input: Wire) {
         if ((await request(surface, input)).accepted !== true) throw new AcpFailure("");
       },
@@ -137,38 +153,58 @@ export function mountAcpNative(options: AcpMountOptions) {
   function toggle(tab: AcpTab, trigger: HTMLButtonElement, host: HTMLElement) {
     const binding = active;
     if (!binding || binding.context.tab !== tab) return;
-    if (binding.disclosure) { binding.disclosure.close(); binding.disclosure = undefined; return; }
+    if (binding.disclosure) {
+      binding.disclosure.close(); binding.disclosure = undefined;
+      trigger.focus({ preventScroll: true });
+      trigger.scrollIntoView({ block: "nearest" });
+      return;
+    }
     const lifetime = new AbortController(), api = port(binding, lifetime.signal);
     const onAccepted = (surface: Dispatch) => options.onAccepted?.(surface, binding.context.sessionId);
-    const controller: Region = tab === "dag" ? dagRegion(host, api, onAccepted)
-      : tab === "agents" ? createAcpRoutes(host, { ...api, onBindingChanged: route => {
-        const key = binding.context.viewKey, routes = pendingRoutes.get(key) ?? new Set<string>();
-        routes.add(routeKey(route));
-        pendingRoutes.set(key, routes);
+    const controller: Region = tab === "dag" ? dagRegion(host, api, onAccepted, () => document.activeElement === trigger)
+      : tab === "agents" ? createAcpRoutes(host, { ...api, onRouteChanged: (route, changed) => {
+        if (changed) {
+          const key = binding.context.viewKey, pending = pendingRoutes.get(key) ?? new Set<string>();
+          pending.add(routeKey(route));
+          pendingRoutes.set(key, pending);
+          binding.directory?.sync();
+        }
+        binding.routes?.update(route);
       } }) : createAcpBackends(host, api);
     binding.disclosure = { sync: controller.sync, close() {
       lifetime.abort(); controller.close(); host.hidden = true; trigger.setAttribute("aria-expanded", "false");
-      if (tab === "agents") {
-        agents.hidden = false;
-        if (active === binding) binding.directory?.sync();
-      }
     } };
     host.hidden = false;
-    if (tab === "agents") agents.hidden = true;
     trigger.setAttribute("aria-expanded", "true");
     controller.open?.();
     controller.sync();
   }
 
-  for (const [tab, trigger, host] of [["agents", routeTrigger, routes], ["dag", dagTrigger, dag], ["tools", backendTrigger, backends]] as const) {
+  for (const [tab, trigger, host] of [["agents", routeTrigger, editor], ["dag", dagTrigger, dag], ["tools", backendTrigger, backends]] as const) {
     trigger.addEventListener("click", () => toggle(tab, trigger, host), { signal: listeners.signal });
   }
+  editor.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.isComposing || editor.hidden) return;
+    const input = event.target;
+    if (input instanceof HTMLInputElement && input.type === "search" && input.value) {
+      input.value = "";
+      input.dispatchEvent(new Event("input"));
+    } else toggle("agents", routeTrigger, editor);
+    event.preventDefault();
+    event.stopPropagation();
+  }, { signal: listeners.signal });
+  dag.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.isComposing || dag.hidden) return;
+    event.preventDefault();
+    event.stopPropagation();
+    toggle("dag", dagTrigger, dag);
+  }, { signal: listeners.signal });
 
   function clear() {
     const previous = active;
     active = undefined;
     if (previous) {
-      previous.lifetime.abort(); previous.directory?.close(); previous.disclosure?.close();
+      previous.lifetime.abort(); previous.directory?.close(); previous.routes?.close(); previous.disclosure?.close();
       sections[previous.context.tab].hidden = true;
     }
   }
@@ -183,14 +219,14 @@ export function mountAcpNative(options: AcpMountOptions) {
         const binding: Binding = active = { context, lifetime: new AbortController() };
         sections[context.tab].hidden = false;
         if (context.tab === "agents") {
-          const heading = box("acp-agent-heading");
-          heading.textContent = tr("ACP 代理与路由", "ACP agents and routes");
-          heading.dataset.en = "ACP agents and routes";
           routeTrigger.hidden = false;
-          binding.directory = agentsRegion(agents, port(binding), surface => options.onAccepted?.(surface, context.sessionId));
+          const api = port(binding);
+          binding.routes = createAcpRouteLedger(ledger, api);
+          binding.directory = agentsRegion(agents, api, surface => options.onAccepted?.(surface, context.sessionId));
         }
       }
       active.context = context;
+      active.routes?.sync();
       active.directory?.sync();
       active.disclosure?.sync();
     },
@@ -201,6 +237,10 @@ export function mountAcpNative(options: AcpMountOptions) {
 type NativeRoute = ReturnType<typeof routeFrom>;
 type RunTarget = { readonly key: string; readonly role: string; readonly backend: string; readonly label: string; readonly defaultModel?: string;
   readonly native?: NativeRoute; readonly kind?: "agent" | "category" };
+type DagKind = "agent" | "category";
+type DagTarget = { readonly source: "acp"; readonly kind: DagKind } & RunTarget |
+  { readonly source: "native"; readonly key: string; readonly role: string; readonly label: string; readonly kind: DagKind;
+    readonly model: "route" | "native"; readonly route: NativeRoute };
 type Roster = { readonly backends: readonly AcpBackend[]; readonly routes: readonly NativeRoute[] };
 
 function nativeTargets({ backends, routes }: Roster, api: Port): readonly RunTarget[] {
@@ -279,6 +319,30 @@ function directory(host: HTMLElement, api: Port, render: (rows: Roster, content:
   }, close() { controller.abort(); region?.close(); host.replaceChildren(); } };
 }
 
+function dagTargets(value: readonly unknown[], api: Port) {
+  const targets = new Map<string, DagTarget>();
+  for (const entry of value) {
+    const row = object(entry), capability = dagCapability(row.dag);
+    if (!capability) continue;
+    if (row.kind === "external") {
+      if (capability.source !== "acp" || row.name !== capability.backend) continue;
+      const role = capability.backend;
+      targets.set(role, { source: "acp", key: role, role, label: role, backend: role, kind: "agent" });
+      continue;
+    }
+    const route = routeFrom(row), key = routeKey(route);
+    if (api.pendingRoute(key)) continue;
+    const kind = route.section === "agents" ? "agent" : "category";
+    const role = route.name, label = `${role} · ${groupName(route)}`;
+    if (capability.source === "native" && !route.binding) targets.set(key, { ...capability, key, role, label, kind, route });
+    if (capability.source === "acp" && route.binding?.backend === capability.backend) {
+      targets.set(key, { source: "acp", key, role, label, kind, native: route, backend: capability.backend,
+        defaultModel: route.binding.model ?? undefined });
+    }
+  }
+  return targets;
+}
+
 function modelField(api: Port, id: string) {
   const select = el("select"), message = status(), wrap = el("div", "stack stack--tight");
   select.id = id;
@@ -290,7 +354,8 @@ function modelField(api: Port, id: string) {
     read?.abort();
     ready = false;
     target = next;
-    const defaultLabel = next?.defaultModel ? tr(`${next.defaultModel} · 已绑定`, `${next.defaultModel} · Bound default`) : adapterDefault;
+    const defaultLabel = !next ? tr("先选择路由", "Choose a route first")
+      : next.defaultModel ? tr(`${next.defaultModel} · 已绑定`, `${next.defaultModel} · Bound default`) : adapterDefault;
     select.replaceChildren(option(defaultLabel, ""));
     select.disabled = true;
     retry.hidden = true;
@@ -345,22 +410,96 @@ function modelField(api: Port, id: string) {
   }, close: () => read?.abort(), get ready() { return ready; } };
 }
 
-type DagNode = ReturnType<typeof dispatchSelection> & { readonly id: string; readonly prompt: string; readonly dependsOn: readonly string[] };
+type DagNode = { readonly id: string; readonly source: DagTarget["source"]; readonly kind: DagKind; readonly role: string;
+  readonly model?: string; readonly prompt: string; readonly dependsOn: readonly string[] };
 type Submission = { readonly input: Wire; readonly lines: readonly string[] };
 const modelText = (model: string | undefined) => model || adapterDefault;
+const dagSourceText = { native: tr("原生", "Native"), acp: "ACP" };
+
+function dagModel(api: Port, id: string) {
+  const wrap = el("div", "acp-dag-model"), acp = modelField(api, id);
+  const select = el("select"), title = el("span", "acp-dag-model-label", tr("模型", "Model"));
+  const value = el("p", "acp-dag-model-value break"), message = status();
+  const retry = button(tr("重试读取模型", "Retry models"), () => read(), "small");
+  select.id = `${id}-native`;
+  select.dir = "ltr";
+  const fieldLabel = field(title.textContent ?? "", select);
+  const native = el("div", "stack stack--tight");
+  native.append(title, value, fieldLabel, message, retry);
+  wrap.append(native, acp.wrap);
+  let target: DagTarget | undefined, loading: AbortController | undefined;
+  let deferred = false;
+
+  function read() {
+    if (target?.source !== "native" || target.model !== "native" || loading || api.availability() !== "ready") return;
+    deferred = false;
+    const request = loading = new AbortController();
+    report(message, tr("正在读取模型…", "Loading models…"));
+    retry.hidden = true;
+    void api.readOptions(request.signal).then(data => {
+      if (!api.live() || request.signal.aborted) return;
+      if (!Array.isArray(data.models)) throw new AcpFailure("model_unavailable");
+      const models = new Map<string, string>();
+      for (const entry of data.models) {
+        const row = object(entry), provider = str(row.provider), model = str(row.id);
+        if (provider && model) models.set(`${provider}/${model}`, str(row.name));
+      }
+      for (const [id, name] of models) select.append(option(name && name !== id ? `${name} · ${id}` : id, id));
+      report(message, models.size ? "" : tr("未报告可选模型。", "No selectable models reported."));
+    }).catch(() => {
+      if (!api.live() || request.signal.aborted) return;
+      report(message, tr("无法读取模型，仍可继承。", "Could not load models. Inheritance is available."), "error");
+      retry.hidden = false;
+    }).finally(() => { if (loading === request) loading = undefined; });
+  }
+
+  function load(next?: DagTarget) {
+    target = next;
+    loading?.abort();
+    loading = undefined;
+    deferred = false;
+    report(message);
+    retry.hidden = true;
+    const external = next?.source === "acp";
+    native.hidden = external;
+    acp.wrap.hidden = !external;
+    acp.load(external ? next : undefined);
+    const nativeTarget = next?.source === "native" ? next : undefined;
+    const custom = nativeTarget?.model === "native";
+    title.hidden = value.hidden = custom;
+    fieldLabel.hidden = !custom;
+    value.textContent = nativeTarget ? tr(`${nativeModel(nativeTarget.route)} · 路由继承`, `${nativeModel(nativeTarget.route)} · Inherited from route`)
+      : tr("先选择路由", "Choose a route first");
+    if (custom) {
+      select.replaceChildren(option(tr(`继承 · ${nativeModel(nativeTarget.route)}`, `Inherit · ${nativeModel(nativeTarget.route)}`), ""));
+      deferred = true;
+      read();
+    }
+  }
+  return { wrap, load, sync() { if (deferred) read(); acp.sync(); }, close() { loading?.abort(); acp.close(); },
+    get ready() { return target?.source === "native" || target?.source === "acp" && acp.ready; },
+    get value() { return target?.source === "acp" ? acp.select.value : target?.model === "native" ? select.value : ""; },
+  };
+}
 
 function launchForm(host: HTMLElement, api: Port, surface: Dispatch, completed: (surface: Dispatch) => void,
-  controls: readonly HTMLElement[], collect: () => Submission | string): Region {
+  controls: readonly HTMLElement[], collect: () => Submission | string, secondary?: HTMLButtonElement): Region {
   const form = el("form", "stack acp-launch"), body = el("fieldset", "stack stack--tight acp-fields");
   const review = el("button", "button button--primary", surface === "agent" ? tr("检查任务", "Review run") : tr("检查 DAG", "Review DAG"));
   review.type = "submit";
   const feedback = status(), confirmation = el("aside", "acp-confirm stack stack--tight");
-  confirmation.setAttribute("aria-label", tr("确认 ACP 执行", "Confirm ACP execution"));
+  confirmation.setAttribute("aria-label", surface === "dag" ? tr("确认 DAG", "Confirm DAG") : tr("确认 ACP 执行", "Confirm ACP execution"));
   confirmation.hidden = true;
-  body.append(...controls, review);
+  body.append(...controls);
+  if (secondary) {
+    const actions = el("div", "row row--between acp-dag-actions");
+    actions.append(secondary, review);
+    body.append(actions);
+  } else body.append(review);
   form.append(feedback, body, confirmation);
   host.append(form);
   let submit: Submission | undefined, pending = false, uncertain = false, accepted = false, closed = false;
+  let lastDag: { readonly definition: string; readonly id: string } | undefined;
   const live = () => !closed && api.live() && host.contains(form);
   const actionReady = () => live() && !pending && api.availability() === "ready";
   const sync = () => {
@@ -386,9 +525,13 @@ function launchForm(host: HTMLElement, api: Port, surface: Dispatch, completed: 
     dismiss(false);
     report(feedback, tr("正在提交…", "Submitting…"));
     try {
-      await api.dispatch(surface, { ...input, requestId: newClientMessageId() });
+      const definition = surface === "dag" ? JSON.stringify(input) : undefined;
+      const requestId = definition !== undefined && lastDag?.definition === definition ? lastDag.id : newClientMessageId();
+      if (definition !== undefined) lastDag = { definition, id: requestId };
+      await api.dispatch(surface, { ...input, requestId });
       if (!live()) return;
       accepted = true;
+      lastDag = undefined;
       report(feedback, tr("Native 已接受。", "Accepted by Native."), "success");
     } catch (error) {
       if (!live()) return;
@@ -524,17 +667,47 @@ function cycle(nodes: readonly DagNode[]): boolean {
   return nodes.some(node => walk(node.id));
 }
 
-function dagRegion(host: HTMLElement, api: Port, completed: (surface: Dispatch) => void): Region {
-  return directory(host, api, (rows, root) => {
-    const targets = new Map([...rows.backends.filter(canRun).map(externalTarget), ...nativeTargets(rows, api)].map(row => [row.key, row]));
-    if (!targets.size) { root.append(el("p", "small muted", tr("没有可运行的 ACP 路由。", "No runnable ACP routes."))); return; }
+function dagRegion(host: HTMLElement, api: Port, completed: (surface: Dispatch) => void, focusName: () => boolean): Region {
+  const controller = new AbortController(), availability = status(), feedback = status();
+  const root = el("div", "acp-region-body");
+  const retry = button(tr("重试", "Retry"), () => void load(), "small");
+  retry.hidden = true;
+  host.replaceChildren(availability, feedback, retry, root);
+  let phase: "initial" | "pending" | "loaded" | "failed" = "initial", form: Region | undefined;
+
+  async function load() {
+    if (phase === "pending" || api.availability() !== "ready") return;
+    phase = "pending";
+    const retryFocused = document.activeElement === retry;
+    retry.hidden = true;
+    report(feedback, tr("正在读取 DAG 路由…", "Loading DAG routes…"));
+    try {
+      const data = await api.request("routes", { action: "list" }, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!Array.isArray(data.routes)) throw new AcpFailure("native_routes_unavailable");
+      const targets = dagTargets(data.routes, api);
+      phase = "loaded";
+      report(feedback, data.truncated === true ? tr("仅显示部分 DAG 路由。", "Only some DAG routes are shown.")
+        : targets.size ? "" : tr("没有可运行的 DAG 路由。", "No runnable DAG routes."));
+      if (targets.size) form = build(targets, retryFocused || focusName());
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      phase = "failed";
+      report(feedback, error instanceof AcpFailure && error.code ? error.message :
+        tr("无法读取 DAG 路由。", "Could not load DAG routes."), "error");
+      retry.hidden = false;
+      if (retryFocused && document.activeElement === document.body) retry.focus({ preventScroll: true });
+    }
+  }
+
+  function build(targets: ReadonlyMap<string, DagTarget>, focus: boolean): Region {
     const name = el("input"), nodes = el("div", "stack acp-dag-nodes");
     name.id = "acp-dag-name"; name.maxLength = maxName;
     let count = 0;
     type NodeForm = { index: number; remove: HTMLButtonElement; role: HTMLSelectElement; prompt: HTMLTextAreaElement;
-      model: ReturnType<typeof modelField>; dependencies: HTMLElement; selected: Set<number> };
+      model: ReturnType<typeof dagModel>; dependencies: HTMLElement; selected: Set<number> };
     const state: NodeForm[] = [];
-    const add = button(tr("添加节点", "Add node"), () => append(true), "small");
+    const add = button(tr("添加节点", "Add node"), () => append(true), "button--quiet small");
     function refresh() {
       add.disabled = state.length >= maxNodes;
       for (const item of state) {
@@ -555,10 +728,25 @@ function dagRegion(host: HTMLElement, api: Port, completed: (surface: Dispatch) 
       if (!api.live() || state.length >= maxNodes) return;
       const index = ++count, node = el("fieldset", "acp-dag-node stack stack--tight"), role = el("select");
       role.id = `acp-dag-role-${index}`; role.dir = "ltr";
-      role.append(option(tr("选择路由", "Choose a route"), ""), ...[...targets.values()].map(row => option(row.label, row.key)));
-      const model = modelField(api, `acp-dag-model-${index}`), prompt = promptField(`acp-dag-prompt-${index}`);
+      role.append(option(tr("选择路由", "Choose a route"), ""));
+      for (const source of ["native", "acp"] as const) {
+        const group = el("optgroup");
+        group.label = dagSourceText[source];
+        for (const row of targets.values()) if (row.source === source) group.append(option(row.label, row.key));
+        if (group.childElementCount) role.append(group);
+      }
+      const model = dagModel(api, `acp-dag-model-${index}`), prompt = promptField(`acp-dag-prompt-${index}`);
+      prompt.rows = 2;
       const dependencies = el("fieldset", "acp-dependencies row"), selected = new Set<number>();
-      role.addEventListener("change", () => model.load(targets.get(role.value)));
+      const source = el("span", "acp-dag-source");
+      source.hidden = true;
+      role.addEventListener("change", () => {
+        const target = targets.get(role.value);
+        notice(source, target ? dagSourceText[target.source] : "");
+        if (target) node.dataset.source = target.source;
+        else delete node.dataset.source;
+        model.load(target);
+      });
       model.load();
       const remove = button(tr("移除节点", "Remove node"), () => {
         if (!api.live() || !nodes.contains(node) || state.length === 1) return;
@@ -567,24 +755,30 @@ function dagRegion(host: HTMLElement, api: Port, completed: (surface: Dispatch) 
         refresh(); add.focus({ preventScroll: true });
       }, "button--quiet small");
       const item = { index, remove, role, prompt, model, dependencies, selected };
-      node.append(el("legend", "acp-node-title", tr(`节点 ${index}`, `Node ${index}`)), field(tr("路由", "Route"), role), model.wrap,
-        field(tr("任务", "Task"), prompt), dependencies, remove);
+      const legend = el("legend", "acp-node-title", tr(`节点 ${index}`, `Node ${index}`)), choices = el("div", "acp-dag-choices");
+      const actions = el("div", "row row--between acp-dag-node-actions");
+      legend.append(source);
+      choices.append(field(tr("路由", "Route"), role), model.wrap);
+      actions.append(dependencies, remove);
+      node.append(legend, choices, field(tr("任务", "Task"), prompt), actions);
       state.push(item); nodes.append(node); refresh();
       if (focus) role.focus();
     }
     append();
-    const form = launchForm(root, api, "dag", completed, [field(tr("DAG 名称", "DAG name"), name), nodes, add], () => {
+    const form = launchForm(root, api, "dag", completed, [field(tr("DAG 名称", "DAG name"), name), nodes], () => {
       const title = name.value.trim();
       if (!title || title.length > maxName || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(title)) return tr("输入有效的 DAG 名称。", "Enter a valid DAG name.");
       const graph: DagNode[] = [], summaries: string[] = [];
       for (const item of state) {
-        const target = targets.get(item.role.value), model = item.model.select.value, prompt = item.prompt.value.trim();
+        const target = targets.get(item.role.value), model = item.model.value, prompt = item.prompt.value.trim();
         if (!target || !item.model.ready || !validPrompt(prompt)) {
           return tr(`节点 ${item.index}：选择已就绪的路由与模型，并填写任务。`, `Node ${item.index}: select a ready route and model, and enter a task.`);
         }
         const id = `node-${item.index}`, dependsOn = [...item.selected].map(index => `node-${index}`);
-        graph.push({ id, ...dispatchSelection(target, model), prompt, dependsOn });
-        summaries.push(`${id} · ${target.label} · ${modelText(model || target.defaultModel)}${dependsOn.length ? ` ← ${dependsOn.join(", ")}` : ""}`);
+        const { source, kind, role } = target;
+        graph.push({ id, source, kind, role, ...(model ? { model } : {}), prompt, dependsOn });
+        const chosenModel = model || (source === "native" ? nativeModel(target.route) : modelText(target.defaultModel));
+        summaries.push(`${id} · ${dagSourceText[source]} · ${target.label} · ${chosenModel}${dependsOn.length ? ` ← ${dependsOn.join(", ")}` : ""}`);
       }
       if (cycle(graph)) return tr("依赖不能形成环。", "Dependencies contain a cycle.");
       const input = { name: title, nodes: graph };
@@ -593,8 +787,18 @@ function dagRegion(host: HTMLElement, api: Port, completed: (surface: Dispatch) 
         return tr("DAG 内容过长，请缩短任务说明。", "DAG is too large. Shorten the node prompts.");
       }
       return { input, lines: [title, ...summaries] };
-    });
+    }, add);
+    if (focus) {
+      name.focus({ preventScroll: true });
+      name.scrollIntoView({ block: "nearest" });
+    }
     return { sync() { for (const item of state) item.model.sync(); form.sync(); },
       close() { for (const item of state) item.model.close(); form.close(); } };
-  });
+  }
+  return { sync() {
+    notice(availability, availabilityText[api.availability()]);
+    retry.setAttribute("aria-disabled", String(api.availability() !== "ready"));
+    if (phase === "initial" && api.availability() === "ready") void load();
+    form?.sync();
+  }, close() { controller.abort(); form?.close(); host.replaceChildren(); } };
 }

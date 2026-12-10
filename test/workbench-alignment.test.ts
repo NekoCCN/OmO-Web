@@ -24,6 +24,7 @@ async function workbench(width: number, height: number, run: (browser: Bun.WebVi
       "/": () => new Response(Bun.file("public/index.html")),
       "/styles.css": () => new Response(Bun.file("public/styles.css")),
       "/workbench.css": () => new Response(Bun.file("public/workbench.css")),
+      "/context-controls.css": () => new Response(Bun.file("public/context-controls.css")),
       "/tool-ledger.css": () => new Response(Bun.file("public/tool-ledger.css")),
       "/dag-graph.css": () => new Response(Bun.file("public/dag-graph.css")),
       "/agent-journal.css": () => new Response(Bun.file("public/agent-journal.css")),
@@ -290,10 +291,26 @@ for (const [width, height] of [[320, 420], [390, 420], [390, 844]] as const) {
       await captureAlignment(browser, `conversation-${width}x${height}`);
       await tap("#details-button");
       await visible(browser, "#runtime-metrics .metric-highlights");
+      await visible(browser, "#runtime-context-controls:not([hidden]) .context-gauge rect[width]");
       await captureAlignment(browser, `inspector-${width}x${height}`);
-      expect(await browser.evaluate(`Array.from(document.querySelectorAll(".metric-tile meter"), meter =>
-        [meter.closest(".metric-tile").dataset.tone, Math.round(meter.value * 10000), meter.inert])`))
-        .toEqual([["context", 2711, true], ["cache", 6400, true]]);
+      expect(await browser.evaluate(`(() => {
+        const context = document.querySelector("#runtime-context-controls");
+        const meter = context.querySelector("meter");
+        const gauge = context.querySelector(".context-gauge");
+        const fill = gauge.querySelector("rect");
+        const cache = document.querySelector('[data-tone="cache"] meter');
+        return {
+          context: [meter.value, meter.min, meter.max, meter.tabIndex, meter.getAttribute("aria-label")],
+          artwork: [fill.width.baseVal.value, gauge.viewBox.baseVal.width, gauge.getAttribute("aria-hidden")],
+          cache: [cache.value, cache.max, cache.inert],
+          fits: context.scrollWidth <= context.clientWidth,
+        };
+      })()`)).toEqual({
+        context: [27.109, 0, 100, -1, "原生上下文使用率"],
+        artwork: [Math.fround(27.109), 100, "true"],
+        cache: [0.64, 1, true],
+        fits: true,
+      });
       const measure = () => browser.evaluate<{ header: number; rows: number; touch: boolean; fits: boolean }>(`(() => {
         const pane = document.querySelector("#details-dialog").getBoundingClientRect();
         const scroller = document.querySelector("#details-scroll").getBoundingClientRect();
@@ -584,20 +601,33 @@ browserTest("overview distinguishes measured zero from missing data and disclose
   await workbench(390, 844, async browser => {
     await browser.click("#details-button");
     await visible(browser, "#runtime-metrics .metric-tile");
-    const read = () => browser.evaluate<{ tiles: Record<string, string>; exact: boolean; missing: string }>(`(() => {
+    await visible(browser, "#runtime-context-controls:not([hidden]) .context-gauge rect[width]");
+    const read = () => browser.evaluate(`(() => {
       const panel = document.querySelector("#runtime-metrics");
       const tiles = Object.fromEntries([...panel.querySelectorAll(".metric-tile")].map(tile =>
         [tile.dataset.tone, tile.querySelector("dd [aria-hidden=true]")?.textContent ?? tile.querySelector("dd").innerText.trim()]));
-      return { tiles, exact: panel.innerText.includes("34,700"), missing: panel.querySelector('[data-tone="tools"] dd').textContent };
+      const context = panel.querySelector(".context-usage");
+      const disclosure = panel.querySelector(".metric-breakdown");
+      return {
+        tiles,
+        context: [context.querySelector(".context-percent").innerText, ...Array.from(context.querySelectorAll("dd"), value => value.innerText)],
+        contextCopies: panel.innerText.split("34,700").length - 1,
+        missing: panel.querySelector('[data-tone="tools"] dd').textContent,
+        telemetry: disclosure.innerText.includes("缓存累计命中率") ?
+          disclosure.querySelector('[data-metric="cache:缓存累计命中率"]').innerText : null,
+      };
     })()`);
-    const collapsed = await read();
-    expect(collapsed).toEqual({
-      tiles: { context: "27.11%", cache: "64%", tools: "—", cost: "US$0.00" },
-      exact: false, missing: expect.stringContaining("尚无数据"),
-    });
+    const overview = {
+      tiles: { cache: "64%", tools: "—", cost: "US$0.00" },
+      context: ["27.11%", "34,700", "128,000"], contextCopies: 1, missing: expect.stringContaining("尚无数据"),
+    };
+    expect(await read()).toEqual({ ...overview, telemetry: null });
     await browser.evaluate(`document.querySelector(".metric-breakdown summary").focus()`);
     await browser.press("Enter");
-    expect((await read()).exact).toBe(true);
+    expect(await read()).toEqual({ ...overview, telemetry: "64%" });
+    expect(await browser.evaluate(`document.activeElement.matches(".metric-breakdown[open] summary:focus-visible")`)).toBe(true);
+    await browser.press("Enter");
+    expect(await read()).toEqual({ ...overview, telemetry: null });
   });
 });
 

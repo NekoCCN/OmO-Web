@@ -1,0 +1,86 @@
+/* Route and model placement inside the existing inspector. */
+#subagent-extra { gap: var(--s2); }
+#subagent-extra > .subpanel {
+  min-inline-size: 0;
+  padding: var(--s3);
+  border: var(--stroke) solid var(--line);
+  border-radius: var(--r2);
+  background: var(--surface);
+}
+
+#subagent-route-panel { container-type: inline-size; }
+.acp-route-ledger { list-style: none; padding: 0; }
+.acp-route-ledger__row {
+  display: grid;
+  padding-block: var(--s1);
+  border-block-start: var(--stroke) solid var(--line);
+}
+.acp-route-ledger__identity { align-items: baseline; }
+.acp-route-ledger__identity strong { color: var(--ink); font-size: var(--small); }
+.acp-route-ledger__toggle { justify-self: start; color: var(--accent); }
+.acp-route-models { display: grid; gap: 0 var(--s2); }
+.acp-route-model {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 var(--s1);
+  min-inline-size: 0;
+  font-size: var(--caption);
+}
+.acp-route-model dt { color: var(--muted); font-weight: 650; }
+.acp-route-model dd { min-inline-size: 0; }
+.acp-route-model--empty, .acp-route-meta { color: var(--muted); }
+.acp-route-model--bound :is(dt, dd:first-of-type) { color: var(--accent); }
+.acp-route-model--bound .acp-route-meta { flex-basis: 100%; }
+@container (min-width: 19rem) {
+  .acp-route-models { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+#subagent-route-editor:not([hidden]) {
+  margin-block-start: var(--s3);
+  padding-block-start: var(--s3);
+  border-block-start: var(--stroke) solid var(--line);
+}
+#subagent-route-editor .acp-routes__editor { border: 0; padding-inline: 0; }
+
+#dag-acp-actions:has([aria-expanded="false"]) .button {
+  background: var(--accent-bg);
+  color: var(--accent-on);
+  border-color: var(--accent-bg);
+}
+#dag-acp-actions:has([aria-expanded="false"]) .button:hover {
+  background: color-mix(in srgb, var(--accent-bg), var(--accent-on) 10%);
+}
+#dag-acp-panel { gap: var(--s2); container-type: inline-size; }
+.acp-dag-nodes { gap: var(--s2); }
+.acp-dag-choices, .acp-dag-model { display: grid; min-inline-size: 0; gap: var(--s2); }
+.acp-dag-choices { align-items: start; }
+#dag-acp-panel :is(select, input:not([type="checkbox"]), textarea) { inline-size: 100%; }
+#dag-acp-panel select { padding-inline: var(--s2); font-size: var(--small); }
+.acp-dag-node-actions { align-items: end; }
+.acp-dag-node-actions:not(:has(.acp-dependencies:not([hidden]))) { display: none; }
+.acp-dag-source {
+  margin-inline-start: var(--s2);
+  padding: var(--s1) var(--s2);
+  border-radius: var(--pill);
+  background: var(--inset);
+  color: var(--ink);
+  font-size: var(--caption);
+}
+[data-source="acp"] .acp-dag-source { background: var(--accent-tint); color: var(--accent); }
+.acp-dag-model-label { color: var(--muted); font-size: var(--small); font-weight: 600; }
+.acp-dag-model > div > .acp-dag-model-label + .acp-dag-model-value { margin-block-start: calc(var(--s1) - var(--s2)); }
+.acp-dag-model-value {
+  display: grid;
+  align-items: center;
+  min-block-size: var(--touch);
+  padding: var(--s1) var(--s3);
+  color: var(--ink);
+  border-radius: var(--r1);
+  background: var(--inset);
+  font-size: var(--small);
+}
+.acp-dag-model :is(.button, .notice), #dag-acp-panel > .button { justify-self: start; }
+@container (min-width: 20rem) {
+  .acp-dag-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

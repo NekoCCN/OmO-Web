@@ -280,6 +280,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       if (cmd.name === "omo.web.acp") {
         if (mode === "acp-unsupported") { reply({}, "unknown_command"); break; }
+        if (data.surface === "dag") { reply({ ok: true, result: { accepted: true } }); break; }
         reply({ ok: true, result: { manifestConfigured: true, agents: [{ role: "external-fixture", enabled: true }],
           manifest: `/home/${secret}`, stderr: secret } });
         break;

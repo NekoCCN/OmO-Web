@@ -51,6 +51,8 @@
   </style>
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/workbench.css">
+  <link rel="stylesheet" href="/context-controls.css">
+  <link rel="stylesheet" href="/acp-placement.css">
   <link rel="stylesheet" href="/tool-ledger.css">
   <link rel="stylesheet" href="/dag-graph.css">
   <link rel="stylesheet" href="/agent-journal.css">
@@ -376,7 +378,9 @@
       <div id="details-scroll" class="details-scroll">
         <p id="details-error" class="notice error small" role="alert" hidden></p>
         <div id="details-body">
-          <div id="runtime-metrics" class="runtime-panel stack" role="tabpanel" aria-labelledby="runtime-open-overview" tabindex="0"></div>
+          <div id="runtime-metrics" class="runtime-panel stack" role="tabpanel" aria-labelledby="runtime-open-overview" tabindex="0">
+            <section id="runtime-context-controls" hidden></section>
+          </div>
           <div id="runtime-todo" class="runtime-panel stack" role="tabpanel" aria-labelledby="runtime-open-todo" tabindex="0" hidden>
             <details id="runtime-todo-history" class="metric-breakdown">
               <summary data-en="History · Read-only">历史 · 只读</summary>
@@ -405,21 +409,26 @@
         <div id="details-native-activity">
           <div id="runtime-background" class="runtime-panel stack" role="tabpanel" aria-labelledby="runtime-open-background" tabindex="0" hidden></div>
           <div id="runtime-subagent" class="runtime-panel stack" role="tabpanel" aria-labelledby="runtime-open-subagents" tabindex="0" hidden>
-            <section id="subagent-extra" class="subpanel stack stack--tight acp-context" aria-labelledby="acp-agent-heading" hidden>
-              <header class="row row--between">
-                <h3 id="acp-agent-heading" data-en="External agents">外部代理</h3>
-                <button type="button" class="button button--quiet small" id="subagent-route-settings" aria-controls="subagent-route-panel" aria-expanded="false" data-en="Routes" hidden>路由</button>
-              </header>
-              <div id="acp-agent-directory" class="stack stack--tight"></div>
-              <div id="subagent-route-panel" hidden></div>
-            </section>
+            <div id="subagent-extra" class="stack acp-context" hidden>
+              <section class="subpanel stack stack--tight" aria-labelledby="subagent-routes-heading">
+                <header class="row row--between">
+                  <h3 id="subagent-routes-heading" data-en="Roles and categories">角色与分类</h3>
+                  <button type="button" class="button button--quiet small" id="subagent-route-settings" aria-controls="subagent-route-panel" aria-expanded="false" data-en="Edit routes" hidden>编辑路由</button>
+                </header>
+                <div id="subagent-route-panel" hidden></div>
+              </section>
+              <section class="subpanel stack stack--tight" aria-labelledby="acp-agent-heading">
+                <h3 id="acp-agent-heading" data-en="ACP agents">ACP 代理</h3>
+                <div id="acp-agent-directory" class="stack stack--tight"></div>
+              </section>
+            </div>
             <div id="runtime-subagent-runs" class="runtime-panel stack"></div>
           </div>
           <div id="runtime-dag" class="runtime-panel stack" role="tabpanel" aria-labelledby="runtime-open-dag" tabindex="0" hidden>
             <div id="dag-acp-actions" class="row acp-context" hidden>
-              <button type="button" class="button" id="dag-acp-models" aria-controls="dag-acp-panel" aria-expanded="false" data-en="New ACP DAG">新建 ACP DAG</button>
+              <button type="button" class="button" id="dag-acp-models" aria-controls="dag-acp-panel" aria-expanded="false" data-en="New DAG">新建 DAG</button>
             </div>
-            <section id="dag-acp-panel" class="subpanel stack acp-context" aria-label="新建 ACP DAG" data-en-aria-label="New ACP DAG" hidden></section>
+            <section id="dag-acp-panel" class="subpanel stack acp-context" aria-label="新建 DAG" data-en-aria-label="New DAG" hidden></section>
             <div id="runtime-dag-current" class="runtime-panel stack"></div>
             <details id="runtime-dag-history" class="metric-breakdown">
               <summary data-en="History · Read-only">历史 · 只读</summary>
@@ -531,7 +540,6 @@
         <div id="session-extra" class="stack stack--tight" hidden>
           <div class="row extension-settings">
             <button type="button" class="button" id="session-mode-settings" aria-controls="extension-panel" aria-expanded="false" data-en="Session mode" hidden>会话模式</button>
-            <button type="button" class="button" id="auto-compaction-settings" aria-controls="extension-panel" aria-expanded="false" data-en="Auto-compaction threshold" hidden>自动压缩阈值</button>
           </div>
           <div id="session-extension-slot" class="extension-inline-slot"></div>
         </div>

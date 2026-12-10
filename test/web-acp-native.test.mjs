@@ -15,7 +15,7 @@ const dag = { requestId, name: "Local check", nodes: [
 const good = { ok: true, result: { accepted: true } };
 const fail = code => ({ ok: false, code });
 
-function rig({ execute, names = ["task", "workflow"], configured = true, staged = true, loaded = role,
+function rig({ execute, names = ["task", "workflow"], configured = true, staged = true, loaded = role, categories = ["worker"],
   token, sessionContext = {}, sessionKind = "interactive", mode = "rpc", argv = [] } = {}) {
   const handlers = new Map(), lifecycle = new Map(), calls = [], effects = [];
   const requestContext = { ownerId: "host-owner", disconnectSignal: new AbortController().signal,
@@ -25,7 +25,7 @@ function rig({ execute, names = ["task", "workflow"], configured = true, staged 
     on: (event, handler) => lifecycle.set(event, handler),
     rpc: { handle: (name, handler, opts) => handlers.set(name, { handler, opts }) },
     getAllTools: () => names.map(name => name !== "task" ? { name } : {
-      name, description: `- subagent_type invokes a loaded agent directly. Available agents: ${loaded}\n- category routes to the category worker.`,
+      name, description: `- subagent_type invokes a loaded agent directly. Available agents: ${loaded}\n- category routes to the category worker. Available categories:\n${categories.map(name => `  - ${name}`).join("\n")}`,
       parameters: { properties: { model: { description: staged ? "using an exact acp:<external-role>/<model-id> ref" : "a native model" } } },
     }),
     executeTool(name, params, options) {
@@ -47,7 +47,8 @@ function rig({ execute, names = ["task", "workflow"], configured = true, staged 
     process.argv = previousArgv;
     keys.forEach((key, i) => before[i] === undefined ? delete process.env[key] : process.env[key] = before[i]);
   }
-  const ctx = { cwd: "first", calls, mode, isIdle: () => true };
+  const ctx = { cwd: "first", calls, mode, isIdle: () => true,
+    modelRegistry: { getAvailable: () => [{ provider: "fixture", id: "native/v2" }] } };
   const start = (next = ctx) => lifecycle.get("session_start")({}, next);
   const close = () => lifecycle.get("session_shutdown")({}, ctx);
   const rpc = (surface, input, owner) => handlers.get("omo.web.acp").handler({ surface, input }, owner);
@@ -174,6 +175,68 @@ test("fixed tools dispatch exact selected model IDs and the same workflow reques
   expect(await rpc("dag", dag, requestContext)).toEqual(good);
   expect(effects).toEqual(["admit", ["task", { subagent_type: role, model: "acp:external-fixture/catalogue/v2", prompt: agent.prompt,
     run_in_background: true }], "admit", ["workflow", workflow], "admit", ["workflow", workflow]]);
+});
+
+test("stock Native runs inherited categories and exact custom agent models without a manifest", async () => {
+  const { rpc, start, ctx, effects, requestContext } = rig({ staged: false, loaded: "worker, explore", categories: ["regular"] });
+  ctx.noManifest = true;
+  ctx.agents = [];
+  ctx.routes = [
+    { kind: "native", section: "agents", name: "worker", status: "resolved", primary: "fixture/default" },
+    { kind: "native", section: "agents", name: "explore", status: "resolved", primary: "fixture/default" },
+    // Restrictions that only apply to ACP must not prevent an ordinary category.
+    { kind: "native", section: "categories", name: "regular", status: "resolved", primary: "fixture/default", acpIncompatibility: "Tools" },
+  ];
+  await start();
+  expect(await rpc("routes", { action: "list", kind: "native" })).toMatchObject({ ok: true, result: { routes: [
+    { name: "worker", primary: "fixture/default", dag: { source: "native", model: "native" } },
+    { name: "explore", dag: { source: "native", model: "route" } },
+    { name: "regular", dag: { source: "native", model: "route" } },
+  ] } });
+  const graph = { ...dag, nodes: [
+    { ...dag.nodes[0], role: "regular", kind: "category", source: "native" },
+    { ...dag.nodes[1], role: "worker", model: "fixture/native/v2", source: "native" },
+  ] };
+  expect(await rpc("dag", graph, requestContext)).toEqual(good);
+  expect(effects).toEqual(["admit", ["workflow", { action: "start", definition: { key: requestId, name: graph.name, nodes: [
+    { id: "read", category: "regular", prompt: dag.nodes[0].prompt, dependsOn: [] },
+    { id: "verify", subagent_type: "worker", model: "fixture/native/v2", prompt: dag.nodes[1].prompt, dependsOn: ["read"] },
+  ] } }]]);
+  effects.length = 0;
+  const [category, worker] = graph.nodes;
+  for (const [nodes, code] of [
+    [[{ ...category, model: worker.model }, worker], "model_override_unsupported"],
+    [[category, { ...worker, role: "explore" }], "model_override_unsupported"],
+    [[category, { ...worker, model: "fixture/not-present" }], "model_unavailable"],
+    [[{ ...category, role: "unknown" }, worker], "unknown_route"],
+    [[category, { ...worker, source: "automatic" }], "invalid_arguments"],
+    [[category, { ...worker, source: "acp" }], "manifest_unavailable"],
+  ]) expect(await rpc("dag", { ...graph, nodes }, requestContext)).toEqual(fail(code));
+  expect(effects).toEqual([]);
+});
+
+test("a mixed graph cannot switch a native or ACP node across saved or startup bindings", async () => {
+  const { rpc, start, ctx, effects, requestContext } = rig({ loaded: `${role}, worker` });
+  const ordinary = { kind: "native", section: "agents", name: "worker", status: "resolved" };
+  const bound = { ...ordinary, acpBinding: { backend: role, model: null }, acpBackendEnabled: true };
+  ctx.routes = [ordinary];
+  ctx.agents = [{ role, enabled: true }];
+  await start();
+  const graph = { ...dag, nodes: [{ ...dag.nodes[0], role: "worker", source: "native" }, { ...dag.nodes[1], source: "acp" }] };
+  expect(await rpc("dag", graph, requestContext)).toEqual(good);
+  effects.length = 0;
+  ctx.routes = [bound];
+  ctx.agents = [{ role, enabled: true, boundRoles: ["worker"] }];
+  expect(await rpc("dag", graph, requestContext)).toEqual(fail("route_pending_restart"));
+  const acpGraph = { ...graph, nodes: [{ ...graph.nodes[0], source: "acp" }, graph.nodes[1]] };
+  expect(await rpc("dag", acpGraph, requestContext)).toEqual(fail("route_pending_restart"));
+  await start();
+  expect(await rpc("dag", graph, requestContext)).toEqual(fail("incompatible_route"));
+  ctx.routes = [ordinary];
+  ctx.agents = [{ role, enabled: true }];
+  expect(await rpc("dag", graph, requestContext)).toEqual(fail("route_pending_restart"));
+  expect(await rpc("dag", acpGraph, requestContext)).toEqual(fail("route_pending_restart"));
+  expect(effects).toEqual([]);
 });
 
 test("bound agent and category dispatch use the exact backend model and reject pending bindings", async () => {

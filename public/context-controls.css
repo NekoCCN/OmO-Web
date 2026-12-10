@@ -1,0 +1,68 @@
+.context-controls { gap: var(--s3); }
+
+.context-usage {
+  padding: var(--s3);
+  border-radius: var(--r1);
+  background: linear-gradient(120deg, var(--material-tint), var(--accent-tint));
+}
+.context-percent {
+  color: var(--accent);
+  font-size: var(--h2);
+  font-weight: 700;
+}
+.context-usage:has(meter[hidden]) .context-percent {
+  color: var(--muted);
+  font-size: var(--small);
+  font-weight: 600;
+}
+.context-usage .context-gauge {
+  display: block;
+  inline-size: 100%;
+  block-size: var(--s2);
+  border: var(--stroke) solid var(--edge);
+  background: var(--surface);
+  border-radius: var(--pill);
+  overflow: hidden;
+}
+.context-usage .context-gauge rect { fill: var(--accent); }
+.context-usage:has(meter[hidden]) .context-gauge { visibility: hidden; }
+.context-readings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s3);
+}
+.context-readings > div { flex: 1 1 auto; min-inline-size: 0; }
+.context-readings dd { font-weight: 650; overflow-wrap: anywhere; }
+.context-composition { gap: var(--s1); }
+.context-composition .context-readings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.context-composition .context-readings > div { display: flex; flex-direction: column; }
+.context-composition dt { flex: 1; overflow-wrap: anywhere; }
+.context-compaction {
+  border-block-start: var(--stroke) solid var(--line);
+  padding-block-start: var(--s3);
+}
+.context-candidate {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--s2);
+}
+.context-candidate input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  background: var(--field-surface);
+}
+.context-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s2);
+}
+.context-controls .button { min-inline-size: var(--touch); padding-inline: var(--s2); overflow-wrap: anywhere; }
+.context-status:empty { display: none; }
+.context-compaction > button { justify-self: start; }
+.context-controls :is(input, button) { min-block-size: var(--touch); }
+
+@media (forced-colors: active) {
+  .context-usage { border: var(--stroke) solid CanvasText; }
+  .context-usage .context-gauge rect { fill: Highlight; }
+}

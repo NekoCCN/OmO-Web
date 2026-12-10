@@ -4,6 +4,7 @@ import { byId, button, el, errorText, fold, list, notice, num, object, option, s
 import type { Wire } from "./dom.ts";
 import { renderNativeActivity } from "./native-activity.ts";
 import { projectCacheRates, projectContextUsage } from "../runtime-metrics.ts";
+import type { ContextView } from "../runtime-metrics.ts";
 import { thinkingLabels } from "./session-sidebar.ts";
 import type { GenerationSpeed } from "../stream-speed.ts";
 import { tr, uiLocale } from "./locale.ts";
@@ -288,6 +289,35 @@ function activityContext(current: Wire, detail: Wire, stats: Wire) {
   return live;
 }
 
+export type OverviewContext = {
+  readonly usage: ContextView;
+  readonly userMessages?: number;
+  readonly assistantMessages?: number;
+  readonly toolCalls?: number;
+  readonly modelKey?: string;
+  readonly autoCompactionEnabled?: boolean;
+};
+
+export function projectOverviewContext(data: Wire | undefined, state: Wire): OverviewContext {
+  const stats = object(data?.stats);
+  const detailState = object(data?.state);
+  const settings = { ...detailState, ...state };
+  const model = object(settings.model);
+  const provider = str(model.provider), modelId = str(model.id);
+  const sessionCount = (value: unknown) => {
+    const n = num(value);
+    return n !== undefined && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+  };
+  return {
+    usage: activityContext(state, detailState, stats),
+    userMessages: sessionCount(stats.userMessages),
+    assistantMessages: sessionCount(stats.assistantMessages),
+    toolCalls: sessionCount(stats.toolCalls),
+    modelKey: provider && modelId ? `${provider}/${modelId}` : undefined,
+    autoCompactionEnabled: typeof settings.autoCompactionEnabled === "boolean" ? settings.autoCompactionEnabled : undefined,
+  };
+}
+
 function activity(data: Wire, state: Wire, speed?: GenerationSpeed): HTMLElement {
   const stats = object(data.stats);
   const detailState = object(data.state);
@@ -295,10 +325,6 @@ function activity(data: Wire, state: Wire, speed?: GenerationSpeed): HTMLElement
   const memory = object(data.sessionMemory);
   const model = object(settings.model);
   const tokens = object(stats.tokens ?? settings.usageTotals);
-  const context = activityContext(state, detailState, stats);
-  const contextTokens = context.status === "ok" ? format(context.tokens) : "";
-  const contextWindow = context.status === "ok" ? format(context.window) : "";
-  const contextPercent = context.status === "ok" ? format(context.percent) : "";
   const cache = projectCacheRates(settings.usageTotals);
   const latest = cache.status === "ok" ? cache.latest : undefined;
   const cumulative = cache.status === "ok" ? cache.cumulative : undefined;
@@ -313,13 +339,11 @@ function activity(data: Wire, state: Wire, speed?: GenerationSpeed): HTMLElement
   const kernelHeap = num(memory.kernelHeapBytes);
   const kernelCount = num(memory.kernelCount);
   const memoryKnown = mainHeap !== undefined || kernelHeap !== undefined || kernelCount !== undefined;
-  const contextText = contextPercent ? (contextTokens ? `${contextTokens} (${contextPercent}%)` : `${contextPercent}%`) : contextTokens;
   const cacheText = formatRate(latest);
   const toolCalls = format(stats.toolCalls);
   const costText = cost === undefined ? "" : dollars.format(cost);
   const highlights = el("dl", "metric-highlights numerical");
   for (const [tone, label, value] of [
-    ["context", tr("上下文已用", "Context used"), contextPercent ? `${contextPercent}%` : contextTokens ? tr(`${contextTokens} token`, `${contextTokens} tokens`) : ""],
     ["cache", tr("最新缓存命中率", "Latest cache hit rate"), cacheText],
     ["tools", tr("工具调用", "Tool calls"), toolCalls],
     ["cost", tr("估算费用", "Estimated cost"), costText],
@@ -330,8 +354,7 @@ function activity(data: Wire, state: Wire, speed?: GenerationSpeed): HTMLElement
     tile.dataset.metricValue = value;
     const reading = el("dd", value ? "" : "metric-unreported", value);
     if (!value) appendUnreported(reading);
-    const fraction = tone === "context" && context.status === "ok" && context.percent !== undefined
-      ? context.percent / 100 : tone === "cache" ? latest : undefined;
+    const fraction = tone === "cache" ? latest : undefined;
     if (fraction !== undefined) {
       const marker = el("meter", "metric-gauge");
       marker.value = Math.min(fraction, 1);
@@ -357,15 +380,10 @@ function activity(data: Wire, state: Wire, speed?: GenerationSpeed): HTMLElement
     [tr("最近流式 · Web 观测", "Latest streaming speed (Web)"), speed ? `${speed.tokensPerSecond < .01 ? `<${number.format(.01)}` : number.format(speed.tokensPerSecond)} token/s` : NOT_MEASURED],
   ], "settings"));
   const breakdown = overviewFold("metrics", tr("完整运行明细", "Full runtime details"),
-    metricGroup(tr("上下文与缓存", "Context and cache"), [
-      [tr("上下文已用（原生）", "Context used (native)"), contextText || NO_SIGNAL],
-      [tr("上下文窗口", "Context window"), contextWindow ? tr(`${contextWindow} token`, `${contextWindow} tokens`) : NO_SIGNAL],
+    metricGroup(tr("缓存", "Cache"), [
       [tr("缓存命中率（原生最新）", "Latest cache hit rate (native)"), cacheText || (cache.status === "ok" ? NO_NUMBER : NO_SIGNAL)],
       [tr("缓存累计命中率", "Cumulative cache hit rate"), formatRate(cumulative) || (cache.status === "ok" ? NO_NUMBER : NO_SIGNAL)],
-    ], "context"),
-    metricGroup(tr("其他设置", "Other settings"), [
-      [tr("自动压缩", "Auto-compaction"), bool(settings.autoCompactionEnabled) || NO_SIGNAL],
-    ], "other"),
+    ], "cache"),
     metricGroup(tr("流量与费用", "Usage and cost"), [
       [tr("用户消息", "User messages"), format(stats.userMessages)],
       [tr("助手消息", "Assistant messages"), format(stats.assistantMessages)],
@@ -488,28 +506,48 @@ export function createDetailsQueue(api: Api, path: string, visible: () => boolea
   } };
 }
 
-function commandPanel(options: Wire, controls: Controls): HTMLElement {
-  const commands = list(options.commands).map(object).filter(command => Boolean(str(command.invocation)));
+const dedicatedOverviewCommands = new Set(["/acp-model", "/subagent-model", "/mode", "/prompts", "/auto-compact"]);
+const overviewCommands = new WeakMap<HTMLElement, { panel: HTMLElement; key: string; controls: Controls }>();
+
+function commandPanel(commands: readonly (readonly [string, string])[], insertCommand: Controls["insertCommand"]): HTMLElement {
   const section = part(tr("可用命令", "Available commands"));
   if (!commands.length) {
     section.append(el("p", "muted small", tr("未读取到命令。", "No commands returned.")));
     return section;
   }
   const result = el("ul", "command-list");
-  for (const command of commands) {
-    const syntax = str(command.invocation);
-    const action = button(syntax, () => controls.insertCommand(syntax), "button--quiet path");
+  for (const [syntax, description] of commands) {
+    const action = button(syntax, () => insertCommand(syntax), "button--quiet path");
     action.title = tr("插入输入框，不发送", "Insert without sending");
     action.setAttribute("aria-label", tr(`插入命令：${syntax}`, `Insert command: ${syntax}`));
     action.dataset.overviewFocus = `command:${syntax}`;
     const item = el("li", "stack stack--tight");
     item.append(action);
-    if (str(command.description)) item.append(el("p", "small muted break", str(command.description)));
+    if (description) item.append(el("p", "small muted break", description));
     result.append(item);
   }
   section.append(overviewFold("commands", tr(`${number.format(commands.length)} 项 · 展开后可插入输入框`,
     `${number.format(commands.length)} ${commands.length === 1 ? "command" : "commands"} · Expand to insert`), result));
   return section;
+}
+
+function syncOverviewCommands(metrics: HTMLElement, queue: HTMLElement, options: Wire, controls: Controls): void {
+  const commands = list(options.commands).map(object).flatMap(command => {
+    const invocation = str(command.invocation);
+    return invocation && !dedicatedOverviewCommands.has(invocation) ? [[invocation, str(command.description)] as const] : [];
+  });
+  const key = JSON.stringify(commands);
+  const previous = overviewCommands.get(metrics);
+  if (previous?.key === key && previous.panel.parentElement === metrics) {
+    previous.controls = controls;
+    return;
+  }
+  const panel = commandPanel(commands, command => overviewCommands.get(metrics)?.controls.insertCommand(command));
+  const disclosure = panel.querySelector("details");
+  if (disclosure && previous?.panel.parentElement === metrics && previous.panel.querySelector("details")?.open) disclosure.open = true;
+  previous?.panel.remove();
+  queue.after(panel);
+  overviewCommands.set(metrics, { panel, key, controls });
 }
 
 const todoStatusText: Readonly<Record<string, string>> = {
@@ -680,19 +718,24 @@ export function refreshDetailsActivity(data: Wire, state: Wire, speed?: Generati
 
 export function renderDetails(data: Wire, state: Wire, options: Wire, controls: Controls, tree: HTMLElement, queue: HTMLElement, speed?: GenerationSpeed): void {
   const metrics = byId("runtime-metrics", HTMLElement);
+  const contextControls = metrics.querySelector(":scope > #runtime-context-controls");
   const previous = metrics.querySelector(".runtime-metrics");
   const previousReadings = previous ? readMetricReadings(previous) : undefined;
   const focused = document.activeElement;
   const focusKey = focused instanceof HTMLElement && metrics.contains(focused) ? focused.dataset.overviewFocus : undefined;
-  const openedOverview = new Set([...metrics.querySelectorAll<HTMLDetailsElement>("details[open]")].map(node => node.dataset.overviewDisclosure));
-  for (const child of [...metrics.children]) if (child !== tree && child !== queue) child.remove();
-  if (queue.parentElement !== metrics) metrics.prepend(queue);
   const next = activity(data, state, speed);
-  metrics.prepend(next);
-  queue.after(commandPanel(options, controls));
-  metrics.querySelectorAll<HTMLDetailsElement>("details[data-overview-disclosure]").forEach(node => {
-    node.open = openedOverview.has(node.dataset.overviewDisclosure);
-  });
+  const breakdown = next.querySelector("details");
+  if (breakdown && previous?.querySelector("details")?.open) breakdown.open = true;
+  if (previous) previous.replaceWith(next);
+  else {
+    metrics.querySelector(":scope > p")?.remove();
+    metrics.prepend(next);
+  }
+  if (contextControls && next.nextElementSibling !== contextControls) contextControls.before(next);
+  const beforeQueue = contextControls ?? next;
+  if (beforeQueue.nextElementSibling !== queue) beforeQueue.after(queue);
+  syncOverviewCommands(metrics, queue, options, controls);
+  if (tree.parentElement !== metrics) metrics.append(tree);
   if (previousReadings) flashChangedMetrics(next, previousReadings);
   if (focusKey !== undefined && document.activeElement !== focused) {
     const target = metrics.querySelector<HTMLElement>(`[data-overview-focus="${CSS.escape(focusKey)}"]:not(:disabled)`);

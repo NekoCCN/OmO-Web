@@ -72,6 +72,23 @@ test("ACP reports unsupported hosts without command fallback", async () => {
   });
 });
 
+test("mixed DAG node sources survive HTTP and invalid native pins never reach RPC", async () => {
+  await withSession("acp-ready", async (post, log) => {
+    const nodes = [
+      { id: "a", source: "native", role: "worker", model: "native/id/with-slash", prompt: "Read fixture", dependsOn: [] },
+      { id: "b", source: "acp", kind: "category", role: "fixture", model: "bare", prompt: "Verify fixture", dependsOn: ["a"] },
+    ];
+    const request = { surface: "dag", input: { requestId: crypto.randomUUID(), name: "Mixed", nodes } };
+    for (const model of ["bare", "acp:external-fixture/catalogue", "native/id:high", "native//id"]) {
+      expect((await post({ ...request, input: { ...request.input, nodes: [{ ...nodes[0], model }, nodes[1]] } })).status).toBe(400);
+    }
+    expect((await post(request)).status).toBe(200);
+    const rows = (await readFile(log, "utf8")).trim().split("\n").map(row => JSON.parse(row));
+    expect(rows.filter(row => row.type === "extension_request")).toMatchObject([{ name: "omo.web.acp", data: request }]);
+    expect(rows.filter(row => row.type === "prompt" || row.type === "get_commands")).toEqual([]);
+  });
+});
+
 test("Extra mode reads use the owning Native RPC without routing through the command catalogue", async () => {
   await withSession("acp-ready", async (post, log) => {
     const request = { surface: "mode", input: {} };

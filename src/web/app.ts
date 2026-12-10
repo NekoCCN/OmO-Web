@@ -8,8 +8,9 @@ import { Transcript, liveReplyPhase, messageKey, roleOf } from "./transcript.ts"
 import type { ToolTrace, TranscriptEntry } from "./transcript.ts";
 import { readPage, readTranscriptStatus, TranscriptHistory } from "./transcript-history.ts";
 import type { TranscriptStatus } from "./transcript-history.ts";
-import { bindDetailsTabMarker, branchDialog, createDetailsLifecycle, createDetailsQueue, refreshDetailsActivity,
+import { bindDetailsTabMarker, branchDialog, createDetailsLifecycle, createDetailsQueue, projectOverviewContext, refreshDetailsActivity,
   renderDetails, renderDetailsBranch, renderDetailsBranchMemory, renderTodoHistory } from "./details.ts";
+import { mountContextControls } from "./context-controls.ts";
 import { createDetailsTree, isStaleTree } from "./details-tree.ts";
 import { renderCapabilities, renderLocalCompatibility } from "./capabilities.ts";
 import { canShowSnapshot, renderJournal, renderRuntimePane, runtimeTaskIndex } from "./runtime-summary.ts";
@@ -1869,7 +1870,10 @@ function rememberGenerationSpeed(view: View, value: unknown): boolean {
 }
 
 function renderLiveDetailsActivity(view: View): void {
-  if (inspector.open && view.detailData) refreshDetailsActivity(view.detailData, view.state, view.generationSpeed);
+  if (inspector.open && view.detailData) {
+    refreshDetailsActivity(view.detailData, view.state, view.generationSpeed);
+    syncContextControls(view);
+  }
 }
 
 function onEvent(event: Wire): void {
@@ -2759,15 +2763,18 @@ let commandOptions: readonly Wire[] = [];
 const extraEntries = [
   { id: "prompt-library-button", surface: "prompts", owner: promptLibrary, slot: "prompt-library-slot" },
   { id: "session-mode-settings", surface: "mode", owner: manager, slot: "session-extension-slot" },
-  { id: "auto-compaction-settings", surface: "auto-compact", owner: manager, slot: "session-extension-slot" },
 ] as const;
 
 const acpNative = mountAcpNative({
   request: (path, body, signal) => api.request(path, body, signal),
+  readOptions: (path, signal) => api.request(path, undefined, signal),
   onAccepted: (_surface, sessionId) => {
     const view = current;
     if (view?.session.id === sessionId && view.status === "ready" && inspector.open) loadDetails(view, true);
   },
+});
+const contextControls = mountContextControls(box("runtime-context-controls"), {
+  request: (path, body, signal) => api.request(path, body, signal),
 });
 
 function extraSession(view: View | undefined): view is View {
@@ -2805,11 +2812,21 @@ function openExtraEntry({ id, surface, owner, slot }: typeof extraEntries[number
 }
 
 function syncAcpEntries(view: View | undefined): void {
+  syncContextControls(view);
   const selected = inspector.querySelector('[role="tab"][aria-selected="true"]')?.id;
   const tab = selected === "runtime-open-subagents" ? "agents" : selected === "runtime-open-dag" ? "dag" :
     selected === "runtime-open-capabilities" ? "tools" : undefined;
   acpNative.sync(inspector.open && extraSession(view) && tab && !peekDetails ? {
     sessionId: view.session.id, viewKey: view, tab, availability: extensionAvailability(view),
+  } : undefined);
+}
+
+function syncContextControls(view: View | undefined): void {
+  const overview = btn("runtime-open-overview").getAttribute("aria-selected") === "true";
+  contextControls.sync(inspector.open && overview && extraSession(view) && !peekDetails && view.detailData ? {
+    sessionId: view.session.id, viewKey: view.session.id,
+    availability: nativeExtraManagement ? extensionAvailability(view) : "unsupported",
+    ...projectOverviewContext(view.detailData, view.state),
   } : undefined);
 }
 
@@ -2893,7 +2910,7 @@ function renderCommandOptions(view: View): void {
     // ACP lives in Agents, DAG and Tools. Keep slash compatibility for an
     // explicit search, without presenting it as a default Web action.
     if (!query && (invocation === "/acp-model" || invocation === "/subagent-model" ||
-        (nativeExtraManagement && extraEntries.some(entry => invocation === `/${entry.surface}`)))) return [];
+        (nativeExtraManagement && (invocation === "/auto-compact" || extraEntries.some(entry => invocation === `/${entry.surface}`))))) return [];
     const description = str(command.description);
     const source = str(command.source);
     const installed = installedExtension(command);
@@ -3208,7 +3225,10 @@ function openDetails(tab = "overview", opener: HTMLElement = btn("details-button
 function showDetails(view: View): void {
   notice(box("details-error"));
   overviewDirty = false;
-  for (const panel of inspector.querySelectorAll('[role="tabpanel"]:not(#runtime-capabilities, #runtime-todo, #runtime-dag, #runtime-background, #runtime-subagent)')) panel.replaceChildren();
+  const context = box("runtime-context-controls");
+  for (const panel of inspector.querySelectorAll('[role="tabpanel"]:not(#runtime-capabilities, #runtime-todo, #runtime-dag, #runtime-background, #runtime-subagent)')) {
+    for (const child of [...panel.children]) if (child !== context) child.remove();
+  }
   box("runtime-subagent-runs").replaceChildren();
   box("runtime-dag-current").replaceChildren();
   box("runtime-todo").querySelector("[data-runtime-branch]")?.remove();
@@ -3270,6 +3290,7 @@ function dockDetailsOnReady(view: View | undefined, enteringDesktop = false): vo
 function closeDetails(restoreFocus = true): void {
   if (!inspector.open) return;
   acpNative.sync();
+  contextControls.sync();
   peekDetails = false;
   extensionPanel.reset(inspector);
   inspector.close();
@@ -3366,6 +3387,7 @@ function loadDetailStats(view: View): void {
     queue.update(num(object(data.state).pendingMessageCount));
     renderDetails(data, view.state, view.options, { insertCommand: command => insertCommand(view, command) },
       tree, queue.root, view.generationSpeed);
+    syncContextControls(view);
     revealDetailsTarget();
   }).catch(error => {
     if (!read.isCurrent()) return;

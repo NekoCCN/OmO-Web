@@ -51,7 +51,7 @@ const routeName = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/u;
 const reasoningId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 const disabledRoute = () => tr("原生路由已停用或不存在。", "This native route is disabled or missing.");
 export const groupName = ({ section }: Pick<Target, "section">) => section === "agents" ? tr("角色", "Role") : tr("分类", "Category");
-const nativeModel = (route: Route) => route.followsParent ? tr("跟随父会话", "Follows parent") : route.primary || unreported;
+export const nativeModel = (route: Route) => route.followsParent ? tr("跟随父会话", "Follows parent") : route.primary || unreported;
 const bindingModel = (binding: Binding) => binding.model ?? adapterDefault;
 export const routeKey = ({ section, name }: Pick<Target, "section" | "name">) => `${section}:${name}`;
 const targetOf = ({ kind, section, name }: Target): Target => ({ kind, section, name });
@@ -78,10 +78,18 @@ export function routeFrom(value: unknown): Route {
   return {
     kind: row.kind, section: row.section, name: row.name, binding: bindingFrom(row.acpBinding),
     backendEnabled: typeof row.acpBackendEnabled === "boolean" ? row.acpBackendEnabled : undefined,
-    primary: str(row.primary), followsParent: row.nativeFollowsParent === true || row.followsParent === true,
+    primary: str(row.primary), followsParent: typeof row.nativeFollowsParent === "boolean" ? row.nativeFollowsParent : row.followsParent === true,
     reasoning: str(row.reasoning), description: str(row.description), status: str(row.status), missing: row.missing === true,
     problem: row.status === "disabled" || row.missing === true ? disabledRoute() : str(row.acpIncompatibility),
   };
+}
+
+export function dagCapability(value: unknown) {
+  const { source, model, backend } = object(value);
+  if (source === "native" && (model === "route" || model === "native")) return { source, model } as const;
+  if (source === "acp" && model === "acp" && typeof backend === "string" && backend.startsWith("external-")) {
+    return { source, model, backend } as const;
+  }
 }
 
 function enabledBackends({ agents }: Wire): readonly Choice[] {
@@ -135,7 +143,119 @@ function facts(...entries: readonly (readonly [string, string])[]) {
   return grid;
 }
 
-export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & { readonly onBindingChanged?: (route: Target) => void }) {
+function routeModels(route: Route, pending = false) {
+  const { binding } = route;
+  const models = el("dl", "acp-route-models");
+  const ordinary = el("div", "acp-route-model"), acp = el("div", "acp-route-model acp-route-model--acp");
+  if (!route.primary && !route.followsParent && !route.reasoning) ordinary.classList.add("acp-route-model--empty");
+  acp.classList.add(binding ? "acp-route-model--bound" : "acp-route-model--empty");
+  ordinary.append(el("dt", "", tr("原生模型", "Native model")), el("dd", "break", nativeModel(route)));
+  if (route.reasoning) ordinary.append(el("dd", "acp-route-meta", `Thinking · ${route.reasoning}`));
+  acp.append(el("dt", "", tr("ACP 绑定", "ACP binding")), el("dd", "break", binding?.backend ?? notBound));
+  if (binding) acp.append(el("dd", "acp-route-meta break", [bindingModel(binding), binding.reasoning].filter(Boolean).join(" · ")));
+  if (pending || binding && route.backendEnabled === false || route.status === "disabled" || route.missing) {
+    acp.append(el("dd", "acp-route-meta", pending ? tr("待重启", "Pending restart") : tr("已停用", "Disabled")));
+  }
+  models.append(ordinary, acp);
+  return models;
+}
+
+export function createAcpRouteLedger(host: HTMLElement, options: AcpEditorOptions & { pendingRoute(key: string): boolean }) {
+  const feedback = el("p", "notice small"), list = el("ul", "acp-route-ledger");
+  const overflow = el("ul", "acp-route-ledger");
+  overflow.id = "acp-route-ledger-overflow";
+  const controller = new AbortController();
+  const routes = new Map<string, Route>();
+  const previewLimit = 4;
+  let expanded = false;
+  let phase: "initial" | "pending" | "loaded" | "failed" = "initial";
+  feedback.setAttribute("role", "status");
+  const retry = button(tr("重试", "Retry"), () => void load(), "small");
+  const toggle = button("", () => { expanded = !expanded; render(); }, "button--quiet small acp-route-ledger__toggle");
+  toggle.id = "acp-route-ledger-toggle";
+  toggle.setAttribute("aria-controls", overflow.id);
+  retry.hidden = true;
+  host.replaceChildren(feedback, retry, list, toggle, overflow);
+  setExpanded(false);
+
+  function setExpanded(show: boolean) {
+    expanded = show;
+    toggle.hidden = routes.size <= previewLimit;
+    toggle.setAttribute("aria-expanded", String(show));
+    toggle.textContent = show ? tr("收起", "Show fewer") : tr(`显示全部 ${routes.size} 项`, `Show all ${routes.size}`);
+    overflow.hidden = !show;
+  }
+
+  host.addEventListener("keydown", event => {
+    if (!expanded || event.isComposing || event.key !== "Escape" || event.target !== toggle) return;
+    event.preventDefault();
+    event.stopPropagation();
+    expanded = false;
+    render();
+    toggle.focus();
+  }, { signal: controller.signal });
+
+  function priority(route: Route) {
+    if (route.binding || options.pendingRoute(routeKey(route))) return 2;
+    return route.primary || route.reasoning || route.followsParent ? 1 : 0;
+  }
+
+  function render() {
+    const ordered = [...routes].sort(([, left], [, right]) => priority(right) - priority(left));
+    const rows = ordered.slice(0, expanded ? undefined : previewLimit).map(([key, route]) => {
+      const item = el("li", "acp-route-ledger__row");
+      item.dataset.routeKey = key;
+      const identity = el("div", "row acp-route-ledger__identity");
+      identity.append(el("strong", "break", route.name), el("span", "acp-routes__badge", groupName(route)));
+      item.append(identity, routeModels(route, options.pendingRoute(key)));
+      return item;
+    });
+    list.replaceChildren(...rows.slice(0, previewLimit));
+    if (expanded) overflow.replaceChildren(...rows.slice(previewLimit));
+    else overflow.replaceChildren();
+    setExpanded(expanded);
+  }
+
+  async function load() {
+    if (phase === "pending" || options.availability() !== "ready") return;
+    phase = "pending";
+    retry.hidden = true;
+    feedback.classList.remove("error");
+    notice(feedback, tr("正在读取路由…", "Loading routes…"));
+    try {
+      const result = await options.request("routes", { action: "list", kind: "native" }, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!Array.isArray(result.routes)) return invalidReceipt();
+      for (const route of result.routes.map(routeFrom)) if (!routes.has(routeKey(route))) routes.set(routeKey(route), route);
+      phase = "loaded";
+      render();
+      notice(feedback, result.truncated === true ? tr("仅显示部分路由。", "Only some routes are shown.")
+        : routes.size ? "" : tr("未报告原生角色或分类。", "No native routes reported."));
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      phase = "failed";
+      feedback.classList.add("error");
+      notice(feedback, errorText(error));
+      retry.hidden = false;
+    }
+  }
+
+  return {
+    sync() {
+      const availability = options.availability();
+      retry.setAttribute("aria-disabled", String(availability !== "ready"));
+      if (phase !== "initial") return;
+      if (availability === "ready") void load();
+      else notice(feedback, availabilityText[availability]);
+    },
+    update(route: Route) { routes.set(routeKey(route), route); render(); },
+    close() { controller.abort(); host.replaceChildren(); },
+  };
+}
+
+export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
+  readonly onRouteChanged?: (route: Route, bindingChanged: boolean) => void;
+}) {
   const root = el("section", "subpanel stack acp-routes");
   const availability = el("p", "notice small");
   availability.setAttribute("role", "status");
@@ -292,7 +412,9 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
     ({ title: id, detail: label && label !== id ? label : undefined, badge, run });
 
   function browse() {
-    const page = enter(tr("路由", "Routes"));
+    const page = enter(tr("编辑路由", "Edit routes"));
+    page.heading.focus({ preventScroll: true });
+    page.heading.scrollIntoView({ block: "nearest" });
     read(page, { input: { action: "list", kind: "native" }, progress: tr("正在读取路由…", "Loading routes…") }, wire => {
       if (!Array.isArray(wire.routes)) return invalidReceipt();
       for (const route of wire.routes.map(routeFrom)) routes.set(routeKey(route), route);
@@ -300,8 +422,8 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
       page.body.append(create);
       updateList = searchable(page, tr("搜索原生路由", "Search native routes"), tr("未报告原生角色或分类。", "No native routes reported."), () =>
         [...routes.values()].filter(route => route.status !== "disabled" || route.binding).map(route => ({
-          title: route.name, badge: groupName(route), key: routeKey(route), search: nativeModel(route),
-          detail: route.binding ? `ACP · ${route.binding.backend} / ${bindingModel(route.binding)}` : nativeModel(route),
+          title: route.name, badge: groupName(route), key: routeKey(route), detail: nativeModel(route),
+          search: [nativeModel(route), route.binding?.backend, route.binding?.model].join(" "),
           run: opener => showRoute(route, opener),
         })));
     });
@@ -446,6 +568,7 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
       const updated = change.field === "model" ? { ...route, primary: str(receipt.value) }
         : { ...route, [change.field]: str(receipt.value) };
       routes.set(routeKey(target), updated);
+      options.onRouteChanged?.(updated, false);
       updateList?.();
       pages.pop();
       page.node.remove();
@@ -569,10 +692,10 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
       if (!sameTarget(receipt, route) || typeof receipt.changed !== "boolean" || !Object.hasOwn(receipt, "acpBinding")) return invalidReceipt();
       const binding = bindingFrom(receipt.acpBinding);
       if (!sameBinding(binding, value)) return invalidReceipt();
-      if (receipt.changed) options.onBindingChanged?.(route);
       const updated = { ...route, binding, backendEnabled: binding === null ? undefined
         : binding.backend === route.binding?.backend ? route.backendEnabled : true };
       routes.set(routeKey(route), updated);
+      options.onRouteChanged?.(updated, receipt.changed);
       updateList?.();
       for (const view of pages.splice(2)) view.node.remove();
       const selected = current();

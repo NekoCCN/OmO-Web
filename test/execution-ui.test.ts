@@ -118,7 +118,7 @@ async function workbench(width: number, height: number, theme: string, check: (
           "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'" },
       }),
       "/app.js": () => new Response(bundle),
-      ...Object.fromEntries(["styles.css", "workbench.css", "tool-ledger.css", "dag-graph.css", "agent-journal.css", "icons.svg", "favicon.svg"]
+      ...Object.fromEntries(["styles.css", "workbench.css", "context-controls.css", "acp-placement.css", "tool-ledger.css", "dag-graph.css", "agent-journal.css", "icons.svg", "favicon.svg"]
         .map(file => [`/${file}`, () => new Response(Bun.file(`public/${file}`))])),
       "/api/bootstrap": Response.json({ sessions: [session], workspaces: [session.cwd], engine: { online: true }, token: "fixture" }),
       "/api/cli-history": Response.json({ available: true, sessions: [] }),

@@ -3,7 +3,7 @@ const saved = { role, enabled: true, managed: true, managedModel: null, register
 
 export function listAgents(ctx) {
   ctx.calls.push("list");
-  return { manifest: "/private/manifest.json", agents: ctx.agents ?? [
+  return { manifest: ctx.noManifest ? undefined : "/private/manifest.json", agents: ctx.agents ?? [
     { ...saved, backend: "fixture", boundRoles: [ctx.cwd], boundCategories: [], module: "/private/adapter.mjs" },
   ] };
 }

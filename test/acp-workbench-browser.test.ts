@@ -10,15 +10,22 @@ const session = { id, cwd, name: "ACP workbench fixture", active: true };
 const key = "a".repeat(64);
 const roleModel = "role/Exact:V2", categoryModel = "category/Exact:V2";
 const agent = { kind: "native", section: "agents", name: "audit", status: "ready", acpBackendEnabled: true,
-  acpBinding: { backend: "external-role", model: null } };
-const category = { ...agent, section: "categories", acpBinding: { backend: "external-category", model: null } };
+  primary: "fixture/ordinary-role", acpBinding: { backend: "external-role", model: null },
+  dag: { source: "acp", model: "acp", backend: "external-role" } };
+const category = { ...agent, section: "categories", primary: "fixture/ordinary-category", acpBinding: { backend: "external-category", model: null },
+  dag: { source: "acp", model: "acp", backend: "external-category" } };
+const ordinary = { kind: "native", section: "categories", name: "local-check", primary: "fixture/inherited", status: "ready",
+  dag: { source: "native", model: "route" } };
+const unconfigured = Array.from({ length: 23 }, (_, index) => ({
+  kind: "native", section: "agents", name: `unconfigured-${String(index + 1).padStart(2, "0")}`, status: "ready", primary: null,
+}));
 const roster = { manifestConfigured: true, agents: [
   { role: "external-role", boundRoles: ["audit"], enabled: true, registered: true, managed: false, managedModel: null },
   { role: "external-category", boundCategories: ["audit"], enabled: true, registered: true, managed: false, managedModel: null },
 ] };
 
-for (const [width, theme] of [[320, "light"], [390, "dark"], [1440, "dark"]] as const) {
-  browserTest(`ordinary ACP and the read-only DAG preserve the restored conversation at ${width}px`, async () => {
+for (const [width, theme] of [[320, "light"], [320, "dark"], [390, "light"], [390, "dark"], [1440, "light"], [1440, "dark"]] as const) {
+  browserTest(`mixed routes and the read-only DAG preserve the conversation at ${width}px (${theme})`, async () => {
     const build = await Bun.build({ entrypoints: ["src/web/app.ts"], target: "browser" });
     const bundle = build.outputs[0];
     if (!bundle) throw new Error("Missing workbench bundle");
@@ -54,7 +61,7 @@ for (const [width, theme] of [[320, "light"], [390, "dark"], [1440, "dark"]] as 
           }
         } else if (envelope.surface === "routes") {
           const { input } = envelope;
-          if (input.action === "list") return response({ routes: [agent, category] });
+          if (input.action === "list") return response({ routes: [...unconfigured, agent, category, ordinary] });
           if (input.action === "show") return response(input.section === "agents" ? agent : category);
           if (input.action === "create") {
             saved.set(`${input.section}:${input.name}`, input.description ?? "");
@@ -69,7 +76,7 @@ for (const [width, theme] of [[320, "light"], [390, "dark"], [1440, "dark"]] as 
       if (/^\/[\w-]+\.(css|svg)$/u.test(path)) return new Response(Bun.file(`public${path}`));
       return Response.json({}, { status: 404 });
     } });
-    const height = width === 320 ? 650 : 900;
+    const height = width === 320 ? 650 : width === 390 ? 740 : 900;
     await using browser = new Bun.WebView({ backend: { type: "chrome", path: chrome ?? undefined, url: false }, width, height });
     await seedOpenedSessions(browser, server.url, [id]);
     await browser.cdp("Emulation.setDeviceMetricsOverride", { width, height, mobile: width < 760, deviceScaleFactor: 1 });
@@ -119,6 +126,34 @@ for (const [width, theme] of [[320, "light"], [390, "dark"], [1440, "dark"]] as 
     await set("#prompt", draft);
     if (width < 760) await click("#details-button");
     await click("#runtime-open-subagents");
+    await wait(".acp-route-ledger__row");
+    await wait("#acp-agent-directory button");
+    expect(await browser.evaluate("document.querySelector('.acp-route-ledger').innerText")).toContain("fixture/ordinary-role");
+    await capture("agents-ledger");
+    if (width === 390) {
+      const firstScreen = await browser.evaluate(`(() => {
+        const scroll = document.querySelector('#details-scroll');
+        const heading = document.querySelector('#acp-agent-heading').getBoundingClientRect();
+        const run = document.querySelector('#acp-agent-directory button').getBoundingClientRect();
+        const view = scroll.getBoundingClientRect();
+        return { rows: [...document.querySelectorAll('.acp-route-ledger__row')].filter(row => row.getClientRects().length)
+          .map(row => row.querySelector('strong').textContent),
+          accessibleWithoutScroll: scroll.scrollTop === 0 && heading.top >= view.top && run.bottom <= view.bottom };
+      })()`);
+      expect(firstScreen).toEqual({ rows: ["audit", "audit", "local-check", "unconfigured-01"], accessibleWithoutScroll: true });
+      await click("#acp-route-ledger-toggle[aria-expanded=false]");
+      await wait("#acp-route-ledger-overflow .acp-route-ledger__row:last-child");
+      expect(await browser.evaluate(`(() => { const rows = document.querySelectorAll('.acp-route-ledger__row');
+        return [rows.length, rows[0].dataset.routeKey, rows[1].dataset.routeKey, rows[rows.length - 1].querySelector('strong').textContent]; })()`))
+        .toEqual([26, "agents:audit", "categories:audit", "unconfigured-23"]);
+      await browser.press("Escape");
+      expect(await browser.evaluate("document.activeElement.id + ':' + document.activeElement.getAttribute('aria-expanded')"))
+        .toBe("acp-route-ledger-toggle:false");
+      expect(await browser.evaluate(`(() => {
+        const overflow = document.querySelector('#acp-route-ledger-overflow');
+        return [overflow.hidden, overflow.childElementCount, document.querySelectorAll('.acp-route-ledger__row').length];
+      })()`)).toEqual([true, 0, 4]);
+    }
     await click('[aria-label="Run audit (Role)"]');
     await wait(`#acp-agent-model:has(option[value="${roleModel}"])`);
     await set("#acp-agent-model", roleModel);
@@ -146,6 +181,10 @@ for (const [width, theme] of [[320, "light"], [390, "dark"], [1440, "dark"]] as 
     await wait(`#acp-dag-model-1:has(option[value="${categoryModel}"])`);
     await set("#acp-dag-model-1", categoryModel);
     await set("#acp-dag-prompt-1", "Review the category.");
+    await click(".acp-dag-actions .button--quiet");
+    await set("#acp-dag-role-2", "categories:local-check");
+    await set("#acp-dag-prompt-2", "Run a local check.");
+    await capture("dag-editor");
     await click("#dag-acp-panel button[type=submit]");
     expect(requests.filter(request => request.surface === "dag")).toEqual([]);
     await capture("dag-confirm");
@@ -155,7 +194,8 @@ for (const [width, theme] of [[320, "light"], [390, "dark"], [1440, "dark"]] as 
       { surface: "agent", input: { kind: "agent", role: "audit", model: roleModel, prompt: "Review the role.", requestId: expect.any(String) } },
       { surface: "routes", input: { action: "create", kind: "native", section: "agents", name: "new-role", description: "A local role.", confirm: true } },
       { surface: "dag", input: { name: "Category dispatch", requestId: expect.any(String), nodes: [
-        { id: "node-1", kind: "category", role: "audit", model: categoryModel, prompt: "Review the category.", dependsOn: [] },
+        { id: "node-1", source: "acp", kind: "category", role: "audit", model: categoryModel, prompt: "Review the category.", dependsOn: [] },
+        { id: "node-2", source: "native", kind: "category", role: "local-check", prompt: "Run a local check.", dependsOn: [] },
       ] } },
     ]);
     await click("#runtime-dag-current .dag-run > summary");

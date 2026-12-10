@@ -7,6 +7,10 @@ const NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/u;
 const REASONING = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/u;
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 const MODEL = /^[^\s\p{Cc}\p{Cf}\p{Cs}]{1,160}$/u;
+const NATIVE_PIN = /^[^/:]+\/[^/:]+(?:\/[^/:]+)*$/u;
+// The protected chains in Native 5.1.99's Task/Workflow target validator.
+const BUILTIN_AGENTS = new Set(["explore", "librarian", "plan-consultant", "plan-reviewer",
+  "omo-native-code-reviewer", "omo-native-gate-reviewer", "omo-native-qa-executor"]);
 const STATUS = ["ready", "auth_required", "unsupported", "unavailable", "disabled"];
 const COMMAND_ERRORS = new Set([
   "invalid_arguments", "confirmation_required", "manifest_unavailable", "manifest_read_only", "config_changed",
@@ -15,7 +19,7 @@ const COMMAND_ERRORS = new Set([
   "incompatible_route", "cancelled", "session_unavailable", "effects_not_admitted", "dispatch_rejected", "unsupported",
   "model_unavailable", "backend_disabled", "definition_conflict", "session_busy",
   "native_routes_unavailable", "config_read_only", "route_exists", "route_disabled", "inherits_parent", "invalid_reasoning",
-  "route_pending_restart",
+  "route_pending_restart", "model_override_unsupported",
 ]);
 
 const ok = result => ({ ok: true, result });
@@ -128,8 +132,10 @@ function dispatchInput(surface, input) {
         input.nodes.length < 1 || input.nodes.length > 16) refuse("invalid_arguments");
     const nodes = new Map();
     for (const node of input.nodes) {
-      fields(node, ["id", "role", "prompt", "dependsOn"], ["kind", "model"]);
+      fields(node, ["id", "role", "prompt", "dependsOn"], ["kind", "model", "source"]);
       dispatchTarget(node);
+      if (!optional(node.source, source => source === "native" || source === "acp") ||
+          (node.source === "native" && !optional(node.model, model => matches(model, NATIVE_PIN)))) refuse("invalid_arguments");
       if (!matches(node.id, NAME) || nodes.has(node.id) || !Array.isArray(node.dependsOn) ||
           node.dependsOn.length >= input.nodes.length || new Set(node.dependsOn).size !== node.dependsOn.length ||
           node.dependsOn.some(id => !matches(id, NAME))) refuse("invalid_arguments");
@@ -198,11 +204,18 @@ function catalogue(row) {
 function taskRegistry(tools) {
   const task = tools.find(row => row.name === "task");
   // Native 5.1.99 has no structured extension getter for the loaded agent table.
-  // Its Task definition renders that table, excluding disabled agents. The
-  // staged model parameter distinguishes it from stock Task, which can route natively.
-  if (!task?.parameters?.properties?.model?.description?.includes("using an exact acp:<external-role>/<model-id> ref")) return;
-  const listed = /^- subagent_type invokes a loaded agent directly\. Available agents: ([^\r\n]*)$/mu.exec(task.description ?? "");
-  if (listed) return new Set(listed[1].split(", ").filter(name => matches(name, NAME)));
+  // Its Task definition renders the loaded tables, excluding disabled and plan-gated agents.
+  const description = task?.description ?? "";
+  const listed = /^- subagent_type invokes a loaded agent directly\. Available agents: ([^\r\n]*)$/mu.exec(description);
+  const categoryHeader = "- category routes to the category worker. Available categories:\n";
+  const offset = description.indexOf(categoryHeader);
+  if (!listed || offset < 0) return;
+  return {
+    agents: new Set(listed[1].split(", ").filter(name => matches(name, NAME))),
+    categories: new Set([...description.slice(offset + categoryHeader.length).matchAll(/^  - ([a-zA-Z0-9][a-zA-Z0-9_.-]{0,79})(?=:|\r?$)/gmu)]
+      .map(([, name]) => name)),
+    staged: task.parameters?.properties?.model?.description?.includes("using an exact acp:<external-role>/<model-id> ref") === true,
+  };
 }
 
 function backendList(result, registered) {
@@ -234,9 +247,15 @@ function route(row, descriptionLimit = 512) {
     scope: row.scope === "user_config" ? row.scope : scope(row.scope), ...observation };
 }
 
-function routeResult(input, value) {
-  if (input.action === "list") return boundedRows("routes", value.routes, 80, row => route(row));
-  if (input.action !== "set" || input.field === "acpBinding") return route(value, 4096);
+function routeResult(input, value, dag) {
+  const project = (row, descriptionLimit) => {
+    const projected = route(row, descriptionLimit);
+    if (!projected) return;
+    const capability = dag?.(row);
+    return capability ? { ...projected, dag: capability } : projected;
+  };
+  if (input.action === "list") return boundedRows("routes", value.routes, 80, row => project(row));
+  if (input.action !== "set" || input.field === "acpBinding") return project(value, 4096);
   if (value.section !== input.section || value.name !== input.name || value.field !== input.field ||
       typeof value.changed !== "boolean" || value.scope !== "user_config") return;
   const saved = input.field === "description" ? value.value === null ? null : text(value.value, 4096)
@@ -287,64 +306,128 @@ async function backendCall(agents, ctx, input, run, registered) {
 }
 
 const routeKey = (section, name) => `${section}:${name}`;
+const categoryKey = name => routeKey("categories", name);
+const loadedRoute = (registry, section, name) => (section === "agents" ? registry.agents : registry.categories).has(name);
+const nativeModelMode = (section, name) => section === "categories" || BUILTIN_AGENTS.has(name) ? "route" : "native";
+
+function boundKeys(listed) {
+  return new Set(listed.flatMap(row => [
+    ...(row.boundRoles ?? []).map(name => routeKey("agents", name)),
+    ...(row.boundCategories ?? []).map(categoryKey),
+  ]));
+}
 
 function bootRouting(ctx, agents, routes) {
   const listed = agents.listAgents(ctx).agents;
   const backends = new Map(listed.map(row => [row.role, row]));
   // Extra's bridge reads its manifest once. Preserve that startup view so a
   // saved-but-not-loaded route never falls through to a stock native model.
-  const bound = listed.some(row => row.boundRoles?.length || row.boundCategories?.length);
-  const bindings = bound ? routes.manageRoutes(ctx, { action: "list", kind: "native" }).then(({ routes }) =>
+  const bound = boundKeys(listed);
+  const bindings = bound.size ? routes.manageRoutes(ctx, { action: "list", kind: "native" }).then(({ routes }) =>
     new Map(routes.flatMap(row => row.acpBinding && !row.missing ? [[routeKey(row.section, row.name), binding(row.acpBinding)]] : [])))
     .catch(() => undefined) : undefined;
-  return { backends, bindings };
+  return { backends, bound, bindings };
+}
+
+function resolveRoute(row, source, registry, routing) {
+  const { kind, section = "agents", name } = row;
+  const { live, savedKeys, boot, loaded } = routing;
+  const key = routeKey(section, name);
+  if (kind === "external") {
+    if (source !== "acp") refuse("incompatible_route");
+    if (!boot?.backends.has(name) || !live.has(name)) refuse("unknown_role");
+    if (live.get(name).enabled !== true) refuse("backend_disabled");
+    // A role newly enabled or redirected since boot must not launch its old adapter.
+    if (boot.backends.get(name).enabled !== true || boot.backends.get(name).module !== live.get(name).module) refuse("route_pending_restart");
+    return { source, model: "acp", backend: name };
+  }
+  if (row.status === "disabled") refuse("incompatible_route");
+  const saved = binding(row.acpBinding);
+  if (row.acpBinding != null && !saved) refuse("incompatible_route");
+  const startedBound = boot?.bound.has(key) || loaded?.has(key);
+  const nowBound = saved || savedKeys.has(key);
+  if (source === "native") {
+    if (section === "agents" && (boot?.backends.has(name) || live.has(name))) refuse("incompatible_route");
+    if (registry.staged && !boot) refuse("route_pending_restart");
+    if (Boolean(startedBound) !== Boolean(nowBound)) refuse("route_pending_restart");
+    if (startedBound || nowBound) refuse("incompatible_route");
+    return { source, model: nativeModelMode(section, name) };
+  }
+  if (row.acpIncompatibility) refuse("incompatible_route");
+  if (!saved) refuse(startedBound || nowBound ? "route_pending_restart" : "incompatible_route");
+  const backend = saved.backend;
+  if (row.acpBackendEnabled !== true || live.get(backend)?.enabled !== true) refuse("backend_disabled");
+  const startup = loaded?.get(key);
+  if (!boot?.bound.has(key) || !startup || startup.backend !== backend || startup.model !== saved.model || startup.reasoning !== saved.reasoning ||
+      boot?.backends.get(backend)?.enabled !== true || boot.backends.get(backend)?.module !== live.get(backend).module) {
+    refuse("route_pending_restart");
+  }
+  return { source, model: "acp", backend };
+}
+
+async function routingState(agents, ctx, boot) {
+  const roster = agents.listAgents(ctx);
+  return { roster, boot, live: new Map(roster.agents.map(row => [row.role, row])), savedKeys: boundKeys(roster.agents),
+    loaded: await boot?.bindings };
+}
+
+function dagCapability(registry, routing, row) {
+  if (!loadedRoute(registry, row.section ?? "agents", row.name) || row.missing) return;
+  const source = row.kind === "external" || row.acpBinding ? "acp" : "native";
+  if (source === "acp" && (!registry.staged || !routing.roster.manifest)) return;
+  try { return resolveRoute(row, source, registry, routing); } catch { return; }
 }
 
 async function dispatch(pi, agents, routes, ctx, surface, input, owner, run, tools, registry, boot) {
   // 5.1.99 registers workflow (start), not a run_workflow alias. Never retry a write under another name.
   const tool = surface === "agent" ? "task" : "workflow";
   if (typeof pi.executeTool !== "function" || !tools.some(row => row.name === tool) || !registry) refuse("unsupported");
-  const roster = agents.listAgents(ctx);
-  if (!roster.manifest) refuse("manifest_unavailable");
-  const live = new Map(roster.agents.map(row => [row.role, row]));
+  const routing = await routingState(agents, ctx, boot);
   const verified = new Map();
   const resolved = new Map();
   const targets = [];
-  for (const { kind = "agent", role, model, prompt, id, dependsOn } of surface === "agent" ? [input] : input.nodes) {
+  let nativeModels, ordinaryRoutes;
+  for (const { kind = "agent", role, source = "acp", model, prompt, id, dependsOn } of surface === "agent" ? [input] : input.nodes) {
+    if (source === "acp") {
+      if (!routing.roster.manifest) refuse("manifest_unavailable");
+      if (!registry.staged) refuse("unsupported");
+    }
     const section = kind === "category" ? "categories" : "agents";
-    const key = routeKey(section, role);
+    const key = `${source}:${routeKey(section, role)}`;
     const args = { [kind === "category" ? "category" : "subagent_type"]: role, prompt };
-    let backend = resolved.get(key);
-    if (backend === undefined) {
-      if (kind === "agent" && !registry.has(role)) refuse("unknown_role");
-      if (kind === "agent" && matches(role, ROLE) && (boot?.backends.has(role) || live.has(role))) {
-        if (!boot?.backends.has(role) || !live.has(role)) refuse("unknown_role");
-        backend = role;
-      } else {
-        const route = await routes.manageRoutes(ctx, { action: "show", kind: "native", section, name: role });
-        if (route.kind !== "native" || route.section !== section || route.name !== role || route.missing === true) refuse("unknown_route");
-        if (route.status === "disabled" || route.acpIncompatibility) refuse("incompatible_route");
-        const saved = binding(route.acpBinding);
-        if (!saved) refuse("incompatible_route");
-        backend = saved.backend;
-        if (route.acpBackendEnabled !== true || live.get(backend)?.enabled !== true) refuse("backend_disabled");
-        const loaded = (await boot?.bindings)?.get(key);
-        if (!loaded || loaded.backend !== backend || loaded.model !== saved.model || loaded.reasoning !== saved.reasoning ||
-            boot.backends.get(backend)?.enabled !== true || boot.backends.get(backend)?.module !== live.get(backend).module) {
-          refuse("route_pending_restart");
-        }
-      }
-      if (live.get(backend)?.enabled !== true) refuse("backend_disabled");
-      resolved.set(key, backend);
+    let target = resolved.get(key);
+    if (!target) {
+      const direct = kind === "agent" && matches(role, ROLE) && (boot?.backends.has(role) || routing.live.has(role));
+      if (kind === "agent" && !registry.agents.has(role)) refuse("unknown_role");
+      if (source === "native" && kind === "category" && !registry.categories.has(role)) refuse("unknown_route");
+      let row;
+      if (direct) row = { kind: "external", name: role };
+      else if (source === "native") {
+        ordinaryRoutes ??= new Map((await routes.manageRoutes(ctx, { action: "list", kind: "native" })).routes
+          .map(row => [routeKey(row.section, row.name), row]));
+        row = ordinaryRoutes.get(routeKey(section, role));
+      } else row = await routes.manageRoutes(ctx, { action: "show", kind: "native", section, name: role });
+      if (!direct && (row?.kind !== "native" || row.section !== section || row.name !== role || row.missing === true)) refuse("unknown_route");
+      target = resolveRoute(row, source, registry, routing);
+      if (kind === "category" && !registry.categories.has(role)) refuse("unknown_route");
+      resolved.set(key, target);
     }
     if (model !== undefined) {
-      if (!verified.has(backend)) verified.set(backend, await agents.agentModels(ctx, backend));
-      const report = verified.get(backend);
-      const ref = `acp:${backend}/${model}`;
-      if (report.status === "auth_required") refuse("external_auth_required");
-      if (report.role !== backend || report.status !== "ready" || report.enabled !== true || report.supportsModelOverride !== true ||
-          !report.models.some(row => row.id === model && row.ref === ref && row.selectable === true)) refuse("model_unavailable");
-      args.model = ref;
+      if (target.model === "route") refuse("model_override_unsupported");
+      if (target.model === "native") {
+        const available = nativeModels ??= await ctx.modelRegistry?.getAvailable?.();
+        if (!Array.isArray(available) || !available.some(row => `${row.provider}/${row.id}` === model)) refuse("model_unavailable");
+        args.model = model;
+      } else {
+        const { backend } = target;
+        if (!verified.has(backend)) verified.set(backend, await agents.agentModels(ctx, backend));
+        const report = verified.get(backend);
+        const ref = `acp:${backend}/${model}`;
+        if (report.status === "auth_required") refuse("external_auth_required");
+        if (report.role !== backend || report.status !== "ready" || report.enabled !== true || report.supportsModelOverride !== true ||
+            !report.models.some(row => row.id === model && row.ref === ref && row.selectable === true)) refuse("model_unavailable");
+        args.model = ref;
+      }
     }
     targets.push(surface === "agent" ? { ...args, run_in_background: true } : { id, ...args, dependsOn });
   }
@@ -406,18 +489,20 @@ export default function webAcp(pi) {
         return start();
       };
       const ctx = captured.ctx;
+      const tools = pi.getAllTools?.() ?? [];
+      const registry = taskRegistry(tools);
       let result;
       if (surface === "routes") {
         const target = input.action !== "list" && input.kind === undefined ? { ...input, kind: "native" } : input;
         const value = await run(() => routes.manageRoutes(ctx, target));
-        result = routeResult(input, value);
+        const routing = registry && tools.some(row => row.name === "workflow") && (input.action === "list" || input.action === "show")
+          ? await routingState(agents, ctx, await captured.boot) : undefined;
+        result = routeResult(input, value, routing ? row => dagCapability(registry, routing, row) : undefined);
       } else if (surface === "backends" && input.action !== "list") {
         result = await backendCall(agents, ctx, input, run);
       } else {
-        const tools = pi.getAllTools?.() ?? [];
-        const registry = taskRegistry(tools);
         const boot = await captured.boot;
-        const registered = role => boot?.backends.has(role) === true && registry?.has(role) === true;
+        const registered = role => boot?.backends.has(role) === true && registry?.staged === true && registry.agents.has(role);
         ensureCurrent();
         result = surface === "backends" ? await backendCall(agents, ctx, input, run, registered)
           : await dispatch(pi, agents, routes, ctx, surface, input, owner, run, tools, registry, boot);

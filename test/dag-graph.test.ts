@@ -90,7 +90,7 @@ async function withWorkbench(size: number, snapshots: (() => Promise<unknown> | 
           "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'" },
       }),
       "/app.js": () => new Response(script),
-      ...Object.fromEntries(["styles.css", "workbench.css", "tool-ledger.css", "dag-graph.css", "agent-journal.css", "icons.svg", "favicon.svg"]
+      ...Object.fromEntries(["styles.css", "workbench.css", "context-controls.css", "acp-placement.css", "tool-ledger.css", "dag-graph.css", "agent-journal.css", "icons.svg", "favicon.svg"]
         .map(file => [`/${file}`, async () => {
           const asset = Bun.file(`public/${file}`);
           return await asset.exists() ? new Response(asset) : new Response("", { status: 404 });

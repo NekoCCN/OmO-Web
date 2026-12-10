@@ -9,6 +9,7 @@ const role = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/u);
 const backend = z.string().regex(/^external-[a-z0-9][a-z0-9-]{0,69}$/u);
 const model = z.string().max(160).regex(/^[^\s\p{Cc}\p{Cf}\p{Cs}]+$/u).refine(id => id !== "[redacted]");
 const dispatchModel = model.refine(id => !id.startsWith("acp:") && !id.startsWith("external-task/"));
+const nativePin = /^[^/:]+\/[^/:]+(?:\/[^/:]+)*$/u;
 const reasoning = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/u);
 const requestId = z.uuid();
 const prompt = z.string().trim().min(1).max(8_000).refine(text => !text.includes("\0"));
@@ -46,7 +47,8 @@ const routeInput = z.discriminatedUnion("action", [
 ]);
 
 const dispatchRole = { kind: z.enum(["agent", "category"]).optional(), role, model: dispatchModel.optional(), prompt };
-const node = z.strictObject({ id: role, ...dispatchRole, dependsOn: z.array(role).max(16) });
+const node = z.strictObject({ id: role, ...dispatchRole, source: z.enum(["native", "acp"]).optional(), dependsOn: z.array(role).max(16) })
+  .refine(node => node.source !== "native" || node.model === undefined || nativePin.test(node.model));
 const dagInput = z.strictObject({ requestId, name: z.string().trim().min(1).max(120), nodes: z.array(node).min(1).max(16) })
   .refine(({ nodes }) => {
     const map = new Map(nodes.map(node => [node.id, node.dependsOn]));

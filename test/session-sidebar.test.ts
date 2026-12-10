@@ -65,6 +65,7 @@ async function sidebar(width: number, run: (fixture: {
       "/": () => new Response(Bun.file("public/index.html")),
       "/styles.css": () => new Response(Bun.file("public/styles.css")),
       "/workbench.css": () => new Response(Bun.file("public/workbench.css")),
+      "/context-controls.css": () => new Response(Bun.file("public/context-controls.css")),
       "/tool-ledger.css": () => new Response(Bun.file("public/tool-ledger.css")),
       "/dag-graph.css": () => new Response(Bun.file("public/dag-graph.css")),
       "/agent-journal.css": () => new Response(Bun.file("public/agent-journal.css")),
@@ -660,10 +661,16 @@ browserTest("a manually opened compact sidebar keeps its name and focus when it 
 
 browserTest("session sidebar uses live readings and loads text-only project rules only on demand", async () => {
   await sidebar(320, async ({ browser, reads, events, setSnapshot }) => {
+    const context = "#runtime-context-controls";
     await browser.click("#details-button");
-    await wait(browser, `document.querySelector("#runtime-metrics .metric-highlights")`);
+    await wait(browser, `document.querySelector("${context}:not([hidden]) .context-gauge rect[width='0']") &&
+      document.querySelector("${context} .context-usage")?.textContent.includes("128,000")`);
+    expect(await browser.evaluate(`(() => {
+      const host = document.querySelector("${context}");
+      return [host.previousElementSibling?.classList.contains("runtime-metrics"), host.nextElementSibling?.querySelector("h3")?.textContent];
+    })()`)).toEqual([true, "输入队列"]);
     const metrics = () => browser.evaluate<string>(`document.querySelector("#runtime-metrics").textContent`);
-    expect(await metrics()).toMatch(/0 \(0%\).*128,000 token/);
+    expect(await metrics()).toMatch(/上下文0%.*已用 token0.*窗口 token128,000/);
     expect(await metrics()).toMatch(/模型fixture · Local review.*生效思考档高.*快速模式关闭.*最近流式 · Web 观测52.1 token\/s/);
     await browser.evaluate(`document.querySelector(".metric-breakdown summary").scrollIntoView({ block: "center" })`);
     await browser.click(".metric-breakdown summary");
@@ -676,7 +683,9 @@ browserTest("session sidebar uses live readings and loads text-only project rule
       state: { fastMode: true, contextUsage: { tokens: 32000, percent: 25, contextWindow: 128000 } } });
     events({ type: "agent_settled" });
     await wait(browser, `document.querySelector("#runtime-metrics").textContent.includes("75 token/s")`);
-    expect(await metrics()).toMatch(/上下文已用25%.*32,000 \(25%\)/);
+    await wait(browser, `document.querySelector("${context}:not([hidden]) .context-gauge rect[width='25']") &&
+      document.querySelector("${context} .context-usage")?.textContent.includes("32,000")`);
+    expect(await metrics()).toMatch(/上下文25%.*已用 token32,000.*窗口 token128,000/);
     await browser.click("#runtime-open-todo");
     await clickTreeControl(browser, "#runtime-memory-branch summary");
     await wait(browser, `document.querySelector("#runtime-todo #runtime-journal dd")?.getClientRects().length`);
