@@ -156,10 +156,6 @@ export function bindDetailsTabMarker(inspector: HTMLDialogElement, tablist: HTML
   return { sync, reset };
 }
 
-type Controls = {
-  readonly insertCommand: (value: string) => void;
-};
-
 const number = new Intl.NumberFormat(uiLocale, { maximumFractionDigits: 2 });
 const dollars = new Intl.NumberFormat(uiLocale, { style: "currency", currency: "USD", maximumFractionDigits: 5 });
 const format = (value: unknown): string => {
@@ -291,9 +287,6 @@ function activityContext(current: Wire, detail: Wire, stats: Wire) {
 
 export type OverviewContext = {
   readonly usage: ContextView;
-  readonly userMessages?: number;
-  readonly assistantMessages?: number;
-  readonly toolCalls?: number;
   readonly modelKey?: string;
   readonly autoCompactionEnabled?: boolean;
 };
@@ -304,15 +297,8 @@ export function projectOverviewContext(data: Wire | undefined, state: Wire): Ove
   const settings = { ...detailState, ...state };
   const model = object(settings.model);
   const provider = str(model.provider), modelId = str(model.id);
-  const sessionCount = (value: unknown) => {
-    const n = num(value);
-    return n !== undefined && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
-  };
   return {
     usage: activityContext(state, detailState, stats),
-    userMessages: sessionCount(stats.userMessages),
-    assistantMessages: sessionCount(stats.assistantMessages),
-    toolCalls: sessionCount(stats.toolCalls),
     modelKey: provider && modelId ? `${provider}/${modelId}` : undefined,
     autoCompactionEnabled: typeof settings.autoCompactionEnabled === "boolean" ? settings.autoCompactionEnabled : undefined,
   };
@@ -506,50 +492,6 @@ export function createDetailsQueue(api: Api, path: string, visible: () => boolea
   } };
 }
 
-const dedicatedOverviewCommands = new Set(["/acp-model", "/subagent-model", "/mode", "/prompts", "/auto-compact"]);
-const overviewCommands = new WeakMap<HTMLElement, { panel: HTMLElement; key: string; controls: Controls }>();
-
-function commandPanel(commands: readonly (readonly [string, string])[], insertCommand: Controls["insertCommand"]): HTMLElement {
-  const section = part(tr("可用命令", "Available commands"));
-  if (!commands.length) {
-    section.append(el("p", "muted small", tr("未读取到命令。", "No commands returned.")));
-    return section;
-  }
-  const result = el("ul", "command-list");
-  for (const [syntax, description] of commands) {
-    const action = button(syntax, () => insertCommand(syntax), "button--quiet path");
-    action.title = tr("插入输入框，不发送", "Insert without sending");
-    action.setAttribute("aria-label", tr(`插入命令：${syntax}`, `Insert command: ${syntax}`));
-    action.dataset.overviewFocus = `command:${syntax}`;
-    const item = el("li", "stack stack--tight");
-    item.append(action);
-    if (description) item.append(el("p", "small muted break", description));
-    result.append(item);
-  }
-  section.append(overviewFold("commands", tr(`${number.format(commands.length)} 项 · 展开后可插入输入框`,
-    `${number.format(commands.length)} ${commands.length === 1 ? "command" : "commands"} · Expand to insert`), result));
-  return section;
-}
-
-function syncOverviewCommands(metrics: HTMLElement, queue: HTMLElement, options: Wire, controls: Controls): void {
-  const commands = list(options.commands).map(object).flatMap(command => {
-    const invocation = str(command.invocation);
-    return invocation && !dedicatedOverviewCommands.has(invocation) ? [[invocation, str(command.description)] as const] : [];
-  });
-  const key = JSON.stringify(commands);
-  const previous = overviewCommands.get(metrics);
-  if (previous?.key === key && previous.panel.parentElement === metrics) {
-    previous.controls = controls;
-    return;
-  }
-  const panel = commandPanel(commands, command => overviewCommands.get(metrics)?.controls.insertCommand(command));
-  const disclosure = panel.querySelector("details");
-  if (disclosure && previous?.panel.parentElement === metrics && previous.panel.querySelector("details")?.open) disclosure.open = true;
-  previous?.panel.remove();
-  queue.after(panel);
-  overviewCommands.set(metrics, { panel, key, controls });
-}
-
 const todoStatusText: Readonly<Record<string, string>> = {
   pending: tr("待办", "Pending"),
   in_progress: tr("进行中", "In progress"),
@@ -716,7 +658,7 @@ export function refreshDetailsActivity(data: Wire, state: Wire, speed?: Generati
   if (focusKey) next.querySelector<HTMLElement>(`[data-overview-focus="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
 }
 
-export function renderDetails(data: Wire, state: Wire, options: Wire, controls: Controls, tree: HTMLElement, queue: HTMLElement, speed?: GenerationSpeed): void {
+export function renderDetails(data: Wire, state: Wire, tree: HTMLElement, queue: HTMLElement, speed?: GenerationSpeed): void {
   const metrics = byId("runtime-metrics", HTMLElement);
   const contextControls = metrics.querySelector(":scope > #runtime-context-controls");
   const previous = metrics.querySelector(".runtime-metrics");
@@ -729,12 +671,11 @@ export function renderDetails(data: Wire, state: Wire, options: Wire, controls: 
   if (previous) previous.replaceWith(next);
   else {
     metrics.querySelector(":scope > p")?.remove();
-    metrics.prepend(next);
+    if (contextControls) contextControls.after(next);
+    else metrics.prepend(next);
   }
-  if (contextControls && next.nextElementSibling !== contextControls) contextControls.before(next);
-  const beforeQueue = contextControls ?? next;
-  if (beforeQueue.nextElementSibling !== queue) beforeQueue.after(queue);
-  syncOverviewCommands(metrics, queue, options, controls);
+  if (contextControls && contextControls.nextElementSibling !== next) contextControls.after(next);
+  if (next.nextElementSibling !== queue) next.after(queue);
   if (tree.parentElement !== metrics) metrics.append(tree);
   if (previousReadings) flashChangedMetrics(next, previousReadings);
   if (focusKey !== undefined && document.activeElement !== focused) {

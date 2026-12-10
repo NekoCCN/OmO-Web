@@ -34,20 +34,18 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
           const queue = document.createElement("div"), tree = document.createElement("div");
           window.overviewHost = host;
           window.overviewQueue = queue;
-          const options = { commands: ["/acp-model", "/subagent-model", "/mode", "/prompts", "/auto-compact",
-            "/mode-details", "/auto-compact-summary", "/help"].map(invocation => ({ invocation })) };
           const { sync } = mountContextControls(host, { request: (path, body, signal) => {
             if (body.input.action === "preview") window.previewSignal = signal;
             const held = body.input.action === "preview" && body.input.percent === 57;
             return fetch(path, { method: "POST", body: JSON.stringify(body), signal: held ? undefined : signal }).then(res => res.json())
               .then(result => { if (held) window.oldPreviewDelivered = true; return result; });
           } });
-          window.showOverview = (id, availability = "ready", percent = 25, extraManagement, userMessages = 3) => {
+          window.showOverview = (id, availability = "ready", percent = 25, extraManagement, userMessages = 3, composition = false) => {
             const state = { model: { provider: "fixture", id }, autoCompactionEnabled: true,
               contextUsage: percent === null ? undefined : { window: 128000, tokens: percent * 1280, percent } };
             const data = { stats: { userMessages, assistantMessages: 5, toolCalls: 0 } };
-            renderDetails(data, state, options, { insertCommand: text => fetch("/command", {method:"POST", body:text}) }, tree, queue);
-            sync({sessionId: id, viewKey: id, availability, extraManagement, ...projectOverviewContext(data, state)});
+            renderDetails(data, state, tree, queue);
+            sync({sessionId: id, viewKey: id, availability, extraManagement, composition, ...projectOverviewContext(data, state)});
           };
           const dialog = document.querySelector("dialog");
           window.syncDialog = () => {
@@ -65,6 +63,12 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
         return new Response(null, { status: 404 });
       }
       const parsed = webExtraRequest.safeParse(await request.json());
+      if (parsed.success && parsed.data.surface === "context") {
+        const messages = Object.fromEntries(["user", "assistant", "toolResult", "branchSummary", "compactionSummary", "custom", "bashExecution"]
+          .map(role => [role, { entries: role === "toolResult" ? 4 : 0, textBytes: role === "toolResult" ? 2048 : 0 }]));
+        return Response.json({ ok: true, result: { snapshot: id === "alpha" ? { source: "context", capturedAt: 1700000000000,
+          model: { provider: "fixture", id }, systemPrompt: { textBytes: 1024 }, messages, activeTools: 5 } : null } });
+      }
       if (!parsed.success || parsed.data.surface !== "auto-compact") return Response.json({ ok: false, code: "invalid_arguments" });
       const input = parsed.data.input;
       calls.push([id, input.action]);
@@ -117,22 +121,24 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
         })()`);
         await Bun.write(`${evidence}/320-no-extra.png`, await browser.screenshot());
       }
-      await browser.evaluate(`showOverview("alpha")`);
+      await browser.evaluate(`showOverview("alpha", "busy")`);
       await wait(`${input}?.value === "60"`);
+      expect(await browser.evaluate(`${input}.readOnly`)).toBe(true);
       expect(await browser.evaluate(`[${input}.min, ${input}.max, ${q("#context-current")}.textContent,
         ${q(host)}.innerText.includes("fixture/alpha · User settings")]`))
         .toEqual(["40", "60", "Default 60% · Trigger at 76,800 tokens", true]);
       expect(await browser.evaluate(`[${q(host)} === window.overviewHost,
-        ${q(host)}.previousElementSibling.classList.contains("runtime-metrics"),
-        ${q(host)}.nextElementSibling === window.overviewQueue]`)).toEqual([true, true, true]);
-      expect(await browser.evaluate(`Array.from(document.querySelectorAll(".command-list button"), button => button.textContent)`))
-        .toEqual(["/mode-details", "/auto-compact-summary", "/help"]);
-      expect(await browser.evaluate(`${q(host)}.innerText`)).toMatch(/25%[\s\S]*32,000[\s\S]*128,000[\s\S]*Session counts[\s\S]*Tool calls\s*0/);
+        ${q(host)}.parentElement.firstElementChild === ${q(host)},
+        ${q(host)}.nextElementSibling.classList.contains("runtime-metrics"),
+        ${q(host)}.nextElementSibling.nextElementSibling === window.overviewQueue]`)).toEqual([true, true, true, true]);
+      expect(await browser.evaluate(`document.querySelector('#runtime-metrics .command-list')`)).toBeNull();
+      expect(await browser.evaluate(`${q(host)}.innerText`)).toMatch(/25%[\s\S]*32,000[\s\S]*128,000/);
       expect(await browser.evaluate(`(() => {
         const overview = document.querySelector("#runtime-metrics");
         const readings = [...overview.querySelectorAll("meter")].filter(meter => !meter.hidden && !meter.inert);
         return readings.length === 1 && ${q(host)}.contains(readings[0]) && overview.innerText.split("25%").length === 2;
       })()`)).toBe(true);
+      await browser.evaluate(`showOverview("alpha")`);
       if (evidence) {
         for (const width of [320, 390, 1440]) {
           await browser.resize(width, 820);
@@ -157,23 +163,12 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
       await edit("55");
       await browser.evaluate(`(() => {
         window.savedInput = ${input};
-        window.overviewHost.before(window.overviewQueue);
+        window.overviewHost.after(window.overviewQueue);
         showOverview("alpha", "ready", 26, true, 4);
       })()`);
       expect(await browser.evaluate(`[document.activeElement === window.savedInput, ${input} === window.savedInput, ${input}.value,
-        ${q(host)}.querySelector("meter").value, ${q(host)}.querySelector(".context-composition dd").textContent]`))
-        .toEqual([true, true, "55", 26, "4"]);
-      expect(await browser.evaluate(`(() => {
-        const commands = document.querySelector('[data-overview-disclosure="commands"]');
-        commands.open = true;
-        const command = commands.querySelector("button");
-        command.focus({preventScroll:true});
-        showOverview("alpha", "ready", 26, true, 5);
-        const next = document.querySelector('[data-overview-disclosure="commands"]');
-        const retained = next === commands && next.open && document.activeElement === command;
-        ${input}.focus({preventScroll:true});
-        return retained;
-      })()`)).toBe(true);
+        ${q(host)}.querySelector("meter").value]`))
+        .toEqual([true, true, "55", 26]);
       await browser.evaluate(`(() => {
         showOverview("alpha", "busy", 27);
       })()`);
@@ -183,7 +178,7 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
         return [document.activeElement === window.savedInput, ${input} === window.savedInput, ${input}.value,
           ${input}.readOnly, ${q(save)}.disabled, ${q(host)}.scrollWidth <= ${q(host)}.clientWidth,
           actionRow.every(rect => rect.top === actionRow[0].top && rect.height >= 44), meter.value, fill.getAttribute("width"),
-          ${q(host)}.nextElementSibling === window.overviewQueue];
+          ${q(host)}.nextElementSibling.nextElementSibling === window.overviewQueue];
       })()`)).toEqual([true, true, "55", true, true, true, true, 27, "27", true]);
       expect(calls).toEqual([["alpha", "show"]]);
       await browser.evaluate(`showOverview("alpha")`);
@@ -207,9 +202,10 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
       expect(await browser.evaluate(`[window.previewSignal.aborted, ${q(host)} === window.overviewHost,
         ${q(host)}.querySelector("meter").value, ${input}.value, ${input}.readOnly]`)).toEqual([true, true, 28, "", true]);
       await browser.evaluate(`showOverview("beta", "busy", null)`);
-      expect(await browser.evaluate(`[window.previewSignal.aborted, ${input}.value, ${q(save)}.disabled,
+      expect(await browser.evaluate(`[window.previewSignal.aborted, ${q(save)}.disabled,
         ${q(host)}.innerText.includes("fixture/alpha"), ${q(host)}.querySelector("meter:not([hidden])") === null]`))
-        .toEqual([true, "", true, false, true]);
+        .toEqual([true, true, false, true]);
+      await wait(`${input}.value === "60" && ${input}.readOnly`);
       releasePreview.resolve();
       await browser.evaluate(`showOverview("beta", "ready", null)`);
       await wait(`${input}.value === "60"`);
@@ -219,6 +215,13 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
       expect(beta).not.toContain("72,960");
       expect(calls).toEqual([["alpha", "show"], ["alpha", "preview"], ["alpha", "set"], ["alpha", "show"],
         ["alpha", "reset"], ["alpha", "show"], ["alpha", "preview"], ["beta", "show"]]);
+      await browser.evaluate(`showOverview("alpha", "busy", 25, false, 800, true)`);
+      await wait(`${q(host)}.innerText.includes("2 KiB")`);
+      expect(await browser.evaluate(`${q(host)}.innerText`)).toMatch(/Context composition[\s\S]*System prompt\s*1 KiB[\s\S]*Tool results\s*4 · 2 KiB/);
+      expect(await browser.evaluate(`${q(host)}.innerText`)).not.toContain("800");
+      await browser.evaluate(`showOverview("beta", "busy", 25, false, 900, true)`);
+      await wait(`${q(host)}.innerText.includes("No context recorded for this branch yet.")`);
+      expect(await browser.evaluate(`${q(host)}.innerText`)).not.toContain("2 KiB");
     } finally {
       releasePreview.resolve();
     }

@@ -11,7 +11,7 @@ const initialSession = {
 async function workbench(width: number, height: number, run: (browser: Bun.WebView, actions: readonly unknown[]) => Promise<void>,
   running = false, beforeDetails?: (read: number) => Promise<void>, ledger = false,
   identity?: Pick<typeof initialSession, "cwd" | "name">, cookieSignIn = false) {
-  const session = { ...initialSession, ...(ledger ? { name: "会话 · 工作台检查", cwd: "/fixture/workbench" } : {}),
+  let session = { ...initialSession, ...(ledger ? { name: "会话 · 工作台检查", cwd: "/fixture/workbench" } : {}),
     ...identity, running };
   const bundle = await Bun.build({ entrypoints: ["src/web/app.ts"], target: "browser" });
   const script = bundle.outputs[0];
@@ -35,8 +35,8 @@ async function workbench(width: number, height: number, run: (browser: Bun.WebVi
       "/api/events": () => new Response(new ReadableStream<string>({
         start(controller) { controller.enqueue(": fixture\n\n"); },
       }).pipeThrough(new TextEncoderStream()), { headers: { "Content-Type": "text/event-stream" } }),
-      [`/api/sessions/${session.id}`]: Response.json({
-        session, state: { isStreaming: running, pendingMessageCount: running ? 2 : 0,
+      [`/api/sessions/${session.id}`]: () => Response.json({
+        session, state: { isStreaming: session.running, pendingMessageCount: session.running ? 2 : 0, currentTurnId: "fixture-turn",
           effectivePermissionPreset: running ? "full-access" : "ask",
           model: { provider: "fixture", id: "review", reasoning: true }, thinkingLevel: "high",
           contextUsage: { percent: ledger ? 27.109 : 27.094 },
@@ -54,7 +54,9 @@ async function workbench(width: number, height: number, run: (browser: Bun.WebVi
         status: "ok", level: "high", source: "session", availableLevels: ["off", "low", "high"],
       }),
       [`/api/sessions/${session.id}/actions`]: async (request: Request) => {
-        actions.push(await request.json());
+        const action = await request.json();
+        actions.push(action);
+        if (action.action === "abort") session = { ...session, running: false };
         return Response.json({ session, result: {} });
       },
       [`/api/sessions/${session.id}/workbench-status`]: Response.json({
@@ -292,6 +294,7 @@ for (const [width, height] of [[320, 420], [390, 420], [390, 844]] as const) {
       await tap("#details-button");
       await visible(browser, "#runtime-metrics .metric-highlights");
       await visible(browser, "#runtime-context-controls:not([hidden]) .context-gauge rect[width]");
+      await browser.evaluate(`Promise.allSettled(document.querySelector('#runtime-shortcuts').getAnimations().map(animation => animation.finished))`);
       await captureAlignment(browser, `inspector-${width}x${height}`);
       expect(await browser.evaluate(`(() => {
         const context = document.querySelector("#runtime-context-controls");
@@ -510,7 +513,7 @@ for (const [width, height, docked, compact] of [
           approvalAbsent: !find("#approval"),
           titleFits: title.clientHeight <= parseFloat(getComputedStyle(title).lineHeight) + 1 && title.scrollWidth <= title.clientWidth,
           toolbarRows: rows(controls),
-          metaRows: rows(["#context-usage", "#command-mode"]),
+          metaRows: rows(["#context-usage", "#cache-usage"]),
           options: shown("#compose-options-button"), model: shown("#model"),
           titleX: rect(".session-heading").left, hasTrace: !!find("#session-trace"),
           ledgerX: rect("#messages .message header").left, editorX: rect(".compose-box").left,
@@ -631,34 +634,20 @@ browserTest("overview distinguishes measured zero from missing data and disclose
   });
 });
 
-browserTest("overview refresh preserves focus on the command reached while native details were loading", async () => {
+browserTest("overview refresh preserves focus on the metrics disclosure while native details are loading", async () => {
   const requested = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<void>();
-  const command = '#runtime-metrics button[aria-label="插入命令：/other"]';
+  const summary = '#runtime-metrics [data-overview-disclosure="metrics"] summary';
   await workbench(1440, 900, async browser => {
     await visible(browser, "#runtime-metrics .metric-highlights");
-    await browser.evaluate(`new Promise((resolve, reject) => {
-      const panel = document.querySelector("#runtime-metrics");
-      const timer = setTimeout(() => { observer.disconnect(); reject(Error("Command options did not render")); }, 3500);
-      const observer = new MutationObserver(check);
-      function check() {
-        const summary = panel.querySelector(${JSON.stringify(command)})?.closest("details")?.querySelector("summary");
-        if (!summary) return;
-        observer.disconnect(); clearTimeout(timer); summary.focus(); resolve(true);
-      }
-      observer.observe(panel, { subtree: true, childList: true });
-      check();
-    })`);
-    await browser.press("Enter");
     await browser.click("#details-refresh");
     try {
       await requested.promise;
       await browser.evaluate(`(() => {
-        const button = document.querySelector(${JSON.stringify(command)});
-        button.closest("details").querySelector("summary").focus();
+        document.querySelector(${JSON.stringify(summary)}).focus();
       })()`);
-      await browser.press("Tab");
-      expect(await browser.evaluate(`document.activeElement.matches(${JSON.stringify(command)})`)).toBe(true);
+      await browser.press("Enter");
+      expect(await browser.evaluate(`document.activeElement.matches(${JSON.stringify(summary)})`)).toBe(true);
     } finally {
       reply.resolve();
     }
@@ -669,7 +658,7 @@ browserTest("overview refresh preserves focus on the command reached while nativ
       function check() {
         if (!panel.querySelector('[data-tone="cost"]').innerText.includes("0.01234")) return;
         changes.disconnect(); clearTimeout(watchdog);
-        resolve(document.activeElement.matches(${JSON.stringify(command)}));
+        resolve(document.activeElement.matches(${JSON.stringify(summary)}) && document.activeElement.parentElement.open);
       }
       changes.observe(panel, { subtree:true, childList:true }); check();
     })`);
@@ -911,8 +900,18 @@ browserTest("Shift+Enter sends once while Enter, composition, and existing short
 
 browserTest("command picker browses real results by keyboard and inserts without sending", async () => {
   await workbench(320, 480, async (browser, actions) => {
-    await browser.click("#command-mode");
-    await browser.click("#command-picker");
+    expect(await browser.evaluate(`document.querySelectorAll('#composer :is(#command-mode, #command-picker)').length`)).toBe(0);
+    const clickInManager = async (selector: string) => {
+      await visible(browser, selector);
+      await browser.evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:"center"})`);
+      await browser.click(selector);
+    };
+    await browser.click("#manage-button");
+    await clickInManager("#command-compatibility summary");
+    await clickInManager("#command-mode");
+    expect(await browser.evaluate(`document.querySelector('#manage-dialog').open`)).toBe(false);
+    await browser.click("#manage-button");
+    await clickInManager("#command-picker");
     await visible(browser, "#command-list button[data-invocation]");
     const row = () => browser.evaluate<string>("document.activeElement.dataset.invocation");
     const invocations = await browser.evaluate<string[]>(`Array.from(
@@ -923,11 +922,41 @@ browserTest("command picker browses real results by keyboard and inserts without
     expect(await row()).toBe(invocations[1]);
     await browser.press("Enter");
     expect(await browser.evaluate(`[
-      document.querySelector("#command-dialog").open, document.activeElement.id, document.querySelector("#prompt").value
-    ]`)).toEqual([false, "prompt", `${invocations[1]} `]);
+      document.querySelector("#command-dialog").open, document.querySelector("#manage-dialog").open,
+      document.activeElement.id, document.querySelector("#prompt").value
+    ]`)).toEqual([false, false, "prompt", `${invocations[1]} `]);
     expect(actions).toEqual([]);
   });
 });
+
+for (const selection of ["steer", "follow_up"] as const) {
+  browserTest(`${selection} sends to a live turn but starts normally after Stop`, async () => {
+    await workbench(390, 640, async (browser, actions) => {
+      await browser.click("#compose-options-button");
+      await browser.evaluate(`(() => { const select = document.querySelector('#prompt-mode');
+        select.value = '${selection}'; select.dispatchEvent(new Event('change'));
+      })()`);
+      await browser.click("#prompt");
+      await browser.type("For the running turn");
+      await browser.click("#send");
+      await browser.evaluate(`new Promise(resolve => { const node = document.querySelector('#prompt');
+        const check = () => !node.value ? resolve(true) : requestAnimationFrame(check); check();
+      })`);
+      await browser.click("#stop");
+      await browser.click("#prompt");
+      await browser.type("Start the next turn now");
+      await visible(browser, '#send:not([hidden]):not(:disabled)');
+      expect(await browser.evaluate(`document.querySelector('#prompt-mode').value`)).toBe(selection);
+      await browser.click("#send");
+      expect(actions).toEqual([
+        expect.objectContaining({ action: "prompt", mode: selection, expectedTurnId: "fixture-turn", message: "For the running turn" }),
+        { action: "abort" },
+        expect.objectContaining({ action: "prompt", mode: "prompt", message: "Start the next turn now" }),
+      ]);
+      expect(actions.at(-1)).not.toHaveProperty("expectedTurnId");
+    }, true);
+  });
+}
 
 browserTest("Todo lives in run details rather than the composer footer and keeps the draft", async () => {
   await workbench(320, 640, async (browser, actions) => {

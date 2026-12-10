@@ -137,7 +137,7 @@ async function mount(width = 390, theme = "light") {
   } catch (error) { await dispose(); throw error; }
 }
 
-browserTest("Agents keeps both route settings visible independently of ACP availability and the editor", async () => {
+browserTest("Agents browses routes and models while busy without saving or dispatching", async () => {
   await using fixture = await mount(320);
   const { run, wait, capture, browser } = fixture;
   const ledger = "document.querySelector('.acp-route-ledger')";
@@ -145,21 +145,29 @@ browserTest("Agents keeps both route settings visible independently of ACP avail
   await wait(`${ledger}?.innerText.includes('native/ordinary')`);
   await wait("document.querySelector('#acp-agent-directory').innerText.includes('No ACP manifest')");
   expect(await run(`${ledger}.innerText`)).toContain("Not bound");
-  await run("openTab('agents','native-routes')");
+  await run("openTab('agents','native-routes','busy')");
   await wait(`${ledger}?.innerText.includes('external-category')`);
   expect(await run(`${ledger}.innerText`)).toContain("native/default");
   await capture("agents-ledger");
-  await run("const opener = document.querySelector('#subagent-route-settings'); opener.focus(); opener.click()");
-  await wait("control('New route')");
-  expect(await run(`${ledger}.getClientRects().length && document.querySelector('#acp-agent-directory').getClientRects().length`)).toBe(1);
-  expect(await run("document.activeElement.closest('#subagent-route-editor') !== null")).toBe(true);
-  expect(await run(`(() => { const scroller = document.querySelector('#details-scroll').getBoundingClientRect();
-    const focus = document.activeElement.getBoundingClientRect(); return focus.top >= scroller.top && focus.bottom <= scroller.bottom; })()`)).toBe(true);
+  const edit = `document.querySelector('[data-route-key="categories:reviewer"] button')`;
+  await run(`${edit}.focus(); ${edit}.click()`);
+  await wait("control('Edit native model')");
+  expect(await run("calls.filter(c => c.body.input.action === 'show').at(-1).body.input")).toEqual({
+    action: "show", kind: "native", section: "categories", name: "reviewer",
+  });
+  await run("control('Edit native model').click(); control('Save changes').click()");
+  expect(await run("control('Save changes').getAttribute('aria-disabled')")).toBe("true");
   await browser.press("Escape");
-  expect(await run("document.activeElement.id")).toBe("subagent-route-settings");
+  await browser.press("Escape");
+  expect(await run(`document.activeElement === ${edit}`)).toBe(true);
   expect(await run(`(() => { const scroller = document.querySelector('#details-scroll').getBoundingClientRect();
     const focus = document.activeElement.getBoundingClientRect(); return focus.top >= scroller.top && focus.bottom <= scroller.bottom; })()`)).toBe(true);
-  expect(await run("document.querySelector('#subagent-route-settings').getAttribute('aria-expanded')")).toBe("false");
+  await run(`document.querySelector('[aria-label="Run reviewer (Category)"]').click()`);
+  await wait(`document.querySelector('#acp-agent-model option[value="category/precise"]')`);
+  await run("document.querySelector('#acp-agent-prompt').value = 'Preview this'; control('Review run').click(); control('Confirm run').click()");
+  expect(await run("control('Confirm run').getAttribute('aria-disabled')")).toBe("true");
+  expect(await run("[calls.filter(c => c.body.surface === 'agent' || c.body.input.action === 'set'), document.querySelector('#prompt').value]"))
+    .toEqual([[], "Original conversation draft"]);
 });
 
 browserTest("Agents opens the roster and only dispatches the selected raw model after explicit confirmation", async () => {
@@ -184,9 +192,8 @@ browserTest("Agents opens the roster and only dispatches the selected raw model 
     { role: "external-fixture", model: "provider/precise", prompt: "Do the work", requestId: expect.any(String) },
   ]);
   expect(await run("[accepted,document.querySelector('#prompt').value]")).toEqual([[['agent', 'session:a']], "Original conversation draft"]);
-  await run("document.querySelector('#subagent-route-settings').click()");
-  await wait("document.querySelector('#subagent-route-editor').textContent.includes('No native routes reported')");
-  expect(await run("calls.at(-1).body")).toEqual({ surface: "routes", input: { action: "list", kind: "native" } });
+  await wait("document.querySelector('#subagent-route-panel').textContent.includes('No native routes reported')");
+  expect(await run("calls.filter(c => c.body.surface === 'routes').map(c => c.body.input)")).toEqual([{ action: "list", kind: "native" }]);
   await capture("routes");
   await run("openTab('tools'); document.querySelector('#acp-settings').click()");
   await wait("document.querySelector('#acp-backend-panel [data-role=external-fixture]')");
@@ -224,7 +231,7 @@ browserTest("DAG reads options lazily, fences a stale model read and sends disti
   await using fixture = await mount(390, "dark");
   const { run, wait, capture, browser } = fixture;
   await run(`window.setField = (id, value) => { const control = document.getElementById(id); control.value=value;
-    control.dispatchEvent(new Event('change',{bubbles:true})); }; openTab('dag','unconfigured')`);
+    control.dispatchEvent(new Event('change',{bubbles:true})); }; openTab('dag','unconfigured','busy')`);
   expect(await run("calls.length")).toBe(0);
   await run("document.querySelector('#dag-acp-models').click()");
   await wait("document.querySelector('#acp-dag-role-1 option[value=\"categories:ordinary\"]')");
@@ -233,7 +240,7 @@ browserTest("DAG reads options lazily, fences a stale model read and sends disti
   expect(await run("calls.some(c => c.body.surface === 'options' || c.body.surface === 'backends')")).toBe(false);
   await run("window.holdOptions = true; setField('acp-dag-role-1','agents:custom')");
   await wait("window.replyOptions");
-  await run(`openTab('dag','mixed'); document.querySelector('#dag-acp-models').focus(); document.querySelector('#dag-acp-models').click();
+  await run(`openTab('dag','mixed','busy'); document.querySelector('#dag-acp-models').focus(); document.querySelector('#dag-acp-models').click();
     replyOptions({models:[{provider:'stale',id:'should-not-appear'}]});`);
   expect(await run("calls.find(c => c.body.surface === 'options').signal.aborted")).toBe(true);
   await wait("document.querySelector('#acp-dag-role-1 option[value=\"agents:custom\"]')");
@@ -247,11 +254,15 @@ browserTest("DAG reads options lazily, fences a stale model read and sends disti
     document.querySelector('#acp-dag-dep-2-1').click()`);
   await capture("dag-mixed-editor");
   await run("control('Review DAG').click()");
+  expect(await run("control('Confirm start').getAttribute('aria-disabled')")).toBe("true");
+  await run("control('Confirm start').click()");
+  expect(await run("[calls.filter(c => c.body.surface === 'dag'), document.querySelector('#prompt').value]"))
+    .toEqual([[], "Original conversation draft"]);
   expect(await run("document.activeElement.textContent")).toBe("Cancel");
   await browser.press("Escape");
   expect(await run("document.activeElement.textContent")).toBe("Review DAG");
   expect(await run("calls.filter(c => c.body.surface === 'dag').length")).toBe(0);
-  await run("control('Review DAG').click(); control('Confirm start').click()");
+  await run("openTab('dag','mixed'); control('Review DAG').click(); control('Confirm start').click()");
   await wait("accepted.length === 1");
   expect(await run("calls.at(-1).body.input.nodes")).toEqual([
     { id: "node-1", source: "native", kind: "agent", role: "custom", model: "native/vendor/override", prompt: "Check locally", dependsOn: [] },
@@ -299,7 +310,7 @@ browserTest("fences receipts when the latest view no longer owns the request, an
 browserTest("ordinary Agents creates a category and edits a role only on explicit save", async () => {
   await using fixture = await mount(390, "dark");
   const { run, wait, capture } = fixture;
-  await run("openTab('agents','native-routes'); document.querySelector('#subagent-route-settings').click()");
+  await run("openTab('agents','native-routes')");
   await wait("control('New route')");
   await run(`window.editControl = (label) => [...document.querySelectorAll('#subagent-route-panel .acp-routes__page:not([hidden]) label')]
     .find(node => node.firstElementChild.textContent === label).lastElementChild;

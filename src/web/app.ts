@@ -159,6 +159,7 @@ let transport: "waiting" | "open" | "lost" = "waiting";
 let recovering: false | "engine" | "transport" = false;
 let bootstrapped = false;
 let nativeExtraManagement = false;
+let nativeContextComposition = false;
 let unprotected = false;
 let bootError = "";
 let listError = "";
@@ -887,6 +888,7 @@ async function bootstrap(reconcile = false): Promise<void> {
     void workbenchState.refresh();
     engine = object(data.engine);
     nativeExtraManagement = data.extraManagement === true;
+    nativeContextComposition = data.nativeContextComposition === true;
     unprotected = data.unprotected === true;
     handoffSupport = object(data.handoff);
     const fileBrowser = object(data.fileBrowser);
@@ -1436,7 +1438,8 @@ function renderView(): void {
   const send = btn("send");
   send.hidden = commandInput || (view.running && (chosenMode === "prompt" || blocked));
   send.disabled = !canSend || busy || posting || draft.reading || (!draft.text.trim() && !draft.attachments.length);
-  const sendLabel = chosenMode === "follow_up" ? tr("排队", "Queue") : chosenMode === "steer" ? tr("发送引导", "Steer") : tr("发送", "Send");
+  const sendLabel = view.running && chosenMode === "follow_up" ? tr("排队", "Queue")
+    : view.running && chosenMode === "steer" ? tr("发送引导", "Steer") : tr("发送", "Send");
   box("send-label").textContent = send.title = sendLabel;
   const execute = btn("send-command");
   execute.hidden = !commandInput;
@@ -1472,11 +1475,10 @@ function renderView(): void {
           : view.compacting ? tr("等压缩完成后再发送。", "Send after compaction finishes.") : draft.reading ? tr("正在处理附件…", "Preparing attachments…")
             : posting && draft.attachments.length ? tr("正在发送附件…", "Sending attachments…")
             : view.running && chosenMode === "prompt" ? tr("停止本轮，或选引导或排队。", "Stop this turn, or choose Steer or Queue.")
-              : !view.running && chosenMode !== "prompt" ? tr("消息将进入下一轮。", "Starts in the next turn.")
-                 : tr("Shift + Enter 发送", "Shift + Enter to send"));
+              : tr("Shift + Enter 发送", "Shift + Enter to send"));
   box("composer-hint").textContent = hint;
   box("composer-hint").classList.toggle("sr-only", online && !pending && !blocked &&
-    !draft.reading && !(posting && draft.attachments.length) && !view.compacting && !commandInput && (chosenMode === "prompt" || view.running));
+    !draft.reading && !(posting && draft.attachments.length) && !view.compacting && !commandInput);
   notice(box("compose-error"), (commandMode ? draft.commandError : draft.error) || view.optionsError ||
     (!manager.open && release?.status === "failed" ? release.error : ""));
   interactions.render(view.requests, online && !pending, (id, answer) => answerRequest(view, id, answer));
@@ -2253,11 +2255,13 @@ async function sendPrompt(): Promise<void> {
   if (!view || btn("send").disabled || btn("send").hidden) return;
   const id = view.session.id;
   const draft = draftFor(id);
-  const { text, mode: selectedMode, attachments } = draft;
-  const turn = selectedMode === "prompt" ? "" : str(view.state.currentTurnId);
   const old = draft.admission;
-  const clientMessageId = old && old.text === text && old.mode === selectedMode && old.turn === turn && old.attachments === attachments
-    ? old.id : newClientMessageId();
+  const { text, attachments } = draft;
+  // An unconfirmed write retains its original mode and fence for deduplication.
+  const retry = old && old.text === text && old.attachments === attachments;
+  const selectedMode = retry ? old.mode : view.running ? draft.mode : "prompt";
+  const turn = retry ? old.turn : selectedMode === "prompt" ? "" : str(view.state.currentTurnId);
+  const clientMessageId = retry ? old.id : newClientMessageId();
   draft.error = "";
   sending.add(id);
   renderView();
@@ -2764,6 +2768,7 @@ const extraEntries = [
   { id: "prompt-library-button", surface: "prompts", owner: promptLibrary, slot: "prompt-library-slot" },
   { id: "session-mode-settings", surface: "mode", owner: manager, slot: "session-extension-slot" },
 ] as const;
+let promptLibraryView: View | undefined;
 
 const acpNative = mountAcpNative({
   request: (path, body, signal) => api.request(path, body, signal),
@@ -2799,7 +2804,10 @@ function openExtraEntry({ id, surface, owner, slot }: typeof extraEntries[number
   const command = getExtraExtensionCommand(surface);
   if (!command) return;
   const owningView = () => owner.open;
-  if (owner === promptLibrary && !promptLibrary.open) promptLibrary.showModal();
+  if (owner === promptLibrary && !promptLibrary.open) {
+    promptLibraryView = view;
+    promptLibrary.showModal();
+  }
   if (!owningView()) return;
   const origin = btn(id);
   extensionPanel.open({ invocation: surface, native: true, command, origin, owner, slot: box(slot),
@@ -2825,12 +2833,13 @@ function syncContextControls(view: View | undefined): void {
   const overview = btn("runtime-open-overview").getAttribute("aria-selected") === "true";
   contextControls.sync(inspector.open && overview && extraSession(view) && !peekDetails && view.detailData ? {
     sessionId: view.session.id, viewKey: view.session.id,
-    availability: nativeExtraManagement ? extensionAvailability(view) : "unsupported",
+    availability: extensionAvailability(view), extraManagement: nativeExtraManagement, composition: nativeContextComposition,
     ...projectOverviewContext(view.detailData, view.state),
   } : undefined);
 }
 
 function extensionAvailability(view: View) {
+  if (!navigator.onLine) return "offline";
   if (connection !== "online") return connection;
   const id = view.session.id;
   if (current !== view || view.status !== "ready" || !view.session.active || view.session.archived ||
@@ -2891,6 +2900,7 @@ function insertCommand(view: View, invocation: string): void {
   draft.commandText = `${invocation}${rest || " "}`;
   draft.commandError = "";
   if (commandDialog.open) commandDialog.close();
+  if (manager.open) manager.close();
   if (inspector.matches(":modal")) closeDetails(false);
   showCommandMode(view, true);
   prompt.setSelectionRange(invocation.length + 1, invocation.length + 1);
@@ -3385,8 +3395,7 @@ function loadDetailStats(view: View): void {
     overviewDirty = false;
     if (engine.online !== false) rememberGenerationSpeed(view, data.generationSpeed);
     queue.update(num(object(data.state).pendingMessageCount));
-    renderDetails(data, view.state, view.options, { insertCommand: command => insertCommand(view, command) },
-      tree, queue.root, view.generationSpeed);
+    renderDetails(data, view.state, tree, queue.root, view.generationSpeed);
     syncContextControls(view);
     revealDetailsTarget();
   }).catch(error => {
@@ -3839,7 +3848,7 @@ function listen(): void {
   const optionsOpen = () => composeOptionsButton.getAttribute("aria-expanded") === "true";
   composeOptionsButton.addEventListener("click", () => setComposeOptions(!optionsOpen()));
   const dismissOptionsOutside = (event: Event) => {
-    if (optionsOpen() && event.target instanceof Node && !composeOptionsButton.contains(event.target)
+    if (!promptLibrary.open && optionsOpen() && event.target instanceof Node && !composeOptionsButton.contains(event.target)
       && !composeOptions.contains(event.target)) setComposeOptions(false);
   };
   document.addEventListener("click", dismissOptionsOutside);
@@ -3892,11 +3901,13 @@ function listen(): void {
   for (const owner of [commandDialog, promptLibrary, manager, inspector]) extensionPanel.bind(owner);
   for (const entry of extraEntries) btn(entry.id).addEventListener("click", () => openExtraEntry(entry));
   promptLibrary.addEventListener("close", () => {
-    if (promptLibrary.open || document.querySelector("dialog:modal") || document.activeElement !== document.body) return;
+    if (promptLibrary.open) return;
+    const view = promptLibraryView;
+    promptLibraryView = undefined;
     const origin = btn("prompt-library-button");
-    if (origin.getClientRects().length && (!mobile.matches || navOpen)) origin.focus({ preventScroll: true });
-    else if (mobile.matches) btn("open-navigation").focus({ preventScroll: true });
-    else if (railCollapsed) btn("rail-toggle").focus({ preventScroll: true });
+    if (!view || !extraSession(view) || origin.hidden || document.querySelector("dialog:modal")) return;
+    if (usesComposeOptionsPopover()) setComposeOptions(true);
+    origin.focus({ preventScroll: true });
   });
   btn("session-path-trigger").addEventListener("click", () => {
     const cwd = box("session-path").textContent;
@@ -3977,7 +3988,7 @@ function listen(): void {
     if (!current || !inspector.open) return;
     if (nativePanel() === "tasks") taskOutput.refresh();
     loadDetails(current, true);
-    if (overviewSelected()) detailsTree?.refresh();
+    if (overviewSelected()) { detailsTree?.refresh(); contextControls.refreshComposition(); }
   });
   inspector.querySelector("[data-close]")?.addEventListener("click", dismissDetails);
   inspector.addEventListener("cancel", event => {
@@ -3986,7 +3997,9 @@ function listen(): void {
     dismissDetails();
   });
   btn("command-mode").addEventListener("click", () => {
-    if (current) showCommandMode(current, !draftFor(current.session.id).commandMode);
+    if (!current) return;
+    manager.close();
+    showCommandMode(current, !draftFor(current.session.id).commandMode);
   });
   btn("command-picker").addEventListener("click", () => { if (current) void openCommandPicker(current); });
   bindCommandListKeys(commandDialog, inp("command-search"), box("command-list"));

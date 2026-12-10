@@ -3,13 +3,14 @@ import { button, el, field, num, object, str } from "./dom.ts";
 import type { Wire } from "./dom.ts";
 import { tr, uiLocale } from "./locale.ts";
 import type { OverviewContext } from "./details.ts";
-import type { WebExtraRequest } from "../web-extra-management.ts";
+import type { WebContextSnapshot, WebExtraRequest } from "../web-extra-management.ts";
 
 export type ContextControlsContext = OverviewContext & {
   readonly sessionId: string;
   readonly viewKey: object | string;
   readonly availability: "ready" | "busy" | "connecting" | "offline" | "unavailable" | "unsupported";
   readonly extraManagement?: boolean;
+  readonly composition?: boolean;
 };
 
 type Input = Extract<WebExtraRequest, { surface: "auto-compact" }>["input"];
@@ -21,6 +22,13 @@ const number = new Intl.NumberFormat(uiLocale, { maximumFractionDigits: 2 });
 const count = (value: number | undefined) => value === undefined ? "—" : number.format(value);
 const percent = (value: number) => `${number.format(value)}%`;
 const tokens = (value: number) => `${number.format(value)} ${tr("token", "tokens")}`;
+const bytes = (value: number) => value < 1024 ? `${number.format(value)} B` : `${number.format(value / 1024)} KiB`;
+const contextRoles = [
+  ["user", tr("用户消息", "User messages")], ["assistant", tr("助手消息", "Assistant messages")],
+  ["toolResult", tr("工具结果", "Tool results")], ["compactionSummary", tr("压缩摘要", "Compaction summaries")],
+  ["branchSummary", tr("分支摘要", "Branch summaries")], ["custom", tr("扩展消息", "Extension messages")],
+  ["bashExecution", tr("终端输出", "Terminal output")],
+] as const satisfies readonly [keyof WebContextSnapshot["messages"], string][];
 
 function readSettings(value: unknown): Settings | undefined {
   const raw = object(value);
@@ -48,7 +56,7 @@ function reading(label: string): [HTMLElement, HTMLElement] {
 
 export function mountContextControls(host: HTMLElement, { request }: {
   readonly request: (path: string, body: WebExtraRequest, signal: AbortSignal) => Promise<Wire>;
-}): { sync: (context?: ContextControlsContext) => void } {
+}): { sync: (context?: ContextControlsContext) => void; refreshComposition: () => void } {
   const usage = el("section", "context-usage stack stack--tight");
   const usageHead = el("header", "row row--between");
   const usagePercent = el("span", "context-percent numerical");
@@ -70,14 +78,15 @@ export function mountContextControls(host: HTMLElement, { request }: {
   readings.append(used, windowSize);
   usage.append(usageHead, meter, gauge, readings);
 
-  const counts = el("dl", "context-readings");
-  const [user, userValue] = reading(tr("用户消息", "User messages"));
-  const [assistant, assistantValue] = reading(tr("助手消息", "Assistant messages"));
-  const [tools, toolsValue] = reading(tr("工具调用", "Tool calls"));
-  counts.append(user, assistant, tools);
   const composition = el("div", "context-composition stack stack--tight");
-  composition.append(el("h4", "small", tr("会话计数", "Session counts")), counts,
-    el("p", "small muted", tr("原生未报告 token 分类。", "Token breakdown not reported.")));
+  const compositionHead = el("header", "row row--between");
+  const compositionRefresh = button(tr("刷新", "Refresh"), () => void loadComposition(), "button--quiet small");
+  compositionRefresh.setAttribute("aria-label", tr("刷新上下文组成", "Refresh context composition"));
+  const compositionStatus = el("p", "small muted");
+  compositionStatus.setAttribute("role", "status");
+  const compositionRows = el("dl", "context-readings");
+  compositionHead.append(el("h3", "", tr("上下文组成", "Context composition")), compositionRefresh);
+  composition.append(compositionHead, compositionStatus, compositionRows);
 
   const form = el("form", "context-compaction stack stack--tight");
   const active = el("span", "small muted");
@@ -117,12 +126,64 @@ export function mountContextControls(host: HTMLElement, { request }: {
   let retryRead = false;
   let message = "";
   let error = false;
-  const canRequest = (scope: ContextControlsContext | undefined) => scope?.availability === "ready" && scope.extraManagement !== false;
+  let compositionRequest: AbortController | undefined;
+  let compositionAttempted = false;
+  const canRead = (scope: ContextControlsContext | undefined) => scope?.extraManagement !== false &&
+    (scope?.availability === "ready" || scope?.availability === "busy");
+  const canReadComposition = () => context?.composition === true &&
+    (context.availability === "ready" || context.availability === "busy" || context.availability === "unsupported");
+
+  async function loadComposition(): Promise<void> {
+    if (!context || !canReadComposition() || compositionRequest) return;
+    const owner = context;
+    const controller = compositionRequest = new AbortController();
+    compositionAttempted = true;
+    compositionRefresh.disabled = true;
+    compositionStatus.textContent = tr("正在读取…", "Reading…");
+    const note = (text: string) => { compositionRows.replaceChildren(); compositionStatus.textContent = text; };
+    try {
+      const reply = await request(`${sessionPath(owner.sessionId)}/extra`, { surface: "context", input: { action: "show" } },
+        AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]));
+      if (compositionRequest !== controller) return;
+      if (reply.ok !== true) {
+        if (reply.code === "unsupported") return note(tr("当前 Native 不提供上下文组成。", "This Native runtime does not report context composition."));
+        throw new RequestError("", 502, str(reply.code));
+      }
+      const snapshot = object(reply.result).snapshot as WebContextSnapshot | null;
+      if (snapshot === null) return note(tr("此分支尚未记录上下文。", "No context recorded for this branch yet."));
+      const model = snapshot.model;
+      const modelKey = model && `${model.provider}/${model.id}`;
+      if (owner.modelKey && modelKey && owner.modelKey !== modelKey) {
+        return note(tr("等待当前模型的上下文。", "Waiting for this model’s context."));
+      }
+      const rows: HTMLElement[] = [];
+      const add = (label: string, value: string) => {
+        const [row, cell] = reading(label);
+        cell.textContent = value;
+        rows.push(row);
+      };
+      add(tr("系统提示", "System prompt"), bytes(snapshot.systemPrompt.textBytes));
+      for (const [role, label] of contextRoles) {
+        const value = snapshot.messages[role];
+        if (value && (value.entries || value.textBytes)) add(label, `${count(value.entries)} · ${bytes(value.textBytes)}`);
+      }
+      if (snapshot.activeTools !== null) add(tr("可用工具", "Active tools"), count(snapshot.activeTools));
+      compositionRows.replaceChildren(...rows);
+      const time = new Date(snapshot.capturedAt).toLocaleTimeString(uiLocale, { hour12: false });
+      compositionStatus.textContent = tr(`最近采样 ${time} · 文本体积，不是 token`, `Last sampled ${time} · Text size, not tokens`);
+    } catch {
+      if (compositionRequest === controller) note(tr("无法读取上下文组成。", "Couldn't read context composition."));
+    } finally {
+      if (compositionRequest === controller) { compositionRequest = undefined; render(); }
+    }
+  }
 
   function render(): void {
     const availability = context?.extraManagement === false ? "unsupported" : context?.availability;
     const usage = context?.usage;
     host.hidden = !context;
+    composition.hidden = context?.composition !== true;
+    compositionRefresh.disabled = !canReadComposition() || Boolean(compositionRequest);
     const reportedPercent = usage?.status === "ok" ? usage.percent : undefined;
     usagePercent.textContent = reportedPercent === undefined ? notReported : percent(reportedPercent);
     meter.hidden = reportedPercent === undefined;
@@ -132,9 +193,6 @@ export function mountContextControls(host: HTMLElement, { request }: {
     }
     usedValue.textContent = count(usage?.status === "ok" ? usage.tokens : undefined);
     windowValue.textContent = count(usage?.status === "ok" ? usage.window : undefined);
-    userValue.textContent = count(context?.userMessages);
-    assistantValue.textContent = count(context?.assistantMessages);
-    toolsValue.textContent = count(context?.toolCalls);
     active.textContent = context?.autoCompactionEnabled === undefined ? "" : context.autoCompactionEnabled
       ? tr("已开启", "On") : tr("已关闭", "Off");
     model.textContent = settings ? tr(`${settings.model} · 用户配置`, `${settings.model} · User settings`) : "—";
@@ -149,18 +207,20 @@ export function mountContextControls(host: HTMLElement, { request }: {
     save.disabled = input.readOnly || !valid || Boolean(settings && setsSameThreshold(settings, candidate));
     reset.disabled = input.readOnly || settings?.override == null;
     retry.hidden = !retryRead;
-    retry.disabled = !ready;
-    status.classList.toggle("error", error && ready);
-    const availabilityMessage = availability === "busy" ? tr("会话忙碌。", "Session busy.")
+    retry.disabled = !canRead(context) || Boolean(pending);
+    status.classList.toggle("error", error);
+    const availabilityMessage = availability === "busy" && settings ? tr("本轮结束后可修改。", "Editable after this turn.")
       : availability === "offline" ? tr("已离线。", "Offline.")
       : availability === "connecting" ? tr("正在连接…", "Connecting…")
       : availability === "unsupported" || availability === "unavailable" ? tr("阈值设置不可用。", "Threshold settings unavailable.") : "";
-    const nextStatus = availabilityMessage || message;
+    const nextStatus = message || availabilityMessage;
     if (status.textContent !== nextStatus) status.textContent = nextStatus;
   }
 
   async function run(operation: Input): Promise<void> {
-    if (!context || !canRequest(context) || pending) return;
+    const action = operation.action;
+    const write = action === "set" || action === "reset";
+    if (!context || !canRead(context) || (write && context.availability !== "ready") || pending) return;
     const controller = pending = new AbortController();
     const path = `${sessionPath(context.sessionId)}/extra`;
     const expectedModel = context.modelKey;
@@ -171,8 +231,6 @@ export function mountContextControls(host: HTMLElement, { request }: {
       if (reply.ok !== true) throw new RequestError("", 422, str(reply.code));
       return object(reply.result);
     };
-    const action = operation.action;
-    const write = action === "set" || action === "reset";
     attempted = true;
     retryRead = false;
     error = false;
@@ -220,8 +278,17 @@ export function mountContextControls(host: HTMLElement, { request }: {
 
   input.addEventListener("input", () => { if (!retryRead) { message = ""; error = false; } render(); });
   form.addEventListener("submit", event => { event.preventDefault(); submit("set"); });
-  return { sync(next) {
-    if (context?.sessionId !== next?.sessionId || context?.viewKey !== next?.viewKey || context?.modelKey !== next?.modelKey ||
+  return { refreshComposition: () => { void loadComposition(); }, sync(next) {
+    const changed = context?.sessionId !== next?.sessionId || context?.viewKey !== next?.viewKey || context?.modelKey !== next?.modelKey;
+    const ended = context?.availability === "busy" && next?.availability === "ready";
+    if (changed || context?.composition !== next?.composition) {
+      compositionRequest?.abort();
+      compositionRequest = undefined;
+      compositionAttempted = false;
+      compositionRows.replaceChildren();
+      compositionStatus.textContent = "";
+    }
+    if (changed ||
         (context?.extraManagement === false) !== (next?.extraManagement === false)) {
       pending?.abort();
       pending = settings = undefined;
@@ -230,6 +297,7 @@ export function mountContextControls(host: HTMLElement, { request }: {
     }
     context = next;
     render();
-    if (canRequest(next) && !attempted) void run({ action: "show" });
+    if (canRead(next) && !attempted) void run({ action: "show" });
+    if (canReadComposition() && (!compositionAttempted || ended)) void loadComposition();
   } };
 }

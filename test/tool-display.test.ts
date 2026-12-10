@@ -94,7 +94,7 @@ browserTest("Mobile tool disclosures and buttons avoid the rectangular native ta
   await withWorkbench(390, [{ role: "user", content: "Inspect the workspace" }, assistant(...calls),
     ...calls.map(item => result(String(item.id), String(item.name), false, "Finished"))], async browser => {
     await browser.cdp("Emulation.setTouchEmulationEnabled", { enabled: true });
-    const selectors = [".message--tool > .tool-details > .tool-summary", ".tool-group-summary", "#command-mode", "#open-navigation"];
+    const selectors = [".message--tool > .tool-details > .tool-summary", ".tool-group-summary", "#compose-options-button", "#open-navigation"];
     const observed = await browser.evaluate(`(${JSON.stringify(selectors)}).map(selector => {
       const node = document.querySelector(selector);
       if (!node) throw new Error(selector + " did not render");

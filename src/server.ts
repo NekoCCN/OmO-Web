@@ -301,6 +301,10 @@ export async function startApp(settings: AppSettings) {
       throw new WebError(500, "missing_extension", "缺少 Web Extra 扩展。");
     }
     extensions.push("--extension", fileURLToPath(extension));
+  } else if (cliProfileDir) {
+    const extension = new URL("../native/web-extra-management.mjs", import.meta.url);
+    if (!(await Bun.file(extension).exists())) throw new WebError(500, "missing_extension", "缺少 Web 上下文扩展。");
+    extensions.push("--extension", fileURLToPath(extension));
   }
   const managementEnv = { OMO_WEB_ACP_CUSTODY: acpCustody,
     ...(webAcp && { OMO_WEB_ACP_AGENTS_MODULE: webAcp.agents, OMO_WEB_ACP_ROUTES_MODULE: webAcp.routes }),
@@ -485,6 +489,7 @@ export async function startApp(settings: AppSettings) {
           return json({ token: secret, engine: browserEngineStatus(engine.status), workspaces: await workspaces.paths(), sessions: await sessions.scopedList(),
             workbenchState: true,
             ...(webExtra && { extraManagement: true }),
+            ...(cliProfileDir && { nativeContextComposition: true }),
             handoff: sessions.handoffSupport(), fileBrowser: { platform: workspacePlatform }, unprotected: access.unprotected,
             ...(auth ? { cookieSignIn: true } : {}) });
         }

@@ -667,7 +667,7 @@ browserTest("session sidebar uses live readings and loads text-only project rule
       document.querySelector("${context} .context-usage")?.textContent.includes("128,000")`);
     expect(await browser.evaluate(`(() => {
       const host = document.querySelector("${context}");
-      return [host.previousElementSibling?.classList.contains("runtime-metrics"), host.nextElementSibling?.querySelector("h3")?.textContent];
+      return [host.nextElementSibling?.classList.contains("runtime-metrics"), host.nextElementSibling?.nextElementSibling?.querySelector("h3")?.textContent];
     })()`)).toEqual([true, "输入队列"]);
     const metrics = () => browser.evaluate<string>(`document.querySelector("#runtime-metrics").textContent`);
     expect(await metrics()).toMatch(/上下文0%.*已用 token0.*窗口 token128,000/);
@@ -759,9 +759,11 @@ browserTest("overview exposes rules and memory without another tab or an eager r
         await wait(browser, `document.querySelector("#details-dialog:modal")`);
         await wait(browser, `document.querySelector("#runtime-open-resources")`);
       }
-      expect(await browser.evaluate(`(() => {
+      expect(await browser.evaluate(`(async () => {
         const shortcut = document.querySelector("#runtime-open-resources");
         if (!shortcut) return null;
+        await Promise.allSettled(shortcut.closest('[role="tabpanel"]').getAnimations().map(animation => animation.finished));
+        shortcut.scrollIntoView({ block: "nearest", behavior: "instant" });
         const { x, y, width, height } = shortcut.getBoundingClientRect();
         return {
           tabs: document.querySelectorAll("#runtime-shortcuts [role=tab]").length,

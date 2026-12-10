@@ -66,7 +66,7 @@ async function testPage(run: (browser: Bun.WebView) => Promise<void>, width = 39
   if (!entry) throw new Error("ACP routes browser entry was not built");
   using server = Bun.serve({ hostname: "127.0.0.1", port: 0, routes: {
     "/": new Response(`<!doctype html><html lang="en" data-theme="${dark ? "dark" : "light"}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-       <link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/workbench.css">
+       <link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/workbench.css"><link rel="stylesheet" href="/acp-placement.css">
       <div class="workspace" data-rail-collapsed><main aria-label="Workspace"></main><dialog id="details-dialog" aria-labelledby="details-title">
         <header class="details-toolbar"><h2 id="details-title">Run details</h2></header>
         <div class="runtime-index" role="tablist" aria-label="Session runtime views"><button class="button" role="tab" aria-label="Agents" aria-selected="true">
@@ -74,7 +74,8 @@ async function testPage(run: (browser: Bun.WebView) => Promise<void>, width = 39
         <div id="details-scroll" class="details-scroll"><div class="runtime-panel stack"><div id="routes"></div></div></div>
       </dialog></div><script type="module" src="/fixture.js"></script>`,
       { headers: { "Content-Type": "text/html" } }),
-    "/styles.css": Bun.file("public/styles.css"), "/workbench.css": Bun.file("public/workbench.css"), "/icons.svg": Bun.file("public/icons.svg"),
+    "/styles.css": Bun.file("public/styles.css"), "/workbench.css": Bun.file("public/workbench.css"),
+    "/acp-placement.css": Bun.file("public/acp-placement.css"), "/icons.svg": Bun.file("public/icons.svg"),
      "/entry.js": new Response(entry, { headers: { "Content-Type": "text/javascript" } }),
     "/fixture.js": new Response(`localStorage.setItem("omo-web-language", "en");
       const { createAcpRoutes } = await import("/entry.js");
@@ -114,6 +115,13 @@ async function click(browser: Bun.WebView, label: string) {
   await browser.evaluate(`${match(label)}.click()`);
 }
 
+const routeEdit = (key: string) => `document.querySelector('.acp-routes__page:not([hidden]) [data-acp-choice=${quoted(key)}]')`;
+async function openRoute(browser: Bun.WebView, key: string) {
+  const edit = routeEdit(key);
+  await wait(browser, edit);
+  await browser.evaluate(`${edit}.click()`);
+}
+
 function filter(browser: Bun.WebView, query: string) {
   return browser.evaluate(`(() => { const input = document.querySelector('#routes .acp-routes__page:not([hidden]) input[type=search]');
     input.focus(); input.value = ${quoted(query)}; input.dispatchEvent(new Event('input', {bubbles: true})); })()`);
@@ -126,13 +134,14 @@ async function capture(browser: Bun.WebView, frame: string) {
 browserTest("searches native categories, probes only the chosen backend and exact model, and saves only after confirmation", async () => {
   await testPage(async browser => {
     expect(await calls(browser)).toEqual([]);
-    await browser.evaluate("panel.open()");
-    await wait(browser, match("Research and review"));
+    await browser.evaluate("(() => { panel.busy(true); panel.open(); })()");
+    await wait(browser, routeEdit(`categories:${target.name}`));
     expect(await calls(browser)).toEqual([{ surface: "routes", input: { action: "list", kind: "native" } }]);
     await capture(browser, "mobile-list");
     await filter(browser, "category openai");
-    expect(await browser.evaluate(`${buttons}.map(b=>b.textContent.trim()).filter(s=>s.startsWith('Research') || s.startsWith('Legacy')).length`)).toBe(1);
-    await click(browser, "Research and review");
+    expect(await browser.evaluate("[...document.querySelectorAll('[data-route-key]')].map(row => row.dataset.routeKey)"))
+      .toEqual([`categories:${target.name}`]);
+    await openRoute(browser, `categories:${target.name}`);
     await wait(browser, match("Choose ACP backend"));
     expect((await calls(browser)).at(-1)?.input).toEqual({ action: "show", ...target });
     await click(browser, "Choose ACP backend");
@@ -165,7 +174,7 @@ browserTest("searches native categories, probes only the chosen backend and exac
     expect(await writes(browser)).toEqual([change(target, { backend: "external-codex", model: "provider/precise-model", reasoning: "high" })]);
     expect(await browser.evaluate(`!${match("Insert model reference")}`)).toBe(true);
     await browser.press("Escape");
-    expect(await browser.evaluate(`document.activeElement === ${match("Research and review")} && document.querySelector('#routes input').value === 'category openai'`)).toBe(true);
+    expect(await browser.evaluate(`document.activeElement === ${routeEdit(`categories:${target.name}`)} && document.querySelector('#routes input').value === 'category openai'`)).toBe(true);
     await capture(browser, "mobile-saved-list");
   });
 });
@@ -173,7 +182,7 @@ browserTest("searches native categories, probes only the chosen backend and exac
 browserTest("keeps the 320px model picker operable with long IDs, and the adapter default skips Thinking", async () => {
   await testPage(async browser => {
     await browser.evaluate("panel.open()");
-    await click(browser, "Research and review");
+    await openRoute(browser, `categories:${target.name}`);
     await click(browser, "Choose ACP backend");
     await click(browser, "external-codex");
     await wait(browser, match(otherModel));
@@ -200,7 +209,7 @@ browserTest("keeps the 320px model picker operable with long IDs, and the adapte
 browserTest("clears Thinking and the binding independently on a disabled incompatible role without probing", async () => {
   await testPage(async browser => {
     await browser.evaluate("panel.open()");
-    await click(browser, "Legacy reviewer");
+    await openRoute(browser, "agents:Legacy reviewer");
     await wait(browser, match("Clear Thinking"));
     await capture(browser, "desktop-incompatible-dark");
     expect(await browser.evaluate(`!${match("Choose ACP backend")} && !${match("Change Thinking")}`)).toBe(true);
@@ -226,7 +235,7 @@ browserTest("distinguishes failed list reads and ignores an aborted late receipt
     await click(browser, "Retry");
     await browser.evaluate("(() => { panel.close(); panel.fail(true); panel.open(); panel.release(); })()");
     await wait(browser, text("Manifest unavailable"));
-    expect(await browser.evaluate(`panel.calls[1].signal.aborted && !${match("Legacy reviewer")}`)).toBe(true);
+    expect(await browser.evaluate(`panel.calls[1].signal.aborted && !${routeEdit("agents:Legacy reviewer")}`)).toBe(true);
     await browser.evaluate("panel.close()");
     expect(await browser.evaluate("document.querySelector('#routes').childElementCount")).toBe(0);
   }, 320);
@@ -235,7 +244,7 @@ browserTest("distinguishes failed list reads and ignores an aborted late receipt
 browserTest("does not offer unconfirmed Thinking, and a failed save neither mutates the saved view nor replays", async () => {
   await testPage(async browser => {
     await browser.evaluate("(() => { panel.open(); panel.mismatch(); panel.reject(true); })()");
-    await click(browser, "Research and review");
+    await openRoute(browser, `categories:${target.name}`);
     await click(browser, "Choose ACP backend");
     await click(browser, "external-codex");
     await click(browser, "provider/precise-model");

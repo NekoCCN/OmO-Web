@@ -101,9 +101,6 @@
             <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#follow"/></svg><span data-en="Follow">跟随</span>
           </button>
         </div>
-        <button type="button" class="button" id="prompt-library-button" aria-haspopup="dialog" aria-controls="prompt-library-dialog" hidden>
-          <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#tasks"/></svg><span data-en="Prompt library">提示词库</span>
-        </button>
       </div>
       <div class="session-rail">
         <nav class="sessions" aria-label="已打开的会话" data-en-aria-label="Opened sessions"><div id="session-list"></div><p id="list-empty" class="muted small" data-en="Loading sessions…">正在读取会话…</p></nav>
@@ -303,6 +300,7 @@
                 <label><span class="sr-only" data-en="Send mode">发送方式</span><select id="prompt-mode" title="发送方式" data-en-title="Send mode">
                   <option value="prompt" data-en="Normal">普通发送</option><option value="steer" data-en="Steer">引导当前轮</option><option value="follow_up" data-en="Queue">本轮后发送</option>
                 </select></label>
+                <button type="button" class="button button--quiet small" id="prompt-library-button" aria-haspopup="dialog" aria-controls="prompt-library-dialog" data-en="Prompt library" hidden>提示词库</button>
               </div>
               <button class="button button--quiet" id="attach" type="button" title="添加图片或文件" data-en-title="Attach images or files" aria-controls="attachments">
                 <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#attach"/></svg><span data-en="Attach">附件</span>
@@ -329,10 +327,6 @@
             </div>
             <div class="row compose-discovery">
               <div class="notice-receipts" id="notice-receipts"></div>
-              <button type="button" class="button" id="command-picker" aria-haspopup="dialog" aria-controls="command-dialog">
-                <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#command"/></svg><span data-en="Commands">命令</span>
-              </button>
-              <button type="button" class="button button--quiet" id="command-mode" aria-pressed="false" data-en="Command mode">命令模式</button>
               <div id="compact-preferences-slot"></div>
             </div>
           </div>
@@ -411,10 +405,7 @@
           <div id="runtime-subagent" class="runtime-panel stack" role="tabpanel" aria-labelledby="runtime-open-subagents" tabindex="0" hidden>
             <div id="subagent-extra" class="stack acp-context" hidden>
               <section class="subpanel stack stack--tight" aria-labelledby="subagent-routes-heading">
-                <header class="row row--between">
-                  <h3 id="subagent-routes-heading" data-en="Roles and categories">角色与分类</h3>
-                  <button type="button" class="button button--quiet small" id="subagent-route-settings" aria-controls="subagent-route-panel" aria-expanded="false" data-en="Edit routes" hidden>编辑路由</button>
-                </header>
+                <h3 id="subagent-routes-heading" data-en="Roles and categories">角色与分类</h3>
                 <div id="subagent-route-panel" hidden></div>
               </section>
               <section class="subpanel stack stack--tight" aria-labelledby="acp-agent-heading">
@@ -545,6 +536,13 @@
         </div>
         <div id="manage-compact-slot"></div>
       </section>
+      <details id="command-compatibility" class="metric-breakdown">
+        <summary data-en="CLI compatibility">CLI 兼容</summary>
+        <div class="fold-body row">
+          <button type="button" class="button button--quiet" id="command-picker" aria-haspopup="dialog" aria-controls="command-dialog" data-en="Find commands">查找命令</button>
+          <button type="button" class="button button--quiet" id="command-mode" aria-pressed="false" data-en="Command mode">命令模式</button>
+        </div>
+      </details>
       <p id="manage-error" class="notice error small" role="alert" hidden></p>
     </div>
   </dialog>

@@ -1,7 +1,7 @@
 // allow: SIZE_OK — contextual inspector lifecycles and the two dispatch forms share one bounded ACP transport.
 import { newClientMessageId, sessionPath } from "./api.ts";
 import { catalogue, createAcpBackends, manifestRows, type AcpAvailability, type AcpBackend } from "./acp-backends.ts";
-import { createAcpRouteLedger, createAcpRoutes, dagCapability, groupName, nativeModel, routeFrom, routeKey } from "./acp-routes.ts";
+import { canBrowseAcp, createAcpRoutes, dagCapability, groupName, nativeModel, routeFrom, routeKey } from "./acp-routes.ts";
 import { button, byId, el, field, notice, object, option, str, type Wire } from "./dom.ts";
 import { tr } from "./locale.ts";
 
@@ -21,7 +21,7 @@ export type AcpMountOptions = {
 };
 type Region = { open?(): void; sync(): void; close(): void };
 type Binding = { context: AcpContext; readonly lifetime: AbortController; directory?: Region;
-  routes?: ReturnType<typeof createAcpRouteLedger>; disclosure?: Region };
+  routes?: Region; disclosure?: Region };
 type Port = {
   live(): boolean;
   availability(): AcpAvailability;
@@ -68,6 +68,12 @@ const dagRequestBudget = 64 * 1024;
 const adapterDefault = tr("适配器默认", "Adapter default");
 const outcomeUnknown = tr("启动结果未确认。请先检查运行记录。", "Start not confirmed. Check running activity first.");
 
+function isRead(surface: Surface, input: Wire) {
+  if (surface === "routes") return input.action === "list" || input.action === "show" || input.action === "probe";
+  return surface === "backends" && (input.action === "list" || input.action === "models" ||
+    input.action === "health" && input.verify !== true);
+}
+
 class AcpFailure extends Error {
   constructor(readonly code: string) {
     super(errors.get(code) ?? tr("ACP 操作未完成。", "ACP action did not complete."));
@@ -101,13 +107,8 @@ function abortable<T>(signal: AbortSignal, request: () => Promise<T>): Promise<T
 export function mountAcpNative(options: AcpMountOptions) {
   const box = (id: string) => byId(id, HTMLElement);
   const btn = (id: string) => byId(id, HTMLButtonElement);
-  const agents = box("acp-agent-directory"), routes = box("subagent-route-panel"), routeTrigger = btn("subagent-route-settings");
-  const ledger = el("div", "acp-route-overview stack stack--tight"), editor = el("div");
-  editor.id = "subagent-route-editor";
-  editor.hidden = true;
+  const agents = box("acp-agent-directory"), routes = box("subagent-route-panel");
   routes.hidden = false;
-  routes.append(ledger, editor);
-  routeTrigger.setAttribute("aria-controls", editor.id);
   const dag = box("dag-acp-panel"), dagTrigger = btn("dag-acp-models");
   const backends = box("acp-backend-panel"), backendTrigger = btn("acp-settings");
   const sections = { agents: box("subagent-extra"), dag: box("dag-acp-actions"), tools: box("acp-capability") };
@@ -119,12 +120,15 @@ export function mountAcpNative(options: AcpMountOptions) {
     const live = () => active === binding && !branch.aborted;
     const availability = () => live() ? binding.context.availability : "unavailable";
     async function request(surface: Surface, input: Wire, signal?: AbortSignal) {
-      if (availability() !== "ready") throw new AcpFailure("session_unavailable");
-      const read = signal ? AbortSignal.any([signal, branch, AbortSignal.timeout(deadline)]) : AbortSignal.timeout(deadline);
+      const browsing = isRead(surface, input);
+      const timeout = AbortSignal.timeout(deadline);
+      const lifetime = signal ? AbortSignal.any([signal, branch, timeout]) : browsing ? AbortSignal.any([branch, timeout]) : timeout;
       try {
-        const reply = await abortable(read, () => {
-          if (availability() !== "ready") throw new AcpFailure("session_unavailable");
-          return options.request(`${sessionPath(binding.context.sessionId)}/acp`, { surface, input }, read);
+        const reply = await abortable(lifetime, () => {
+          const state = availability();
+          if (!canBrowseAcp(state)) throw new AcpFailure("session_unavailable");
+          if (!browsing && state !== "ready") throw new AcpFailure("session_busy");
+          return options.request(`${sessionPath(binding.context.sessionId)}/acp`, { surface, input }, lifetime);
         });
         if (!live()) throw new AcpFailure("session_changed");
         if (reply.ok !== true) throw new AcpFailure(str(reply.code));
@@ -140,7 +144,7 @@ export function mountAcpNative(options: AcpMountOptions) {
     return { live, availability, request, pendingRoute: (key: string) => pendingRoutes.get(binding.context.viewKey)?.has(key) === true,
       async readOptions(signal: AbortSignal) {
         const reader = options.readOptions;
-        if (!reader || availability() !== "ready") throw new AcpFailure("session_unavailable");
+        if (!reader || !canBrowseAcp(availability())) throw new AcpFailure("session_unavailable");
         const read = AbortSignal.any([branch, signal, AbortSignal.timeout(deadline)]);
         return abortable(read, () => reader(`${sessionPath(binding.context.sessionId)}/options`, read));
       },
@@ -150,7 +154,7 @@ export function mountAcpNative(options: AcpMountOptions) {
     };
   }
 
-  function toggle(tab: AcpTab, trigger: HTMLButtonElement, host: HTMLElement) {
+  function toggle(tab: Exclude<AcpTab, "agents">, trigger: HTMLButtonElement, host: HTMLElement) {
     const binding = active;
     if (!binding || binding.context.tab !== tab) return;
     if (binding.disclosure) {
@@ -162,15 +166,7 @@ export function mountAcpNative(options: AcpMountOptions) {
     const lifetime = new AbortController(), api = port(binding, lifetime.signal);
     const onAccepted = (surface: Dispatch) => options.onAccepted?.(surface, binding.context.sessionId);
     const controller: Region = tab === "dag" ? dagRegion(host, api, onAccepted, () => document.activeElement === trigger)
-      : tab === "agents" ? createAcpRoutes(host, { ...api, onRouteChanged: (route, changed) => {
-        if (changed) {
-          const key = binding.context.viewKey, pending = pendingRoutes.get(key) ?? new Set<string>();
-          pending.add(routeKey(route));
-          pendingRoutes.set(key, pending);
-          binding.directory?.sync();
-        }
-        binding.routes?.update(route);
-      } }) : createAcpBackends(host, api);
+      : createAcpBackends(host, api);
     binding.disclosure = { sync: controller.sync, close() {
       lifetime.abort(); controller.close(); host.hidden = true; trigger.setAttribute("aria-expanded", "false");
     } };
@@ -180,19 +176,9 @@ export function mountAcpNative(options: AcpMountOptions) {
     controller.sync();
   }
 
-  for (const [tab, trigger, host] of [["agents", routeTrigger, editor], ["dag", dagTrigger, dag], ["tools", backendTrigger, backends]] as const) {
+  for (const [tab, trigger, host] of [["dag", dagTrigger, dag], ["tools", backendTrigger, backends]] as const) {
     trigger.addEventListener("click", () => toggle(tab, trigger, host), { signal: listeners.signal });
   }
-  editor.addEventListener("keydown", event => {
-    if (event.key !== "Escape" || event.isComposing || editor.hidden) return;
-    const input = event.target;
-    if (input instanceof HTMLInputElement && input.type === "search" && input.value) {
-      input.value = "";
-      input.dispatchEvent(new Event("input"));
-    } else toggle("agents", routeTrigger, editor);
-    event.preventDefault();
-    event.stopPropagation();
-  }, { signal: listeners.signal });
   dag.addEventListener("keydown", event => {
     if (event.key !== "Escape" || event.isComposing || dag.hidden) return;
     event.preventDefault();
@@ -219,9 +205,15 @@ export function mountAcpNative(options: AcpMountOptions) {
         const binding: Binding = active = { context, lifetime: new AbortController() };
         sections[context.tab].hidden = false;
         if (context.tab === "agents") {
-          routeTrigger.hidden = false;
           const api = port(binding);
-          binding.routes = createAcpRouteLedger(ledger, api);
+          binding.routes = createAcpRoutes(routes, { ...api, onRouteChanged: (route, bindingChanged) => {
+            if (!bindingChanged) return;
+            const key = binding.context.viewKey, pending = pendingRoutes.get(key) ?? new Set<string>();
+            pending.add(routeKey(route));
+            pendingRoutes.set(key, pending);
+            binding.directory?.sync();
+          } });
+          binding.routes.open?.();
           binding.directory = agentsRegion(agents, api, surface => options.onAccepted?.(surface, context.sessionId));
         }
       }
@@ -268,7 +260,7 @@ function directory(host: HTMLElement, api: Port, render: (rows: Roster, content:
   let region: Region | undefined;
   host.replaceChildren(availability, feedback, content);
   async function load() {
-    if (!api.live() || api.availability() !== "ready" || phase === "pending") return;
+    if (!api.live() || !canBrowseAcp(api.availability()) || phase === "pending") return;
     phase = "pending";
     content.replaceChildren();
     report(feedback, tr("正在读取 ACP 名册…", "Loading ACP directory…"));
@@ -313,8 +305,9 @@ function directory(host: HTMLElement, api: Port, render: (rows: Roster, content:
     }
   }
   return { sync() {
-    notice(availability, availabilityText[api.availability()]);
-    if (phase === "initial" && api.availability() === "ready") void load();
+    const state = api.availability();
+    notice(availability, state === "busy" ? "" : availabilityText[state]);
+    if (phase === "initial" && canBrowseAcp(api.availability())) void load();
     region?.sync();
   }, close() { controller.abort(); region?.close(); host.replaceChildren(); } };
 }
@@ -360,7 +353,7 @@ function modelField(api: Port, id: string) {
     select.disabled = true;
     retry.hidden = true;
     report(message);
-    deferred = Boolean(next && api.availability() !== "ready");
+    deferred = Boolean(next && !canBrowseAcp(api.availability()));
     if (!next || deferred) return;
     const controller = read = new AbortController();
     report(message, tr("正在读取模型…", "Loading models…"));
@@ -406,7 +399,7 @@ function modelField(api: Port, id: string) {
     });
   }
   return { wrap, select, load, sync() {
-    if (deferred && api.availability() === "ready") load(target);
+    if (deferred && canBrowseAcp(api.availability())) load(target);
   }, close: () => read?.abort(), get ready() { return ready; } };
 }
 
@@ -431,7 +424,7 @@ function dagModel(api: Port, id: string) {
   let deferred = false;
 
   function read() {
-    if (target?.source !== "native" || target.model !== "native" || loading || api.availability() !== "ready") return;
+    if (target?.source !== "native" || target.model !== "native" || loading || !canBrowseAcp(api.availability())) return;
     deferred = false;
     const request = loading = new AbortController();
     report(message, tr("正在读取模型…", "Loading models…"));
@@ -488,6 +481,7 @@ function launchForm(host: HTMLElement, api: Port, surface: Dispatch, completed: 
   const review = el("button", "button button--primary", surface === "agent" ? tr("检查任务", "Review run") : tr("检查 DAG", "Review DAG"));
   review.type = "submit";
   const feedback = status(), confirmation = el("aside", "acp-confirm stack stack--tight");
+  const launchStatus = status();
   confirmation.setAttribute("aria-label", surface === "dag" ? tr("确认 DAG", "Confirm DAG") : tr("确认 ACP 执行", "Confirm ACP execution"));
   confirmation.hidden = true;
   body.append(...controls);
@@ -501,13 +495,15 @@ function launchForm(host: HTMLElement, api: Port, surface: Dispatch, completed: 
   let submit: Submission | undefined, pending = false, uncertain = false, accepted = false, closed = false;
   let lastDag: { readonly definition: string; readonly id: string } | undefined;
   const live = () => !closed && api.live() && host.contains(form);
-  const actionReady = () => live() && !pending && api.availability() === "ready";
+  const canReview = () => live() && !pending && canBrowseAcp(api.availability());
+  const canStart = () => canReview() && api.availability() === "ready";
   const sync = () => {
     const locked = Boolean(submit || pending);
     if (body.disabled !== locked) body.disabled = locked;
     if (body.hidden !== Boolean(submit)) body.hidden = Boolean(submit);
-    review.setAttribute("aria-disabled", String(!actionReady() || uncertain || accepted));
-    confirm.setAttribute("aria-disabled", String(!submit || !actionReady()));
+    review.setAttribute("aria-disabled", String(!canReview() || uncertain || accepted));
+    confirm.setAttribute("aria-disabled", String(!submit || !canStart()));
+    notice(launchStatus, submit && !canStart() ? availabilityText[api.availability()] : "");
   };
   const cancel = button(tr("取消", "Cancel"), () => dismiss(true), "small");
   const confirm = button(surface === "agent" ? tr("确认运行", "Confirm run") : tr("确认启动", "Confirm start"), () => void start(), "button--primary small");
@@ -519,7 +515,7 @@ function launchForm(host: HTMLElement, api: Port, surface: Dispatch, completed: 
     if (focus && live()) review.focus({ preventScroll: true });
   }
   async function start() {
-    if (!submit || !actionReady() || uncertain) return;
+    if (!submit || !canStart() || uncertain) return;
     const { input } = submit;
     pending = true;
     dismiss(false);
@@ -551,7 +547,7 @@ function launchForm(host: HTMLElement, api: Port, surface: Dispatch, completed: 
   }
   form.addEventListener("submit", event => {
     event.preventDefault();
-    if (submit || uncertain || accepted || !actionReady()) return;
+    if (submit || uncertain || accepted || !canReview()) return;
     const result = collect();
     if (typeof result === "string") { report(feedback, result, "error"); feedback.scrollIntoView({ block: "nearest" }); return; }
     report(feedback);
@@ -560,7 +556,7 @@ function launchForm(host: HTMLElement, api: Port, surface: Dispatch, completed: 
     const summary = el("ul", "stack stack--tight acp-review small"), actions = el("div", "row");
     summary.append(...result.lines.map(line => el("li", "break", line)));
     actions.append(cancel, confirm);
-    confirmation.append(el("strong", "small", tr("运行可能计费或消耗额度。", "Running may incur cost or use quota.")), summary, actions);
+    confirmation.append(el("strong", "small", tr("运行可能计费或消耗额度。", "Running may incur cost or use quota.")), summary, launchStatus, actions);
     sync();
     cancel.focus({ preventScroll: true });
     confirmation.scrollIntoView({ block: "nearest" });
@@ -590,7 +586,7 @@ function agentsRegion(host: HTMLElement, api: Port, completed: (surface: Dispatc
     const launches: { readonly button: HTMLButtonElement; readonly target: RunTarget }[] = [];
     let selected: Region | undefined;
     function open(row: RunTarget, opener: HTMLButtonElement, item: HTMLElement) {
-      if (!api.live() || api.availability() !== "ready") return;
+      if (!api.live() || !canBrowseAcp(api.availability())) return;
       closeSelected();
       const model = modelField(api, "acp-agent-model"), prompt = promptField("acp-agent-prompt");
       item.append(detail);
@@ -645,7 +641,7 @@ function agentsRegion(host: HTMLElement, api: Port, completed: (surface: Dispatc
       for (const { button, target } of launches) {
         const pending = api.pendingRoute(target.key);
         if (pending && button.getAttribute("aria-expanded") === "true") closeSelected();
-        button.setAttribute("aria-disabled", String(pending || api.availability() !== "ready"));
+        button.setAttribute("aria-disabled", String(pending || !canBrowseAcp(api.availability())));
         if (pending) button.textContent = tr("待重启", "Pending restart");
       }
       selected?.sync();
@@ -676,7 +672,7 @@ function dagRegion(host: HTMLElement, api: Port, completed: (surface: Dispatch) 
   let phase: "initial" | "pending" | "loaded" | "failed" = "initial", form: Region | undefined;
 
   async function load() {
-    if (phase === "pending" || api.availability() !== "ready") return;
+    if (phase === "pending" || !canBrowseAcp(api.availability())) return;
     phase = "pending";
     const retryFocused = document.activeElement === retry;
     retry.hidden = true;
@@ -796,9 +792,10 @@ function dagRegion(host: HTMLElement, api: Port, completed: (surface: Dispatch) 
       close() { for (const item of state) item.model.close(); form.close(); } };
   }
   return { sync() {
-    notice(availability, availabilityText[api.availability()]);
-    retry.setAttribute("aria-disabled", String(api.availability() !== "ready"));
-    if (phase === "initial" && api.availability() === "ready") void load();
+    const state = api.availability();
+    notice(availability, state === "busy" ? "" : availabilityText[state]);
+    retry.setAttribute("aria-disabled", String(!canBrowseAcp(api.availability())));
+    if (phase === "initial" && canBrowseAcp(api.availability())) void load();
     form?.sync();
   }, close() { controller.abort(); form?.close(); host.replaceChildren(); } };
 }

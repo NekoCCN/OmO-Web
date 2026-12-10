@@ -32,15 +32,25 @@ for (const [width, theme] of [[320, "light"], [320, "dark"], [390, "light"], [39
     const requests: WebAcpRequest[] = [], writes: string[] = [];
     const saved = new Map<string, string>();
     const messages = [{ role: "assistant", content: "The previous reply stays in this conversation." }];
+    let running = false, eventStream: ReadableStreamDefaultController<string> | undefined;
+    const turn = (active: boolean) => {
+      running = active;
+      if (!eventStream) throw new Error("No workbench event stream");
+      eventStream.enqueue(`event: omo\ndata: ${JSON.stringify({ type: active ? "agent_start" : "agent_settled", sessionId: id })}\n\n`);
+    };
     const response = (result: unknown) => Response.json({ ok: true, result });
     using server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, routes: {
       "/": () => new Response(Bun.file("public/index.html"), { headers: { "Content-Type": "text/html" } }),
       "/app.js": () => new Response(bundle, { headers: { "Content-Type": "text/javascript" } }),
       "/api/bootstrap": Response.json({ sessions: [session], workspaces: [cwd], engine: { online: true }, token: "fixture" }),
+      "/api/sessions": { GET: () => Response.json({ sessions: [session], workspaces: [cwd] }) },
       "/api/cli-history": Response.json({ available: true, sessions: [] }),
-      "/api/events": () => new Response(new ReadableStream({ start(controller) { controller.enqueue(": fixture\n\n"); } })
+      "/api/events": () => new Response(new ReadableStream<string>({ start(controller) {
+        eventStream = controller;
+        controller.enqueue(`event: omo\ndata: ${JSON.stringify({ type: "ready", engine: { online: true } })}\n\n`);
+      } })
         .pipeThrough(new TextEncoderStream()), { headers: { "Content-Type": "text/event-stream" } }),
-      [base]: Response.json({ session, messages, state: {} }),
+      [base]: () => Response.json({ session, messages, state: { isStreaming: running } }),
       [`${base}/options`]: Response.json({ commands: [{ invocation: "/acp-model" }, { invocation: "/subagent-model" }] }),
       [`${base}/details`]: Response.json({ stats: {} }),
       [`${base}/workbench-status`]: Response.json({ status: "empty" }),
@@ -51,6 +61,7 @@ for (const [width, theme] of [[320, "light"], [320, "dark"], [390, "light"], [39
       [`${base}/acp`]: { async POST(request) {
         const envelope = webAcpRequest.parse(await request.json());
         requests.push(envelope);
+        if (running && webAcpWrites(envelope)) return Response.json({ ok: false, code: "session_busy" });
         if (envelope.surface === "backends") {
           const { input } = envelope;
           if (input.action === "list") return response(roster);
@@ -72,6 +83,15 @@ for (const [width, theme] of [[320, "light"], [320, "dark"], [390, "light"], [39
       } },
     }, fetch(request) {
       const path = new URL(request.url).pathname;
+      if (request.method === "POST" && path === `${base}/extra`) {
+        return request.json().then(({ surface, input }) => {
+          if ((surface === "context" || surface === "auto-compact") && input?.action === "show") {
+            return Response.json({ ok: false, code: "unsupported" });
+          }
+          writes.push(path);
+          return Response.json({}, { status: 404 });
+        });
+      }
       if (request.method === "POST") writes.push(path);
       if (/^\/[\w-]+\.(css|svg)$/u.test(path)) return new Response(Bun.file(`public${path}`));
       return Response.json({}, { status: 404 });
@@ -133,26 +153,25 @@ for (const [width, theme] of [[320, "light"], [320, "dark"], [390, "light"], [39
     if (width === 390) {
       const firstScreen = await browser.evaluate(`(() => {
         const scroll = document.querySelector('#details-scroll');
+        const list = document.querySelector('.acp-route-ledger');
         const heading = document.querySelector('#acp-agent-heading').getBoundingClientRect();
         const run = document.querySelector('#acp-agent-directory button').getBoundingClientRect();
         const view = scroll.getBoundingClientRect();
-        return { rows: [...document.querySelectorAll('.acp-route-ledger__row')].filter(row => row.getClientRects().length)
-          .map(row => row.querySelector('strong').textContent),
+        return { routes: list.childElementCount, scrollable: list.scrollHeight > list.clientHeight,
           accessibleWithoutScroll: scroll.scrollTop === 0 && heading.top >= view.top && run.bottom <= view.bottom };
       })()`);
-      expect(firstScreen).toEqual({ rows: ["audit", "audit", "local-check", "unconfigured-01"], accessibleWithoutScroll: true });
-      await click("#acp-route-ledger-toggle[aria-expanded=false]");
-      await wait("#acp-route-ledger-overflow .acp-route-ledger__row:last-child");
-      expect(await browser.evaluate(`(() => { const rows = document.querySelectorAll('.acp-route-ledger__row');
-        return [rows.length, rows[0].dataset.routeKey, rows[1].dataset.routeKey, rows[rows.length - 1].querySelector('strong').textContent]; })()`))
-        .toEqual([26, "agents:audit", "categories:audit", "unconfigured-23"]);
+      expect(firstScreen).toEqual({ routes: 26, scrollable: true, accessibleWithoutScroll: true });
+      await set(".acp-route-tools input", "unconfigured-23");
+      expect(await browser.evaluate(`Array.from(document.querySelectorAll('[data-route-key]'), row => row.dataset.routeKey)`))
+        .toEqual(["agents:unconfigured-23"]);
+      await set(".acp-route-tools input", "audit category");
+      await click('[aria-label="Edit audit (Category)"]');
+      await wait(".acp-routes__saved");
+      expect(requests.at(-1)).toEqual({ surface: "routes", input: { action: "show", kind: "native", section: "categories", name: "audit" } });
       await browser.press("Escape");
-      expect(await browser.evaluate("document.activeElement.id + ':' + document.activeElement.getAttribute('aria-expanded')"))
-        .toBe("acp-route-ledger-toggle:false");
-      expect(await browser.evaluate(`(() => {
-        const overflow = document.querySelector('#acp-route-ledger-overflow');
-        return [overflow.hidden, overflow.childElementCount, document.querySelectorAll('.acp-route-ledger__row').length];
-      })()`)).toEqual([true, 0, 4]);
+      expect(await browser.evaluate("[document.activeElement.getAttribute('aria-label'), document.querySelector('.acp-route-tools input').value]"))
+        .toEqual(["Edit audit (Category)", "audit category"]);
+      await set(".acp-route-tools input", "");
     }
     await click('[aria-label="Run audit (Role)"]');
     await wait(`#acp-agent-model:has(option[value="${roleModel}"])`);
@@ -164,8 +183,7 @@ for (const [width, theme] of [[320, "light"], [320, "dark"], [390, "light"], [39
     await click("#acp-agent-run .acp-confirm .button--primary");
     await wait("#acp-agent-run .acp-success:not([hidden])");
 
-    await click("#subagent-route-settings");
-    await click("#subagent-route-panel .acp-routes__body > .button--primary");
+    await click("#subagent-route-panel .acp-route-tools > .button--primary");
     await set(".acp-routes__editor select", "agents");
     await set(".acp-routes__editor input[required]", "new-role");
     await set(".acp-routes__editor textarea", "A local role.");
@@ -174,6 +192,7 @@ for (const [width, theme] of [[320, "light"], [320, "dark"], [390, "light"], [39
     await wait("#subagent-route-panel .acp-routes__success:not([hidden])");
     expect(saved.get("agents:new-role")).toBe("A local role.");
 
+    if (width === 390) turn(true);
     await click("#runtime-open-dag");
     await click("#dag-acp-models");
     await set("#acp-dag-name", "Category dispatch");
@@ -188,6 +207,13 @@ for (const [width, theme] of [[320, "light"], [320, "dark"], [390, "light"], [39
     await click("#dag-acp-panel button[type=submit]");
     expect(requests.filter(request => request.surface === "dag")).toEqual([]);
     await capture("dag-confirm");
+    if (width === 390) {
+      await click('#dag-acp-panel .acp-confirm .button--primary[aria-disabled="true"]');
+      expect(requests.filter(request => request.surface === "dag")).toEqual([]);
+      expect(await browser.evaluate("document.querySelector('#prompt').value")).toBe(draft);
+      turn(false);
+      await wait('#dag-acp-panel .acp-confirm .button--primary[aria-disabled="false"]');
+    }
     await click("#dag-acp-panel .acp-confirm .button--primary");
     await wait("#dag-acp-panel .acp-success:not([hidden])");
     expect(requests.filter(webAcpWrites)).toEqual([

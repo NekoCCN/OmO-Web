@@ -66,7 +66,7 @@ try {
   const page = await browser.newTab("about:blank");
   const sid = await page.resolveSessionId();
   const cdp = (method, params) => page.cdp.send(method, params, sid);
-  await cdp("Page.addScriptToEvaluateOnNewDocument", { source: openedSessionsOnFirstLoad(app.url, [session.id]) });
+  await cdp("Page.addScriptToEvaluateOnNewDocument", { source: openedSessionsOnFirstLoad(app.url, [id]) });
   const appBundle = await Bun.build({ entrypoints: ["src/web/app.ts"], target: "browser", minify: true });
   const appBody = Buffer.from(await appBundle.outputs[0].arrayBuffer()).toString("base64");
   page.cdp.on("Fetch.requestPaused", ({ requestId }) => cdp("Fetch.fulfillRequest", {
@@ -114,7 +114,7 @@ try {
   const sessionLink = `#session-list .session-link[data-session="${id}"]`;
   await wait(sessionLink);
   await page.locator(sessionLink).click();
-  await wait("#command-mode:not(:disabled)");
+  await wait("#manage-button:not(:disabled)");
   const prompt = page.locator("#prompt");
   const key = async (name, modifiers = 0) => {
     const windowsVirtualKeyCode = { ArrowDown: 40, ArrowUp: 38, PageDown: 34, PageUp: 33, Enter: 13, Escape: 27, Tab: 9 }[name];
@@ -221,7 +221,10 @@ try {
     })()` });
     assert(!install.exceptionDetails, JSON.stringify(install.exceptionDetails));
     await cdp("Emulation.setDeviceMetricsOverride", { width: 1000, height: 480, deviceScaleFactor: 1, mobile: false });
+    await page.locator("#manage-button").click();
+    await page.locator("#command-compatibility summary").click();
     await page.locator("#command-mode").click();
+    await page.locator("#manage-button").click();
     await page.locator("#command-picker").click();
     await wait("#command-list button[data-invocation='/prompt-command-keys-12']");
     const filter = page.locator("#command-search");
@@ -256,6 +259,7 @@ try {
     await key("Enter");
     assert.deepEqual(await outcome(), { text: invocation + " ", closed: true });
     assert.equal(await page.evaluate(() => document.querySelector("#command-dialog").open), false);
+    await page.locator("#manage-button").click();
     await page.locator("#command-picker").click();
     await wait("#command-list button[data-invocation='/extension-command-keys-12']");
     await filter.fill("extension-command-keys-12");

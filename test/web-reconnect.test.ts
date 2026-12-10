@@ -205,11 +205,12 @@ test.skipIf(!chromium)("retains a compact copy after command and snapshot notice
     expect(await view.evaluate(`(() => {
       const footer = document.querySelector(".composer-meta");
       if (!footer.querySelector("#snapshot-feedback-summary") || !footer.querySelector("#command-feedback-summary")) return false;
-      const command = footer.querySelector("#command-mode").getBoundingClientRect();
-      return ["#snapshot-feedback", "#command-feedback"].every(s => {
-        const rect = footer.querySelector(s).getBoundingClientRect();
-        return Math.min(rect.bottom, command.bottom) > Math.max(rect.top, command.top) && rect.right <= command.left;
-      });
+      if (footer.querySelector(":is(#command-mode, #command-picker)")) return false;
+      const [snapshot, command] = ["#snapshot-feedback", "#command-feedback"].map(s => footer.querySelector(s).getBoundingClientRect());
+      const bounds = footer.getBoundingClientRect();
+      return snapshot.width > 0 && command.width > 0 &&
+        Math.min(snapshot.bottom, command.bottom) > Math.max(snapshot.top, command.top) &&
+        Math.min(snapshot.left, command.left) >= bounds.left && Math.max(snapshot.right, command.right) <= bounds.right;
     })()`)).toBe(true);
     if (evidence) await Bun.write(join(evidence, "notice-retained-mobile.png"), await view.screenshot());
     await view.evaluate(`document.querySelector("#command-feedback-summary").focus()`);

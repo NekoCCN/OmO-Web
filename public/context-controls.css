@@ -33,10 +33,11 @@
 }
 .context-readings > div { flex: 1 1 auto; min-inline-size: 0; }
 .context-readings dd { font-weight: 650; overflow-wrap: anywhere; }
-.context-composition { gap: var(--s1); }
-.context-composition .context-readings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.context-composition .context-readings > div { display: flex; flex-direction: column; }
-.context-composition dt { flex: 1; overflow-wrap: anywhere; }
+.context-composition { gap: var(--s1); border-block-start: var(--stroke) solid var(--line); padding-block-start: var(--s2); }
+.context-composition .context-readings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(8rem, 100%), 1fr)); }
+.context-composition .context-readings:empty { display: none; }
+.context-composition .context-readings > div { padding: var(--s1) var(--s2); border-radius: var(--r1); background: var(--surface); }
+.context-composition dt { overflow-wrap: anywhere; }
 .context-compaction {
   border-block-start: var(--stroke) solid var(--line);
   padding-block-start: var(--s3);

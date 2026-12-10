@@ -34,6 +34,9 @@ function inputEffect(surface, input) {
       if ([undefined, "show", "preview"].includes(input.action)) return false;
       if (["set", "reset"].includes(input.action)) return true;
       break;
+    case "context":
+      if (input.action === "show" && Object.keys(input).length === 1) return false;
+      break;
   }
   refuse("invalid_arguments");
 }
@@ -94,6 +97,34 @@ async function compactOperation(machine, ctx, input, current) {
   return { ...result, scope: "user", file: settings.file };
 }
 
+const textBytes = value => typeof value === "string" ? Buffer.byteLength(value, "utf8") : 0;
+const modelProvider = /^[a-z0-9][a-z0-9._-]{0,127}$/iu;
+const modelId = /^(?=.{1,512}$)(?:[a-z0-9][a-z0-9._@+-]*\/)*[a-z0-9][a-z0-9._@+-]*(?::[a-z0-9][a-z0-9._@+-]*)*$/iu;
+
+function contextSnapshot(pi, event, ctx) {
+  const messages = { user: { entries: 0, textBytes: 0 }, assistant: { entries: 0, textBytes: 0 },
+    toolResult: { entries: 0, textBytes: 0 }, branchSummary: null, compactionSummary: null, custom: null, bashExecution: null };
+  for (const message of event.messages) {
+    const role = message?.role;
+    if (!Object.hasOwn(messages, role) || (role === "bashExecution" && message.excludeFromContext)) continue;
+    // Native can normalize these roles to `user` before delivering the hook.
+    const count = messages[role] ??= { entries: 0, textBytes: 0 };
+    count.entries += 1;
+    if (role === "branchSummary" || role === "compactionSummary") count.textBytes += textBytes(message.summary);
+    else if (role === "bashExecution") count.textBytes += textBytes(message.command) + textBytes(message.output);
+    else if (Array.isArray(message.content)) {
+      for (const block of message.content) if (block?.type === "text") count.textBytes += textBytes(block.text);
+    } else count.textBytes += textBytes(message.content);
+  }
+  const { provider, id } = ctx.model ?? {};
+  const tools = pi.getActiveTools?.();
+  return { source: "context", capturedAt: Date.now(),
+    model: typeof provider === "string" && modelProvider.test(provider) && typeof id === "string" && modelId.test(id)
+      ? { provider, id } : null,
+    systemPrompt: { textBytes: textBytes(ctx.getSystemPrompt?.()) }, messages,
+    activeTools: Array.isArray(tools) ? tools.length : null };
+}
+
 export default async function webExtraManagement(pi) {
   if (pi.sessionKind !== "interactive" || pi.sessionContext?.task_id) return;
   const planningUrl = moduleUrl(process.env.OMO_WEB_EXTRA_PLANNING_MODULE);
@@ -103,8 +134,16 @@ export default async function webExtraManagement(pi) {
   if (typeof pi.rpc?.handle !== "function") return;
   const ownedStdio = privateStdio(pi, process.argv.slice(2), process.env.OMO_WEB_ACP_CUSTODY);
   let session;
-  pi.on("session_start", (_event, ctx) => { session = { ctx }; });
+  pi.on("session_start", (_event, ctx) => { session = { ctx, snapshot: null }; });
   pi.on("session_shutdown", () => { session = undefined; });
+  const reset = () => { if (session) session.snapshot = null; };
+  pi.on("session_tree", reset);
+  pi.on("session_compact", event => { if (event.accepted) reset(); });
+  // Only `context` exposes source. The later full-transcript and HTTP hooks
+  // are shared by projections such as summaries and must not replace this view.
+  pi.on("context", (event, ctx) => {
+    if (session && event.source === "agent" && ctx.isIdle() === false) session.snapshot = contextSnapshot(pi, event, ctx);
+  }, { mutatesMessages: false });
   pi.rpc.handle("omo.web.extra", async (data, owner) => {
     try {
       if (!isRecord(data) || !Object.hasOwn(data, "surface") || !Object.hasOwn(data, "input") || Object.keys(data).length !== 2) {
@@ -120,6 +159,7 @@ export default async function webExtraManagement(pi) {
       };
       current();
       const { ctx } = captured;
+      if (surface === "context") return { ok: true, result: { snapshot: captured.snapshot } };
       const localEffect = owner === undefined && ownedStdio && ctx.mode === "rpc";
       if (effect && !localEffect && typeof owner?.admit !== "function") refuse("effects_not_admitted");
       if (surface !== "mode" && !isAbsolute(ctx.agentDir ?? "")) refuse("session_unavailable");

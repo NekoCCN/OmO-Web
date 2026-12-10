@@ -104,7 +104,7 @@ try {
     await page.locator(`.session-link[data-session="${id}"]`).click();
     assert.deepEqual(await page.evaluate(() => ({
       backendOwner: document.querySelector("#acp-settings")?.closest('[role="tabpanel"]')?.id,
-      routeOwner: document.querySelector("#subagent-route-settings")?.closest('[role="tabpanel"]')?.id,
+      routeOwner: document.querySelector("#subagent-route-panel")?.closest('[role="tabpanel"]')?.id,
     })), { backendOwner: "runtime-capabilities", routeOwner: "runtime-subagent" });
   } else await verify(page, cdp, ids);
 } finally {
@@ -142,7 +142,12 @@ async function verify(page, cdp, ids) {
     select.value = id;
     select.dispatchEvent(new Event("change", { bubbles: true }));
   }, id);
-  const picker = () => click("#command-picker:not(:disabled)");
+  const managerCompatibility = async () => {
+    if (!await page.evaluate(() => document.querySelector("#manage-dialog").open)) await click("#manage-button");
+    if (!await page.evaluate(() => document.querySelector("#command-compatibility").open)) await click("#command-compatibility summary");
+  };
+  const picker = async () => { await managerCompatibility(); await click("#command-picker:not(:disabled)"); };
+  const toggleCommand = async () => { await managerCompatibility(); await click("#command-mode:not(:disabled)"); };
   const choose = async invocation => {
     await locate("#command-search").fill(invocation);
     await click(`#command-list [data-invocation="${invocation}"]`);
@@ -164,7 +169,7 @@ async function verify(page, cdp, ids) {
   const link = i => `#session-list .session-link[data-session="${ids[i]}"]`;
   const prompt = locate("#prompt");
   await click(link(0));
-  await verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape, value, text, calls, select, state, link, prompt, ids });
+  await verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape, value, text, calls, select, state, link, prompt, ids, toggleCommand });
   if (process.argv.includes("--surfaces-only")) return;
   await prompt.fill("Untouched message draft");
   await picker();
@@ -185,6 +190,7 @@ async function verify(page, cdp, ids) {
       await omowright.emulate(page, device);
       if (width === 320) await cdp("Emulation.setDeviceMetricsOverride", { width, height: 640, deviceScaleFactor: 1, mobile: true });
       for (const theme of ["light", "dark"]) {
+        await managerCompatibility();
         await page.evaluate(async theme => {
           document.documentElement.dataset.theme = theme;
           await document.fonts.ready;
@@ -193,7 +199,7 @@ async function verify(page, cdp, ids) {
         const controls = await page.evaluate(() => {
           const picker = document.querySelector("#command-picker").getBoundingClientRect();
           const mode = document.querySelector("#command-mode").getBoundingClientRect();
-          return [innerWidth, picker.left >= 0 && picker.right <= innerWidth, mode.left >= picker.right && mode.right <= innerWidth];
+          return [innerWidth, picker.left >= 0 && picker.right <= innerWidth, mode.left >= 0 && mode.right <= innerWidth];
         });
         assert.deepEqual(controls, [width, true, true]);
         await page.screenshot({ path: join(frames, `command-entry-${width}-${theme}.png`) });
@@ -216,7 +222,7 @@ async function verify(page, cdp, ids) {
     }
     await omowright.emulate(page, "desktop-1440");
   }
-  await click("#command-mode:not(:disabled)");
+  await toggleCommand();
   await prompt.fill("/echo untouched draft");
   await picker();
   await openAcpCompatibilityPanel();
@@ -337,8 +343,25 @@ async function verify(page, cdp, ids) {
   assert.equal((await calls()).length, 6);
   await escape();
   await page.waitForFunction(() => !document.querySelector("#command-dialog").open, { timeout: 5500 });
+  await click("#manage-dialog [data-close]");
+  await page.waitForFunction(() => !document.querySelector("#manage-dialog").open, undefined, { timeout: 5500 });
+  // Reassert browser offline on the same CDP target after the compatibility dialog closes.
+  await cdp("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+  await page.waitForFunction(() => !navigator.onLine, undefined, { timeout: 5500 });
   await click("#prompt-library-button");
-  await wait("#prompt-library-dialog[open] #extension-panel #extension-run:disabled");
+  try { await wait("#prompt-library-dialog[open] #extension-panel #extension-run:disabled"); }
+  catch (error) {
+    const state = await page.evaluate(() => ({
+      libraryOpen: document.querySelector('#prompt-library-dialog').open,
+      managerOpen: document.querySelector('#manage-dialog').open,
+      panelOwner: document.querySelector('#extension-panel').closest('dialog')?.id,
+      panelState: document.querySelector('#extension-status').dataset.state,
+      buttonDisabled: document.querySelector('#extension-run').disabled,
+      focus: document.activeElement.id,
+      online: navigator.onLine, connection: document.querySelector('#connection').dataset.state,
+    }));
+    throw new Error(`${error.message}: ${JSON.stringify(state)}`, { cause: error });
+  }
   await state("offline");
   assert.equal((await calls()).length, 6);
   await escape();
@@ -346,15 +369,14 @@ async function verify(page, cdp, ids) {
   console.log("EXTENSION_BROWSER_GREEN · discovery · ACP catalogue shapes · confirmation · failures · restart · abort · legacy draft");
 }
 
-async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape, value, text, calls, select, state, link, prompt, ids }) {
+async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape, value, text, calls, select, state, link, prompt, ids, toggleCommand }) {
   const library = "#prompt-library-dialog";
   const manager = "#manage-dialog";
   const details = "#details-dialog";
-  const nav = "#navigation";
-  const libraryEntry = `${nav} #prompt-library-button`;
+  const libraryEntry = `#compose-options #prompt-library-button`;
   const modeEntry = `${manager} #session-mode-settings`;
   const contextEntry = "#runtime-context-controls";
-  const routesEntry = `${details} #runtime-subagent #subagent-route-settings`;
+  const routesEntry = '#subagent-route-panel [data-acp-choice="agents:web-fixture"]';
   const acpEntry = `${details} #runtime-capabilities #acp-settings`;
   const run = "#extension-run";
   const options = () => page.evaluate(() => window.extensionFixture.options);
@@ -417,11 +439,6 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
     await wait(`${origin}[aria-expanded="false"]:focus`);
     assert(await page.evaluate(() => !!document.querySelector("#command-dialog:not([open]) #extension-panel[hidden]")));
   };
-  const openNav = async () => {
-    await click('#open-navigation[aria-expanded="false"]');
-    await wait(`${nav}.is-open`);
-    await settle(nav);
-  };
   const openAgents = async () => {
     if (!(await page.evaluate(() => document.querySelector("#details-dialog").open))) await open("#details-button", details);
     await click("#runtime-open-subagents");
@@ -430,8 +447,7 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
   };
   const openRoutes = async () => {
     await openAgents();
-    await click(routesEntry);
-    await wait('#subagent-route-panel [data-acp-choice="agents:web-fixture"]');
+    await wait(routesEntry);
   };
   const dagWrites = () => page.evaluate(() => window.extensionFixture.acpCalls.filter(({ body }) => body.surface === "dag"));
   const startDag = async () => {
@@ -502,13 +518,12 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
   const noActions = async () => assert.deepEqual(await calls(), []);
   const normalDraft = "Normal draft survives first-class features";
   const commandDraft = "/echo Command draft survives first-class features";
-  const commandMode = '#command-mode:not(:disabled)';
   await page.evaluate(() => { window.extensionFixture.scopedAcp = true; });
   await wait(`${libraryEntry}:not([hidden])`);
   await prompt.fill(normalDraft);
-  await click(commandMode);
+  await toggleCommand();
   await prompt.fill(commandDraft);
-  await click(commandMode);
+  await toggleCommand();
 
   for (const [width, device] of [[1440, "desktop-1440"], [390, "iphone-14"], [320, "iphone-14"]]) {
     const mobile = width < 1440;
@@ -519,19 +534,20 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
     if (width === 320) assert.equal(await page.evaluate(() => innerHeight), 420);
     const initialOptions = await options();
 
-    if (mobile) await openNav();
-    await reachable(libraryEntry, nav);
+    if (mobile) await click('#compose-options-button[aria-expanded="false"]');
+    assert.equal(await page.evaluate(() => Boolean(document.querySelector("#navigation #prompt-library-button"))), false);
+    await reachable(libraryEntry, "#compose-options");
     await open(libraryEntry, library);
     await formIn(library, "#prompt-library-slot", "/prompts", "list");
     await click(`${library} [data-close]`);
     await wait(libraryEntry + ":focus");
     if (mobile) {
-      await click("#close-navigation");
-      await wait('#open-navigation[aria-expanded="false"]:focus');
+      await click('#compose-options-button[aria-expanded="true"]');
+      await wait('#compose-options-button[aria-expanded="false"]:focus');
     }
     assert.equal(await value("#prompt"), normalDraft);
 
-    await click(commandMode);
+    await toggleCommand();
     await open("#manage-button", manager);
     await click(modeEntry);
     await formIn(manager, "#session-extension-slot", "/mode", "show");
@@ -551,9 +567,9 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
     assert.equal(await page.evaluate(() => Boolean(document.querySelector("#details-dialog #extension-form"))), false);
 
     await openRoutes();
-    await reachable('#subagent-route-editor [data-acp-choice="agents:web-fixture"]', "#details-scroll");
+    await reachable(routesEntry, "#details-scroll");
     await click("#runtime-open-capabilities");
-    assert.equal(await page.evaluate(() => document.querySelector("#subagent-route-settings").getAttribute("aria-expanded")), "false");
+    assert.equal(await page.evaluate(() => document.querySelector("#runtime-subagent").hidden), true);
     await click(acpEntry);
     const backendRow = '#acp-backend-panel [data-role="external-fixture"]';
     await wait(backendRow);
@@ -567,7 +583,7 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
     await click(`${details} [data-close]`);
     await wait("#details-button:focus");
     assert.equal(await value("#prompt"), commandDraft);
-    await click(commandMode);
+    await toggleCommand();
     assert.equal(await value("#prompt"), normalDraft);
     await noActions();
     assert.deepEqual(await options(), initialOptions, `${width}px: native entries reuse the loaded /options`);
@@ -596,10 +612,10 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
   await wait(`${libraryEntry}:not([hidden])`);
   assert.equal(await value("#prompt"), normalDraft);
   await prompt.fill("");
-  await click(commandMode);
+  await toggleCommand();
   assert.equal(await value("#prompt"), commandDraft);
   await prompt.fill("");
-  await click(commandMode);
+  await toggleCommand();
   await noActions();
   const acpReads = await page.evaluate(() => window.extensionFixture.acpCalls.filter(({ body }) => body.surface !== "dag"));
   for (const id of ids) {

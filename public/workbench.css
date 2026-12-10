@@ -308,8 +308,7 @@ button.workspace-entry { color: var(--accent); }
 #cli-history-button { color: var(--accent); }
 #cli-history-button:not(:hover, :active) { background: var(--field-surface); }
 #cli-follow-button[aria-pressed="true"] { background: var(--accent-tint); color: var(--accent); }
-#prompt-library-button { justify-content: start; min-block-size: var(--touch); border-radius: var(--r1); }
-#prompt-library-button:not(:hover, :active) { color: var(--accent); background: var(--accent-tint); }
+#prompt-library-button { flex: none; min-block-size: var(--touch); white-space: nowrap; }
 .workspace-actions #cli-follow-stop { inline-size: auto; padding-inline: var(--s2); white-space: nowrap; }
 #cli-follow-view { padding-block-start: 0; }
 #cli-follow-status { padding-block: var(--s3); color: var(--muted); }
@@ -1062,13 +1061,11 @@ button.workspace-entry { color: var(--accent); }
     50% { transform: rotate(45deg) scale(1.22); opacity: 1; }
   }
 }
-#command-mode, #command-picker { font-size: var(--small); padding-inline: var(--s2); }
 #context-usage, #cache-usage { flex: none; white-space: nowrap; }
 .compose-discovery { flex: 0 1 auto; justify-content: end; margin-inline-start: auto; gap: var(--s1); }
 .compose-discovery:has(.notice-receipt:not([hidden])) { flex-wrap: wrap; }
 .compose-discovery .button { white-space: nowrap; }
-#command-picker { color: var(--accent); border-color: var(--line); background: var(--accent-tint); }
-#command-picker:hover:not(:disabled) { color: var(--ink); border-color: var(--accent); background: var(--hover); }
+#command-compatibility .button { min-block-size: var(--touch); }
 .inline-commands {
   position: absolute;
   z-index: 2;
@@ -1259,6 +1256,7 @@ button.workspace-entry { color: var(--accent); }
   .compose-selectors > label { display: grid; gap: var(--s1); max-inline-size: none; }
   .compose-selectors > label:has(#model) { grid-column: 1 / -1; max-inline-size: none; }
   #apply-model { grid-column: 1 / -1; justify-self: end; border-color: var(--line); }
+  #prompt-library-button { grid-column: 1 / -1; justify-self: start; }
   .compose-selectors > label > span {
     position: static;
     inline-size: auto;
@@ -1285,7 +1283,7 @@ button.workspace-entry { color: var(--accent); }
 
 @container compose (inline-size < 25rem) {
   #cache-usage,
-  #composer:has(#activity-row[data-phase], #command-mode[aria-pressed="true"]) #context-usage { display: none; }
+  #composer:has(#activity-row[data-phase]) #context-usage { display: none; }
 }
 
 @container compose (inline-size < 22rem) {

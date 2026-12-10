@@ -2,7 +2,7 @@
 import { button, el, errorText, field, notice, object, option, str } from "./dom.ts";
 import type { Wire } from "./dom.ts";
 import { tr } from "./locale.ts";
-import type { AcpEditorOptions } from "./acp-backends.ts";
+import type { AcpAvailability, AcpEditorOptions } from "./acp-backends.ts";
 
 type Target = { readonly kind: "native"; readonly section: "agents" | "categories"; readonly name: string };
 type Binding = { readonly backend: string; readonly model: string | null; readonly reasoning?: string };
@@ -34,8 +34,9 @@ type NativeEdit = { readonly action: "create"; readonly description?: string; re
 
 const availabilityText = {
   ready: "", connecting: tr("正在连接 OmO…", "Connecting to OmO…"), offline: tr("OmO 已断开", "OmO is offline"),
-  busy: tr("OmO 正忙", "OmO is busy"), unavailable: tr("路由不可用", "Routes unavailable"),
+  busy: tr("本轮结束后可保存。", "Save after the current turn."), unavailable: tr("路由不可用", "Routes unavailable"),
 } as const;
+export const canBrowseAcp = (availability: AcpAvailability) => availability === "ready" || availability === "busy";
 const actionText = {
   bind: tr("保存 ACP 绑定", "Save ACP binding"), thinking: tr("保存 Thinking", "Save Thinking"),
   "clear-thinking": tr("清除 Thinking", "Clear Thinking"), "clear-binding": tr("清除绑定", "Clear binding"),
@@ -160,103 +161,11 @@ function routeModels(route: Route, pending = false) {
   return models;
 }
 
-export function createAcpRouteLedger(host: HTMLElement, options: AcpEditorOptions & { pendingRoute(key: string): boolean }) {
-  const feedback = el("p", "notice small"), list = el("ul", "acp-route-ledger");
-  const overflow = el("ul", "acp-route-ledger");
-  overflow.id = "acp-route-ledger-overflow";
-  const controller = new AbortController();
-  const routes = new Map<string, Route>();
-  const previewLimit = 4;
-  let expanded = false;
-  let phase: "initial" | "pending" | "loaded" | "failed" = "initial";
-  feedback.setAttribute("role", "status");
-  const retry = button(tr("重试", "Retry"), () => void load(), "small");
-  const toggle = button("", () => { expanded = !expanded; render(); }, "button--quiet small acp-route-ledger__toggle");
-  toggle.id = "acp-route-ledger-toggle";
-  toggle.setAttribute("aria-controls", overflow.id);
-  retry.hidden = true;
-  host.replaceChildren(feedback, retry, list, toggle, overflow);
-  setExpanded(false);
-
-  function setExpanded(show: boolean) {
-    expanded = show;
-    toggle.hidden = routes.size <= previewLimit;
-    toggle.setAttribute("aria-expanded", String(show));
-    toggle.textContent = show ? tr("收起", "Show fewer") : tr(`显示全部 ${routes.size} 项`, `Show all ${routes.size}`);
-    overflow.hidden = !show;
-  }
-
-  host.addEventListener("keydown", event => {
-    if (!expanded || event.isComposing || event.key !== "Escape" || event.target !== toggle) return;
-    event.preventDefault();
-    event.stopPropagation();
-    expanded = false;
-    render();
-    toggle.focus();
-  }, { signal: controller.signal });
-
-  function priority(route: Route) {
-    if (route.binding || options.pendingRoute(routeKey(route))) return 2;
-    return route.primary || route.reasoning || route.followsParent ? 1 : 0;
-  }
-
-  function render() {
-    const ordered = [...routes].sort(([, left], [, right]) => priority(right) - priority(left));
-    const rows = ordered.slice(0, expanded ? undefined : previewLimit).map(([key, route]) => {
-      const item = el("li", "acp-route-ledger__row");
-      item.dataset.routeKey = key;
-      const identity = el("div", "row acp-route-ledger__identity");
-      identity.append(el("strong", "break", route.name), el("span", "acp-routes__badge", groupName(route)));
-      item.append(identity, routeModels(route, options.pendingRoute(key)));
-      return item;
-    });
-    list.replaceChildren(...rows.slice(0, previewLimit));
-    if (expanded) overflow.replaceChildren(...rows.slice(previewLimit));
-    else overflow.replaceChildren();
-    setExpanded(expanded);
-  }
-
-  async function load() {
-    if (phase === "pending" || options.availability() !== "ready") return;
-    phase = "pending";
-    retry.hidden = true;
-    feedback.classList.remove("error");
-    notice(feedback, tr("正在读取路由…", "Loading routes…"));
-    try {
-      const result = await options.request("routes", { action: "list", kind: "native" }, controller.signal);
-      if (controller.signal.aborted) return;
-      if (!Array.isArray(result.routes)) return invalidReceipt();
-      for (const route of result.routes.map(routeFrom)) if (!routes.has(routeKey(route))) routes.set(routeKey(route), route);
-      phase = "loaded";
-      render();
-      notice(feedback, result.truncated === true ? tr("仅显示部分路由。", "Only some routes are shown.")
-        : routes.size ? "" : tr("未报告原生角色或分类。", "No native routes reported."));
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      phase = "failed";
-      feedback.classList.add("error");
-      notice(feedback, errorText(error));
-      retry.hidden = false;
-    }
-  }
-
-  return {
-    sync() {
-      const availability = options.availability();
-      retry.setAttribute("aria-disabled", String(availability !== "ready"));
-      if (phase !== "initial") return;
-      if (availability === "ready") void load();
-      else notice(feedback, availabilityText[availability]);
-    },
-    update(route: Route) { routes.set(routeKey(route), route); render(); },
-    close() { controller.abort(); host.replaceChildren(); },
-  };
-}
-
 export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
   readonly onRouteChanged?: (route: Route, bindingChanged: boolean) => void;
+  readonly pendingRoute?: (key: string) => boolean;
 }) {
-  const root = el("section", "subpanel stack acp-routes");
+  const root = el("div", "stack stack--tight acp-routes");
   const availability = el("p", "notice small");
   availability.setAttribute("role", "status");
   root.append(availability);
@@ -264,20 +173,24 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
   const routes = new Map<string, Route>();
   let updateList: (() => void) | undefined;
   let request: AbortController | undefined;
+  let deferredRead: (() => void) | undefined;
   let writing: Page | undefined;
   const current = () => pages.at(-1);
   const scroll = () => host.closest<HTMLElement>("#details-scroll");
-  const available = () => !writing && !request && options.availability() === "ready";
+  const available = (mode: "browse" | "write" = "browse") => !writing && !request &&
+    (mode === "write" ? options.availability() === "ready" : canBrowseAcp(options.availability()));
 
   function sync() {
     if (!current()) return;
-    notice(availability, availabilityText[options.availability()]);
+    const state = options.availability();
+    notice(availability, state === "busy" && !current()?.body.querySelector('[data-acp-request="write"]') ? "" : availabilityText[state]);
     for (const control of root.querySelectorAll<HTMLButtonElement>("[data-acp-request]")) {
-      control.setAttribute("aria-disabled", String(!available()));
+      control.setAttribute("aria-disabled", String(!available(control.dataset.acpRequest === "write" ? "write" : "browse")));
     }
     for (const control of root.querySelectorAll<HTMLButtonElement>("[data-acp-back]")) {
       control.setAttribute("aria-disabled", String(Boolean(writing)));
     }
+    if (available()) deferredRead?.();
   }
 
   function report(page: Page, value = "", tone: "error" | "success" | "loading" = "loading") {
@@ -286,15 +199,16 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
     notice(page.message, value);
   }
 
-  function remote(label: string, run: () => void, variant = "") {
-    const control = button(label, () => { if (current()?.node.contains(control) && available()) run(); }, variant);
-    control.dataset.acpRequest = "";
+  function remote(label: string, run: () => void, variant = "", mode: "browse" | "write" = "browse") {
+    const control = button(label, () => { if (current()?.node.contains(control) && available(mode)) run(); }, variant);
+    control.dataset.acpRequest = mode;
     return control;
   }
 
   function cancelRead() {
     const pending = request;
     request = undefined;
+    deferredRead = undefined;
     pending?.abort();
   }
 
@@ -312,6 +226,7 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
       [...prior.body.querySelectorAll<HTMLElement>("[data-acp-choice]")].find(control => control.dataset.acpChoice === key);
     const focus = page.opener?.isConnected ? page.opener : replacement ?? prior.body.querySelector("input") ?? prior.heading;
     focus.focus({ preventScroll: true });
+    focus.scrollIntoView({ block: "nearest" });
     sync();
   }
 
@@ -326,13 +241,15 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
     if (goBack) { goBack.dataset.acpBack = ""; header.append(goBack); }
     const heading = el("h3", "acp-routes__title", title);
     heading.tabIndex = -1;
-    header.append(heading);
+    if (title) header.append(heading);
     if (context) header.append(el("p", "small muted break", context));
     const message = el("p", "notice small");
     message.hidden = true;
     message.setAttribute("role", "status");
-    const body = el("div", "stack acp-routes__body");
-    node.append(header, message, body);
+    const body = el("div", `stack acp-routes__body${prior ? "" : " stack--tight"}`);
+    if (title) node.append(header);
+    node.append(message, body);
+    if (!prior) node.classList.add("stack--tight");
     root.append(node);
     const page = { node, heading, body, message, opener, scrollTop: 0 };
     pages.push(page);
@@ -345,6 +262,7 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
     apply: (result: Wire) => void) {
     const start = () => {
       if (current() !== page || !available()) return;
+      deferredRead = undefined;
       if (page.body.contains(document.activeElement)) page.heading.focus({ preventScroll: true });
       page.body.replaceChildren();
       const controller = request = new AbortController();
@@ -372,7 +290,7 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
       })();
     };
     if (available()) start();
-    else { page.body.append(remote(tr("读取", "Load"), start, "acp-routes__back")); sync(); }
+    else deferredRead = start;
   }
 
   type Row = { readonly title: string; readonly detail?: string; readonly badge?: string; readonly key?: string;
@@ -412,20 +330,47 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
     ({ title: id, detail: label && label !== id ? label : undefined, badge, run });
 
   function browse() {
-    const page = enter(tr("编辑路由", "Edit routes"));
-    page.heading.focus({ preventScroll: true });
-    page.heading.scrollIntoView({ block: "nearest" });
+    const page = enter("");
     read(page, { input: { action: "list", kind: "native" }, progress: tr("正在读取路由…", "Loading routes…") }, wire => {
       if (!Array.isArray(wire.routes)) return invalidReceipt();
       for (const route of wire.routes.map(routeFrom)) routes.set(routeKey(route), route);
-      const create = remote(tr("新建路由", "New route"), () => nativeEditor(create), "button--primary acp-routes__back");
-      page.body.append(create);
-      updateList = searchable(page, tr("搜索原生路由", "Search native routes"), tr("未报告原生角色或分类。", "No native routes reported."), () =>
-        [...routes.values()].filter(route => route.status !== "disabled" || route.binding).map(route => ({
-          title: route.name, badge: groupName(route), key: routeKey(route), detail: nativeModel(route),
-          search: [nativeModel(route), route.binding?.backend, route.binding?.model].join(" "),
-          run: opener => showRoute(route, opener),
-        })));
+      const search = el("input"), tools = el("div", "acp-route-tools"), count = el("p", "small muted acp-route-count");
+      const list = el("ul", "acp-route-ledger");
+      const create = remote(tr("新建路由", "New route"), () => nativeEditor(create), "button--primary small");
+      search.type = "search";
+      search.placeholder = tr("筛选路由", "Filter routes");
+      search.setAttribute("aria-label", tr("搜索角色或分类", "Search roles or categories"));
+      count.setAttribute("role", "status");
+      tools.append(search, create);
+      page.body.append(tools, count, list);
+      const priority = (route: Route) => route.binding ? 2 : route.primary || route.reasoning || route.followsParent ? 1 : 0;
+      const render = () => {
+        const terms = search.value.trim().toLocaleLowerCase().split(/\s+/u);
+        const matched = [...routes.values()].filter(route => {
+          const index = [route.name, groupName(route), nativeModel(route), route.binding?.backend, route.binding?.model].join(" ").toLocaleLowerCase();
+          return terms.every(term => index.includes(term));
+        }).sort((left, right) => priority(right) - priority(left));
+        const countLabel = routes.size ? (matched.length ? tr(`${matched.length} 项路由`, `${matched.length} routes`) : tr("没有匹配项。", "No matches."))
+          : tr("未报告原生角色或分类。", "No native routes reported.");
+        notice(count, wire.truncated === true ? `${countLabel} · ${tr("仅部分结果", "Partial results")}` : countLabel);
+        list.replaceChildren(...matched.map(route => {
+          const key = routeKey(route), item = el("li", "acp-route-ledger__row");
+          item.dataset.routeKey = key;
+          const header = el("div", "acp-route-ledger__head"), identity = el("div", "row acp-route-ledger__identity");
+          const group = groupName(route);
+          const edit = remote(tr("编辑", "Edit"), () => showRoute(route, edit), "button--quiet small acp-route-edit");
+          edit.dataset.acpChoice = key;
+          edit.setAttribute("aria-label", tr(`编辑 ${route.name}（${group}）`, `Edit ${route.name} (${group})`));
+          identity.append(el("strong", "break", route.name), el("span", "acp-routes__badge", group));
+          header.append(identity, edit);
+          item.append(header, routeModels(route, options.pendingRoute?.(key)));
+          return item;
+        }));
+        sync();
+      };
+      search.addEventListener("input", () => { list.scrollTop = 0; render(); });
+      updateList = render;
+      render();
     });
   }
 
@@ -516,14 +461,14 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
     }
     const submit = el("button", "button button--primary", edit ? tr("保存修改", "Save changes") : tr("创建路由", "Create route"));
     submit.type = "submit";
-    submit.dataset.acpRequest = "";
+    submit.dataset.acpRequest = "write";
     const actions = el("div", "row");
     actions.append(submit);
     form.append(actions);
     const fieldValue = (key: NativeField) => key === "model" ? model.value.trim() : key === "reasoning" ? reasoning.value.trim() : description.value.trim();
     form.addEventListener("submit", event => {
       event.preventDefault();
-      if (current() !== page || !available()) return;
+      if (current() !== page || !available("write")) return;
       const nativeModel = model.value.trim(), nativeDescription = description.value.trim();
       if ((nativeModel && !portableModel(nativeModel)) || (edit?.field === "model" && !nativeModel)) {
         report(page, tr("输入有效的原生模型 ID。", "Enter a valid native model ID."), "error"); model.focus(); return;
@@ -676,7 +621,7 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
     const actions = el("div", "row");
     const cancel = button(tr("取消", "Cancel"), back, "button--quiet");
     cancel.dataset.acpBack = "";
-    const apply = remote(tr("确认", "Confirm"), () => void save(page, edit), destructive ? "button--danger" : "button--primary");
+    const apply = remote(tr("确认", "Confirm"), () => void save(page, edit), destructive ? "button--danger" : "button--primary", "write");
     actions.append(cancel, apply);
     page.body.append(actions);
     sync();
@@ -714,14 +659,15 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
   }
 
   root.addEventListener("keydown", event => {
-    if (event.key !== "Escape" || event.isComposing || pages.length < 2) return;
-    event.preventDefault();
-    event.stopPropagation();
+    if (event.key !== "Escape" || event.isComposing) return;
     const input = event.target;
     if (input instanceof HTMLInputElement && input.type === "search" && input.value) {
       input.value = "";
       input.dispatchEvent(new Event("input"));
-    } else back();
+    } else if (pages.length > 1) back();
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
   });
 
   return {
