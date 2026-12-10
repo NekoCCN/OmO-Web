@@ -165,9 +165,12 @@ export class TerminalSessions {
         const vacant = await verifyVacantTerminalRegistry(this.#agentDir);
         if (this.#stopped) return failed("stopped");
         if (vacant) return { owners, cause: "ok" };
+        const captureDeadline = AbortSignal.timeout(PROBE_MS);
+        const snapshot = await captureWindowsTerminalOwners(this.#agentDir, captureDeadline);
+        if (!snapshot) return failed(captureDeadline.aborted ? "probe-expired" : "registration-unverified");
+        // A cold PowerShell ACL check can consume most of the capture window.
+        // Keep a separate bounded window for the pipe reads and their rechecks.
         const deadline = AbortSignal.timeout(PROBE_MS);
-        const snapshot = await captureWindowsTerminalOwners(this.#agentDir, deadline);
-        if (!snapshot) return failed(deadline.aborted ? "probe-expired" : "registration-unverified");
         const readOwner = async ({ endpoint, secret }: (typeof snapshot.terminals)[number]): Promise<HistoryOwnersCause> => {
           if (this.#stopped || deadline.aborted) return "probe-expired";
           const peer = new TerminalPeer(endpoint.socket, () => {}, () => { this.#peers.delete(peer); });
@@ -177,7 +180,7 @@ export class TerminalSessions {
           try {
             await peer.connected();
             if (deadline.aborted || this.#stopped) return "probe-expired";
-            if (!await snapshot.unchanged()) return "registry-changed";
+            if (!await snapshot.unchanged(deadline)) return deadline.aborted ? "probe-expired" : "registry-changed";
             if (deadline.aborted || this.#stopped) return "probe-expired";
             peer.authenticate(secret);
             const info = parse(ownerProtocol, await peer.request({ type: "get_protocol_info", observe: true }));
@@ -206,7 +209,8 @@ export class TerminalSessions {
         const failure = proofs.find(proof => proof !== "ok");
         if (failure) return failed(failure);
         if (this.#stopped) return failed("stopped");
-        return await snapshot.unchanged() ? { owners: [...owners, ...snapshot.parkedOwners], cause: "ok" } : failed("registry-changed");
+        if (!await snapshot.unchanged(deadline)) return failed(deadline.aborted ? "probe-expired" : "registry-changed");
+        return { owners: [...owners, ...snapshot.parkedOwners], cause: "ok" };
       }
       try { await lstat(resolve(this.#agentDir, "rpc-host-daemon")); }
       catch (error) {

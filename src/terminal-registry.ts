@@ -200,7 +200,7 @@ export async function captureWindowsTerminalOwners(agentDir: string, signal: Abo
     terminals.push({ endpoint: { name: pipe.name, instance: owner.instance_id, socket: pipe.address, stamp: pipe.address }, secret });
   }
   if (!await verifyWindowsTerminalAcl([...paths].map(([path, { kind }]) => ({ path, kind })), signal)) return;
-  const unchanged = async () => {
+  const unchanged = async (signal: AbortSignal) => {
     // Windows updates ancestor timestamps when unrelated siblings change.
     // Keep checking identity, and re-read ACLs if the ancestor stamp moves.
     const changed: { path: string; kind: "ancestor" }[] = [];
@@ -221,7 +221,7 @@ export async function captureWindowsTerminalOwners(agentDir: string, signal: Abo
     for (const path of absentNames) if (signal.aborted || !await absent(path)) return false;
     return !signal.aborted;
   };
-  if (!await unchanged()) return;
+  if (!await unchanged(signal)) return;
   return { terminals, parkedOwners, unchanged };
 }
 
