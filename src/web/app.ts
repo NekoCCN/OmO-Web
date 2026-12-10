@@ -255,7 +255,6 @@ const workbenchState = createWorkbenchState(api, [...rail.entries()].map(([id]) 
       location.reload();
     }
   }
-  history.refreshMembership();
   if (bootstrapped && transport === "open" && !recovering && !bootError) restoreSelectedSession();
 }, error => {
   if (error instanceof RequestError && error.code === "token_refused") void bootstrap(true);
@@ -328,7 +327,6 @@ function enterPickedSession(session: Session, focusComposer: boolean): void {
 const history = cliHistory(api, {
   scope: () => ({ paths: workspaces, browse: !btn("workspace-browser-button").hidden }),
   directoryLabel: workspaceLabel,
-  bookmarks: () => sessions.values(),
   isOpened: id => rail.has(id),
   onDirectory: cwd => { nextCreationDirectory = cwd; },
   browse: onDismiss => browser.open(onDismiss),
@@ -340,7 +338,11 @@ const history = cliHistory(api, {
     historyOpener = "cli-history-button";
     leavingHistory = false;
   },
-  openBookmark: session => enterPickedSession(session, false),
+  linkedSession: ({ webSessionId, cwd }) => {
+    const session = webSessionId ? sessions.get(webSessionId) : undefined;
+    return session?.cwd === cwd && hasDirectory(cwd) ? session : undefined;
+  },
+  openLinked: session => enterPickedSession(session, false),
   openBranch,
   resumeUnavailable: historyResumeUnavailable,
   onResumed: (session, show) => {
@@ -1018,7 +1020,7 @@ function renderSessions(): void {
           : archived ? tr("暂无归档会话", "No archived sessions") : tr("无匹配会话", "No matching sessions"));
   btn("recent").setAttribute("aria-pressed", String(!archived));
   btn("archived").setAttribute("aria-pressed", String(archived));
-  history.renderBookmarks();
+  history.refreshMembership();
 }
 
 function matchesRailQuery(session: Session, query: string): boolean {

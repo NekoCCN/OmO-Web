@@ -1,11 +1,17 @@
 import { button, codeBlock, el, fold } from "./dom.ts";
 import { tr, uiLocale } from "./locale.ts";
+import { genuiAnalytic } from "./genui-analytics.ts";
 import { genuiChart, genuiComparison, genuiTable } from "./genui-data.ts";
 import { genuiFieldLabel, genuiForm } from "./genui-form.ts";
 import { matchesGenuiV2Condition } from "./genui-schema.ts";
 import type { GenuiV2Block, GenuiV2Surface } from "./genui-schema.ts";
 import { genuiState } from "./genui-state.ts";
 import type { GenuiIdentity } from "./genui-state.ts";
+import { genuiStructured } from "./genui-structured.ts";
+import { genuiDerivation, genuiMath } from "./genui-lesson-math.ts";
+import { genuiFlowchart } from "./genui-lesson-flow.ts";
+import { genuiTrace } from "./genui-lesson-trace.ts";
+import { genuiFlashcard, genuiQuiz } from "./genui-lesson-recall.ts";
 
 const numbers = new Intl.NumberFormat(uiLocale, { maximumSignificantDigits: 15 });
 const labels = {
@@ -31,8 +37,55 @@ export function genuiRich(card: HTMLElement, surface: GenuiV2Surface, identity: 
   function blockView(block: GenuiV2Block, path: string): HTMLElement {
     switch (block.type) {
       case "text": return el("p", "plain", block.text);
+      case "callout": {
+        const note = el("aside", "genui-callout");
+        note.dataset.tone = block.tone;
+        const titles = { info: tr("提示", "Note"), success: tr("通过", "Success"),
+          warning: tr("注意", "Warning"), error: tr("错误", "Error") };
+        const marks = { info: "i", success: "✓", warning: "!", error: "×" };
+        const mark = el("span", "genui-callout-mark", marks[block.tone]);
+        mark.setAttribute("aria-hidden", "true");
+        const content = el("div", "stack stack--tight");
+        content.append(el("h4", "plain", `${titles[block.tone]} · ${block.title}`), el("p", "plain", block.text));
+        note.append(mark, content);
+        return note;
+      }
       case "table": return genuiTable(block, path, state);
       case "chart": return genuiChart(block);
+      case "math": return genuiMath(block);
+      case "derivation": return genuiDerivation(block, path, state);
+      case "flowchart": return genuiFlowchart(block, path, state);
+      case "algorithm-trace": return genuiTrace(block, path, state);
+      case "quiz": return genuiQuiz(block, path, state);
+      case "flashcard": return genuiFlashcard(block, path, state);
+      case "donut":
+      case "heatmap":
+      case "histogram":
+      case "range":
+      case "score-matrix":
+      case "gauge": return genuiAnalytic(block);
+      case "facts":
+      case "ranked-list":
+      case "stepper":
+      case "checklist":
+      case "kanban":
+      case "schedule": return genuiStructured(block, path, state);
+      case "columns": {
+        const row = el("div", "genui-columns");
+        for (const [index, column] of block.columns.entries()) {
+          const section = el("div", "genui-column stack stack--tight");
+          if (column.title) section.append(el("h4", "plain genui-column-title", column.title));
+          section.append(...render(column.blocks, `${path}:${index}`));
+          row.append(section);
+        }
+        return row;
+      }
+      case "quote": {
+        const figure = el("figure", "genui-quote stack stack--tight");
+        figure.append(el("blockquote", "plain", block.text));
+        if (block.attribution) figure.append(el("figcaption", "plain muted small", block.attribution));
+        return figure;
+      }
       case "comparison": return genuiComparison(block);
       case "form": return genuiForm(block, state, `${card.id}-form-${++serial}`, submit);
       case "metrics": {

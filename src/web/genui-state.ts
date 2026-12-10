@@ -2,7 +2,7 @@ import { genuiV2InitialFormState, genuiV2Limits, parseGenuiV2FormState } from ".
 import type { GenuiV2Block, GenuiV2Field, GenuiV2FieldValue, GenuiV2FormState, GenuiV2Surface } from "./genui-schema.ts";
 
 export type GenuiIdentity = { readonly sessionId: string; readonly callId: string; readonly payload: string };
-type LocalValue = string | boolean | readonly [number, boolean];
+type LocalValue = string | boolean | number | readonly [number, boolean];
 type Rule = (value: unknown) => value is LocalValue;
 type Data = { values: GenuiV2FormState; local: Record<string, LocalValue> };
 
@@ -11,6 +11,9 @@ const ttl = 7 * 24 * 60 * 60 * 1000;
 const limit = 32;
 const maxStored = genuiV2Limits.bytes * 4;
 export const searchLimit = genuiV2Limits.cell;
+
+const indexRule = (count: number): Rule => (value): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 0 && value < count;
 
 function identityKey({ sessionId, callId, payload }: GenuiIdentity): string {
   let hash = 2166136261;
@@ -59,6 +62,7 @@ function* blocks(items: readonly GenuiV2Block[], parent = ""): IterableIterator<
     yield [block, path];
     if ("blocks" in block) yield* blocks(block.blocks, path);
     if (block.type === "tabs") for (const [i, tab] of block.tabs.entries()) yield* blocks(tab.blocks, `${path}:${i}`);
+    if (block.type === "columns") for (const [i, column] of block.columns.entries()) yield* blocks(column.blocks, `${path}:${i}`);
   }
 }
 
@@ -78,8 +82,16 @@ export function genuiState(surface: GenuiV2Surface, identity: GenuiIdentity) {
         }
         break;
       case "tabs": rules.set(path, (value): value is string => block.tabs.some(tab => tab.id === value)); break;
+      case "derivation": rules.set(path, indexRule(block.steps.length)); break;
+      case "flowchart": rules.set(path, (value): value is string => block.nodes.some(node => node.id === value)); break;
+      case "algorithm-trace": rules.set(path, indexRule(block.frames.length)); break;
+      case "quiz": rules.set(path, (value): value is string => block.options.some(option => option.id === value)); break;
+      case "flashcard":
       case "section": rules.set(path, (value): value is boolean => typeof value === "boolean"); break;
       case "choices": rules.set(path, (value): value is string => typeof value === "string" && block.options.includes(value)); break;
+      case "checklist":
+        for (const item of block.items) rules.set(`${path}/check/${item.id}`, (value): value is boolean => typeof value === "boolean");
+        break;
       case "table":
         if (block.searchable) rules.set(`${path}/search`, (value): value is string => typeof value === "string" && value.length <= searchLimit);
         if (block.sortable) rules.set(`${path}/sort`, (value): value is readonly [number, boolean] =>

@@ -147,39 +147,63 @@
   --genui-series-d: var(--error);
   --genui-metric-min: calc(5 * var(--s6));
   --genui-field-min: calc(6 * var(--s6));
-  gap: var(--s5);
-  border-block-start-color: var(--accent);
-  box-shadow: inset 0 var(--stroke) var(--accent), 0 var(--s1) var(--s4) var(--material-depth);
+  gap: var(--s4);
+  box-shadow: 0 var(--s1) var(--s4) var(--material-depth);
   color: var(--ink);
   container-type: inline-size;
 }
 .genui-card--rich [hidden] { display: none; }
 .genui-card--rich .genui-title { font-size: var(--h2); }
 .genui-card--rich .genui-heading > p { font-size: var(--small); }
-.genui-card--rich :is(button, input, select, summary) { min-block-size: var(--touch); }
-.genui-card--rich :is(button, input, select, summary, [tabindex]):focus-visible {
+.genui-card--rich :is(button, input, select, textarea, summary) { min-block-size: var(--touch); }
+.genui-card--rich :is(button, input, select, textarea, summary, [tabindex]):focus-visible {
   outline: var(--focus) solid var(--accent);
   outline-offset: calc(-1 * var(--focus));
 }
 .genui-card--rich :is(h4, .genui-chart-title) { font-size: var(--h4); font-weight: 700; }
+.genui-card--rich .genui-callout {
+  --genui-note-ink: var(--accent);
+  --genui-note-tint: var(--accent-tint);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--s3);
+  padding: var(--s3);
+  border-radius: var(--r1);
+  background: var(--genui-note-tint);
+  overflow-wrap: anywhere;
+}
+.genui-card--rich .genui-callout[data-tone="success"] { --genui-note-ink: var(--success); --genui-note-tint: var(--success-tint); }
+.genui-card--rich .genui-callout[data-tone="warning"] { --genui-note-ink: var(--warning); --genui-note-tint: var(--warning-tint); }
+.genui-card--rich .genui-callout[data-tone="error"] { --genui-note-ink: var(--error); --genui-note-tint: var(--error-tint); }
+.genui-card--rich .genui-callout :is(h4, .genui-callout-mark) { color: var(--genui-note-ink); }
+.genui-card--rich .genui-callout-mark {
+  display: grid;
+  place-items: center;
+  inline-size: var(--s6);
+  block-size: var(--s6);
+  border: var(--stroke) solid currentColor;
+  border-radius: 50%;
+  font-size: var(--small);
+  font-weight: 700;
+}
 .genui-card--rich .genui-metrics {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--genui-metric-min)), 1fr));
-  gap: var(--s2);
+  border-block: var(--stroke) solid var(--material-line);
+  background: var(--surface);
 }
 .genui-card--rich .genui-metric {
   min-inline-size: 0;
   padding: var(--s3);
-  border: var(--stroke) solid var(--material-line);
-  border-radius: var(--r1);
-  background: linear-gradient(140deg, var(--accent-tint), var(--surface));
 }
 .genui-card--rich .genui-metric > dt { font-size: var(--small); font-weight: 650; color: var(--muted); }
 .genui-card--rich .genui-metric > dd:not(.genui-metric-detail) {
   margin-block: var(--s1);
   color: var(--accent);
-  font: 700 var(--h1)/1 var(--mono);
-  letter-spacing: -.06em;
+  font: 750 var(--h2)/1 var(--font);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.025em;
 }
 .genui-card--rich .genui-metric-detail { color: var(--muted); font-size: var(--caption); }
 .genui-card--rich .genui-tab-list {
@@ -195,8 +219,6 @@
   text-align: start;
 }
 .genui-card--rich .genui-tab[aria-selected="true"] {
-  border-block-end-color: var(--accent);
-  box-shadow: inset 0 calc(-1 * var(--focus)) var(--accent);
   background: var(--accent-tint);
   color: var(--accent);
 }
@@ -234,6 +256,151 @@
 .genui-card--rich .genui-series-2 { --genui-series: var(--genui-series-c); }
 .genui-card--rich .genui-series-3 { --genui-series: var(--genui-series-d); }
 .genui-card--rich .genui-series :is(rect, circle) { fill: var(--genui-series); }
+.genui-card--rich .genui-series polygon { fill: color-mix(in srgb, var(--genui-series) 22%, transparent); }
+.genui-card--rich .genui-donut {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: var(--s4);
+  align-items: center;
+}
+.genui-card--rich .genui-ring {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
+  max-inline-size: calc(5 * var(--s6));
+  margin-inline: auto;
+}
+.genui-card--rich .genui-ring circle { fill: none; stroke-width: 13; stroke: var(--genui-series, var(--line)); transform: rotate(-90deg); transform-origin: center; }
+.genui-card--rich .genui-ring text { fill: var(--ink); font: 700 var(--body) var(--font); }
+.genui-card--rich .genui-ring .genui-chart-soft,
+.genui-card--rich .genui-chart-soft .genui-donut-key::before { opacity: .65; }
+.genui-card--rich :is(.genui-chart-list, .genui-item-list) { list-style: none; margin: 0; padding: 0; }
+.genui-card--rich .genui-data-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  align-items: baseline;
+  gap: var(--s1) var(--s3);
+  padding-block: var(--s2);
+  overflow-wrap: anywhere;
+}
+.genui-card--rich .genui-data-row > :nth-child(2) { text-align: end; }
+.genui-card--rich .genui-data-row + .genui-data-row { border-block-start: var(--stroke) solid var(--line); }
+.genui-card--rich .genui-chart-total { font-weight: 700; }
+.genui-card--rich .genui-donut-key::before {
+  content: "";
+  display: inline-block;
+  inline-size: var(--s2);
+  block-size: var(--s2);
+  margin-inline-end: var(--s2);
+  border-radius: 50%;
+  background: var(--genui-series);
+}
+.genui-card--rich .genui-track {
+  position: relative;
+  grid-column: 1 / -1;
+  block-size: var(--s2);
+  border-radius: var(--r1);
+  background: var(--inset);
+  direction: ltr;
+  margin-inline: var(--s1);
+}
+.genui-card--rich .genui-track::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline: var(--genui-start) calc(100% - var(--genui-end));
+  border-radius: inherit;
+  background: var(--accent);
+}
+.genui-card--rich .genui-range-point {
+  position: absolute;
+  inset-inline-start: var(--genui-point);
+  inset-block-start: 50%;
+  inline-size: var(--s3);
+  block-size: var(--s3);
+  border: var(--stroke) solid var(--surface);
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: var(--accent);
+}
+.genui-card--rich .genui-value-grid td { background: color-mix(in srgb, var(--accent) var(--genui-heat), var(--surface)); color: var(--ink); }
+.genui-card--rich .genui-gauge .genui-data-row { padding-block: 0; }
+.genui-card--rich .genui-gauge strong { color: var(--accent); font-size: var(--h2); }
+.genui-card--rich .genui-gauge meter { display: block; inline-size: 100%; block-size: var(--s3); }
+.genui-card--rich .genui-gauge meter::-webkit-meter-bar { border: 0; background: var(--inset); border-radius: var(--r1); }
+.genui-card--rich .genui-gauge meter::-webkit-meter-optimum-value { background: var(--accent); border-radius: var(--r1); }
+.genui-card--rich .genui-gauge meter::-moz-meter-bar { background: var(--accent); border-radius: var(--r1); }
+.genui-card--rich :is(.genui-content, .genui-task-list, .genui-quote) {
+  min-inline-size: 0;
+  margin: 0;
+  padding: var(--s3);
+  border: var(--stroke) solid var(--material-line);
+  border-radius: var(--r1);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.genui-card--rich .genui-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(10 * var(--s6))), 1fr));
+  gap: var(--s3);
+  min-inline-size: 0;
+  align-items: start;
+}
+.genui-card--rich .genui-kanban {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--genui-field-min)), 1fr));
+}
+.genui-card--rich .genui-columns > * { min-inline-size: 0; }
+.genui-card--rich .genui-column-title { color: var(--accent); margin-block: var(--s1) var(--s2); }
+.genui-card--rich .genui-quote blockquote { margin: 0; padding: 0; border: 0; white-space: pre-line; }
+.genui-card--rich .genui-quote figcaption { padding-block-start: var(--s2); border-block-start: var(--stroke) solid var(--line); }
+.genui-card--rich .genui-entry-body { display: grid; gap: var(--s1); min-inline-size: 0; }
+.genui-card--rich .genui-task-list > legend { padding-inline: var(--s1); }
+.genui-card--rich .genui-task-list .genui-check { padding-inline: var(--s2); }
+.genui-card--rich .genui-task-list .genui-check:has(input:checked) { background: var(--success-tint); }
+.genui-card--rich .genui-check-progress { display: block; padding: var(--s1) var(--s2); color: var(--muted); }
+.genui-card--rich :is(.genui-ranked-row, .genui-stepper-entry, .genui-agenda-row) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--s3);
+  padding-block: var(--s2);
+}
+.genui-card--rich :is(.genui-ranked-row, .genui-agenda-row) + li { border-block-start: var(--stroke) solid var(--line); }
+.genui-card--rich .genui-ranked-row :is(summary, .genui-data-row) { min-inline-size: 0; }
+.genui-card--rich .genui-ranked-row summary { display: flex; align-items: center; gap: var(--s2); }
+.genui-card--rich .genui-ranked-row summary::before {
+  content: "";
+  flex: none;
+  inline-size: var(--s1);
+  block-size: var(--s1);
+  border-inline-end: var(--stroke) solid currentColor;
+  border-block-end: var(--stroke) solid currentColor;
+  transform: rotate(-45deg);
+}
+.genui-card--rich .genui-ranked-row details[open] summary::before { transform: rotate(45deg); }
+.genui-card--rich .genui-ranked-row summary > .genui-data-row { flex: 1; padding-block: 0; }
+.genui-card--rich .genui-rank { padding-block: var(--s2); color: var(--muted); font-weight: 700; }
+.genui-card--rich .genui-rank-score { color: var(--accent); font-weight: 700; }
+.genui-card--rich .genui-stepper-mark {
+  display: grid;
+  place-items: center;
+  inline-size: var(--s8);
+  block-size: var(--s8);
+  border-radius: 50%;
+  color: var(--muted);
+  background: var(--inset);
+  font-weight: 750;
+}
+.genui-card--rich [data-stage="done"] .genui-stepper-mark { color: var(--success); background: var(--success-tint); }
+.genui-card--rich [data-stage="current"] .genui-stepper-mark { color: var(--accent-on); background: var(--accent-bg); }
+.genui-card--rich .genui-step-caption { color: var(--muted); }
+.genui-card--rich [data-stage="current"] .genui-step-caption { color: var(--accent); }
+.genui-card--rich .genui-lane { padding: var(--s2); border-radius: var(--r1); background: var(--inset); }
+.genui-card--rich .genui-lane h5 { margin: 0; padding: 0; font-size: var(--body); }
+.genui-card--rich .genui-lane li { border-block-start: var(--stroke) solid var(--line); padding-block: var(--s2); }
+.genui-card--rich .genui-agenda { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+.genui-card--rich .genui-agenda-row { grid-column: 1 / -1; grid-template-columns: subgrid; }
+.genui-card--rich .genui-agenda-stamp { display: grid; gap: var(--s1); color: var(--accent); }
 .genui-card--rich .genui-series polyline {
   fill: none;
   stroke: var(--genui-series);
@@ -262,12 +429,14 @@
   gap: var(--s3);
   align-items: start;
 }
-.genui-card--rich .genui-field-grid :is(input:not([type="checkbox"]), select) {
+.genui-card--rich .genui-field-grid :is(input:not([type="checkbox"], [type="radio"]), select, textarea) {
   min-inline-size: 0;
   inline-size: 100%;
   accent-color: var(--accent-bg);
   background: var(--field-surface);
 }
+.genui-card--rich .genui-field-wide { grid-column: 1 / -1; }
+.genui-card--rich .genui-field-grid textarea { resize: vertical; }
 .genui-card--rich .genui-field-grid input[type="range"] { padding-inline: var(--s2); }
 .genui-card--rich .genui-slider-value { justify-self: end; }
 .genui-card--rich .genui-checklist {
@@ -289,7 +458,11 @@
   font-size: var(--small);
   cursor: pointer;
 }
-.genui-card--rich .genui-check input { min-block-size: 0; }
+.genui-card--rich .genui-check input { min-block-size: 0; flex: none; accent-color: var(--accent-bg); }
+.genui-card--rich .genui-check:hover { background: var(--inset); }
+.genui-card--rich .genui-rating { column-gap: var(--s2); }
+.genui-card--rich .genui-rating .genui-check { padding-inline: var(--s2); border-radius: var(--r1); min-inline-size: var(--touch); }
+.genui-card--rich .genui-rating .genui-check:has(input:checked) { background: var(--accent-tint); color: var(--accent); }
 .genui-card--rich .genui-check:has(:focus-visible) { outline: var(--focus) solid var(--accent); border-radius: var(--r1); }
 .genui-card--rich .genui-form-status:empty { display: none; }
 .genui-card--rich .genui-preview { padding: var(--s2) var(--s3); border-radius: var(--r1); background: var(--accent-tint); }
@@ -310,13 +483,168 @@
 .genui-card--rich .genui-code code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .genui-card--rich .genui-diff-add { color: var(--success); }
 .genui-card--rich .genui-diff-remove { color: var(--error); }
+.genui-card--rich .genui-lesson {
+  min-inline-size: 0;
+  padding: var(--s3);
+  border-block-start: var(--stroke) solid var(--line);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.genui-card--rich .genui-lesson > h4 { font-size: var(--h3); }
+.genui-card--rich .genui-lesson .field { min-inline-size: 0; }
+.genui-card--rich .genui-lesson :is(select, input[type="range"]) { inline-size: 100%; min-inline-size: 0; }
+.genui-card--rich .genui-lesson-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s2);
+}
+.genui-card--rich .genui-lesson-controls > button { justify-content: center; padding-inline: var(--s2); }
+.genui-card--rich .genui-lesson-next:not([aria-disabled="true"]) {
+  background: var(--accent-bg);
+  color: var(--accent-on);
+  border-color: var(--accent-bg);
+}
+.genui-card--rich .genui-lesson-next:not([aria-disabled="true"]):hover { background: var(--accent-tint); color: var(--accent); }
+.genui-card--rich .genui-lesson-controls > [aria-disabled="true"] {
+  background: var(--inset);
+  color: var(--muted);
+  cursor: default;
+}
+.genui-card--rich .genui-lesson-readout { grid-column: 1 / -1; font-weight: 650; }
+.genui-card--rich .genui-equation {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: var(--s3);
+  border-radius: var(--r1);
+  background: var(--accent-tint);
+  color: var(--accent);
+  overflow: auto hidden;
+  overscroll-behavior-inline: contain;
+}
+.genui-card--rich .genui-equation math { font-size: var(--h3); }
+.genui-card--rich :is(.genui-math-source, .genui-lesson-detail) { white-space: pre-wrap; }
+.genui-card--rich .genui-flow-diagram {
+  display: block;
+  inline-size: 100%;
+  max-inline-size: calc(14 * var(--s6));
+  block-size: auto;
+  margin-inline: auto;
+  border-radius: var(--r1);
+  background: var(--inset);
+  color: var(--ink);
+  font-family: var(--font);
+}
+.genui-card--rich .genui-flow-link path,
+.genui-card--rich .genui-flow-shape > :is(rect, polygon) { vector-effect: non-scaling-stroke; stroke: var(--edge); stroke-width: var(--focus); }
+.genui-card--rich .genui-flow-link path { fill: none; }
+.genui-card--rich .genui-flow-link[data-loop="true"] path { stroke-dasharray: var(--s1) var(--stroke); }
+.genui-card--rich .genui-flow-link polygon { fill: var(--ink); }
+.genui-card--rich .genui-flow-shape > :is(rect, polygon) { fill: var(--surface); }
+.genui-card--rich .genui-flow-shape text { fill: currentColor; font-size: var(--small); font-weight: 650; }
+.genui-card--rich .genui-flow-shape[data-selected="true"] > :is(rect, polygon) { stroke: var(--accent); fill: var(--accent-tint); }
+.genui-card--rich .genui-flow-shape .genui-flow-selection { visibility: hidden; }
+.genui-card--rich .genui-flow-shape[data-selected="true"] .genui-flow-selection { visibility: visible; }
+.genui-card--rich .genui-flow-edge-label {
+  fill: var(--ink);
+  font-size: var(--small);
+  paint-order: stroke;
+  stroke: var(--inset);
+  stroke-width: var(--s1);
+  stroke-linejoin: round;
+}
+.genui-card--rich .genui-flow-diagram :is(path, polygon, rect) { forced-color-adjust: none; }
+@media (forced-colors: active) {
+  .genui-card--rich .genui-flow-link path,
+  .genui-card--rich .genui-flow-shape > :is(rect, polygon) { stroke: CanvasText; }
+  .genui-card--rich .genui-flow-link polygon { fill: CanvasText; }
+  .genui-card--rich .genui-flow-shape > :is(rect, polygon),
+  .genui-card--rich .genui-flow-shape[data-selected="true"] > :is(rect, polygon) { fill: Canvas; stroke: CanvasText; }
+  .genui-card--rich .genui-flow-edge-label { stroke: Canvas; }
+}
+.genui-card--rich :is(.genui-flow-map, .genui-flow-exits, .genui-flow-branches) { list-style: none; margin: 0; padding: 0; }
+.genui-card--rich .genui-flow-map {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s2);
+}
+.genui-card--rich .genui-flow-node { min-inline-size: 0; background: var(--inset); border-radius: var(--r1); }
+.genui-card--rich .genui-flow-pick {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--s2);
+  inline-size: 100%;
+  padding: var(--s2);
+  border-radius: var(--r1);
+  text-align: start;
+}
+.genui-card--rich .genui-flow-pick[aria-pressed="true"] { background: var(--accent-tint); color: var(--accent); }
+.genui-card--rich .genui-flow-index {
+  display: grid;
+  place-items: center;
+  inline-size: var(--s6);
+  block-size: var(--s6);
+  border-radius: var(--pill);
+  background: var(--inset);
+}
+.genui-card--rich [aria-pressed="true"] > .genui-flow-index { background: var(--accent-bg); color: var(--accent-on); }
+.genui-card--rich .genui-flow-kind { font-size: var(--small); font-weight: 650; }
+.genui-card--rich .genui-flow-selected { visibility: hidden; }
+.genui-card--rich .genui-flow-pick[aria-pressed="true"] .genui-flow-selected { visibility: visible; }
+.genui-card--rich .genui-flow-exits { display: grid; gap: var(--s1); padding: var(--s2); color: var(--muted); font-size: var(--small); }
+.genui-card--rich .genui-lesson-work { padding: var(--s2); background: var(--inset); border-radius: var(--r1); }
+.genui-card--rich .genui-flow-current { color: var(--accent); }
+.genui-card--rich .genui-flow-branches { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
+.genui-card--rich .genui-flow-branch { inline-size: 100%; text-align: start; }
+.genui-card--rich .genui-lesson input[type="range"] { accent-color: var(--accent-bg); }
+.genui-card--rich .genui-trace-work { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); align-items: start; }
+.genui-card--rich :is(.genui-trace-lines, .genui-trace-array) { list-style: none; padding: 0; margin: 0; }
+.genui-card--rich .genui-trace-lines { border-radius: var(--r1); background: var(--inset); padding: var(--s1); }
+.genui-card--rich .genui-trace-line {
+  display: grid;
+  grid-template-columns: var(--s6) minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--s1);
+  padding: var(--s1);
+}
+.genui-card--rich .genui-trace-line-number { text-align: center; color: var(--muted); font-size: var(--small); }
+.genui-card--rich .genui-trace-line code { white-space: pre-wrap; background: none; padding: 0; }
+.genui-card--rich .genui-trace-line[aria-current="step"] {
+  color: var(--accent);
+  font-weight: 700;
+  background: var(--accent-tint);
+  border-radius: var(--r1);
+}
+.genui-card--rich .genui-trace-line[aria-current="step"] .genui-trace-line-number {
+  color: var(--accent-on);
+  background: var(--accent-bg);
+  border-radius: var(--r1);
+}
+.genui-card--rich .genui-trace-current { color: var(--accent); }
+.genui-card--rich .genui-trace-values > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--s1) var(--s2); }
+.genui-card--rich .genui-trace-values dt { font-weight: 650; }
+.genui-card--rich .genui-trace-values dd { min-inline-size: 0; }
+.genui-card--rich .genui-trace-array { display: flex; flex-wrap: wrap; gap: var(--s1); }
+.genui-card--rich .genui-trace-array > li { padding: var(--s1) var(--s2); background: var(--surface); border-radius: var(--r1); }
+.genui-card--rich .genui-quiz-options { display: flex; flex-wrap: wrap; gap: var(--s2); padding: 0; border: none; }
+.genui-card--rich .genui-quiz-options > legend { margin-block-end: var(--s2); }
+.genui-card--rich .genui-quiz-choice { min-inline-size: var(--touch); justify-content: center; text-align: start; }
+.genui-card--rich .genui-quiz-choice[aria-pressed="true"] { background: var(--accent-bg); color: var(--accent-on); }
+.genui-card--rich .genui-quiz-result:not(:empty) { padding: var(--s2); border-radius: var(--r1); }
+.genui-card--rich .genui-quiz-result[data-result="correct"] { background: var(--success-tint); color: var(--success); }
+.genui-card--rich .genui-quiz-result[data-result="incorrect"] { background: var(--warning-tint); color: var(--warning); }
+.genui-card--rich .genui-flash-answer summary { padding: var(--s2); }
 @container (min-width: 30rem) {
   .genui-card--rich .genui-table-scroll :is(th, td) { padding-inline: var(--s2); }
+  .genui-card--rich .genui-flow-map { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .genui-card--rich .genui-flow-branches { grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--genui-field-min)), 1fr)); }
+  .genui-card--rich .genui-trace-work { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
 }
 @container (max-width: 25rem) {
   .genui-card--rich .genui-metrics { grid-template-columns: minmax(0, 1fr); }
-  .genui-card--rich .genui-metric { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); gap: 0 var(--s2); align-items: center; }
-  .genui-card--rich .genui-metric > dd:not(.genui-metric-detail) { grid-row: span 2; font-size: var(--h2); }
+  .genui-card--rich .genui-metrics { gap: 0; }
+  .genui-card--rich .genui-metric { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); gap: 0 var(--s2); align-items: center; padding: var(--s2); }
+  .genui-card--rich .genui-metric + .genui-metric { border-block-start: var(--stroke) solid var(--line); }
+  .genui-card--rich .genui-metric > dd:not(.genui-metric-detail) { grid-row: span 2; font-size: var(--h4); }
   .genui-card--rich :is(.genui-form, .genui-figure) { padding: var(--s2); }
   .genui-card--rich .genui-plot { font-size: var(--h2); }
   .genui-card--rich .genui-tab { padding-inline: var(--s2); }

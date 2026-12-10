@@ -46,6 +46,7 @@ const unreported = tr("未报告", "Not reported");
 const notBound = tr("未绑定", "Not bound");
 const nextRuntime = tr("下次启动 OmO 后生效。", "Applies when OmO next starts.");
 const readDeadline = 35_000;
+const pageSize = 3;
 const portableModel = (id: string) => id.length > 0 && id.length <= 160 && id !== "[redacted]" &&
   !/[\s\p{Cc}\p{Cf}\p{Cs}]/u.test(id);
 const routeName = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/u;
@@ -55,6 +56,15 @@ export const groupName = ({ section }: Pick<Target, "section">) => section === "
 export const nativeModel = (route: Route) => route.followsParent ? tr("跟随父会话", "Follows parent") : route.primary || unreported;
 const bindingModel = (binding: Binding) => binding.model ?? adapterDefault;
 export const routeKey = ({ section, name }: Pick<Target, "section" | "name">) => `${section}:${name}`;
+export function nativeModelChoices({ models }: Wire) {
+  if (!Array.isArray(models)) throw new Error(tr("无法读取原生模型。", "Could not load native models."));
+  const choices = new Map<string, string>();
+  for (const entry of models) {
+    const row = object(entry), provider = str(row.provider), model = str(row.id);
+    if (provider && model) choices.set(`${provider}/${model}`, str(row.name));
+  }
+  return choices;
+}
 const targetOf = ({ kind, section, name }: Target): Target => ({ kind, section, name });
 const sameTarget = (wire: Wire, target: Target) => wire.kind === target.kind && wire.section === target.section && wire.name === target.name;
 const sameBinding = (left: Binding | null, right: Binding | null) =>
@@ -162,19 +172,32 @@ function routeModels(route: Route, pending = false) {
 }
 
 export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
+  readonly readOptions?: (signal: AbortSignal) => Promise<Wire>;
+  readonly agentsHeading?: HTMLElement;
   readonly onRouteChanged?: (route: Route, bindingChanged: boolean) => void;
   readonly pendingRoute?: (key: string) => boolean;
 }) {
   const root = el("div", "stack stack--tight acp-routes");
   const availability = el("p", "notice small");
   availability.setAttribute("role", "status");
+  const routeSelect = el("select"), switcher = field(tr("正在编辑的路由", "Editing route"), routeSelect);
+  switcher.classList.add("acp-route-switch");
+  switcher.hidden = true;
+  const agentsJump = options.agentsHeading && button(tr("跳到 ACP 代理", "Jump to ACP agents"), () => {
+    options.agentsHeading?.focus({ preventScroll: true });
+    options.agentsHeading?.scrollIntoView({ block: "start" });
+  }, "button--quiet small acp-route-agents");
   root.append(availability);
+  if (agentsJump) root.append(agentsJump);
+  root.append(switcher);
   const pages: Page[] = [];
   const routes = new Map<string, Route>();
   let updateList: (() => void) | undefined;
   let request: AbortController | undefined;
+  let modelRead: AbortController | undefined;
   let deferredRead: (() => void) | undefined;
   let writing: Page | undefined;
+  let selectedKey = "";
   const current = () => pages.at(-1);
   const scroll = () => host.closest<HTMLElement>("#details-scroll");
   const available = (mode: "browse" | "write" = "browse") => !writing && !request &&
@@ -183,7 +206,9 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
   function sync() {
     if (!current()) return;
     const state = options.availability();
+    if (agentsJump) agentsJump.hidden = pages.length > 1;
     notice(availability, state === "busy" && !current()?.body.querySelector('[data-acp-request="write"]') ? "" : availabilityText[state]);
+    routeSelect.disabled = Boolean(writing) || !canBrowseAcp(state);
     for (const control of root.querySelectorAll<HTMLButtonElement>("[data-acp-request]")) {
       control.setAttribute("aria-disabled", String(!available(control.dataset.acpRequest === "write" ? "write" : "browse")));
     }
@@ -210,6 +235,8 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
     request = undefined;
     deferredRead = undefined;
     pending?.abort();
+    modelRead?.abort();
+    modelRead = undefined;
   }
 
   function back() {
@@ -219,6 +246,10 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
     pages.pop();
     page.node.remove();
     prior.node.hidden = false;
+    if (pages.length === 1) {
+      selectedKey = "";
+      switcher.hidden = true;
+    }
     const viewport = scroll();
     if (viewport) viewport.scrollTop = prior.scrollTop;
     const key = page.opener?.dataset.acpChoice;
@@ -236,13 +267,13 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
     const prior = current(), viewport = scroll();
     if (prior) { prior.scrollTop = viewport?.scrollTop ?? 0; prior.node.hidden = true; }
     const node = el("section", "stack acp-routes__page");
-    const header = el("header", "stack stack--tight");
+    const header = el("header", "acp-routes__header");
     const goBack = prior && !confirmation ? button(tr("← 返回", "← Back"), back, "button--quiet acp-routes__back") : undefined;
     if (goBack) { goBack.dataset.acpBack = ""; header.append(goBack); }
     const heading = el("h3", "acp-routes__title", title);
     heading.tabIndex = -1;
     if (title) header.append(heading);
-    if (context) header.append(el("p", "small muted break", context));
+    if (context) header.append(el("p", "small muted break acp-routes__context", context));
     const message = el("p", "notice small");
     message.hidden = true;
     message.setAttribute("role", "status");
@@ -253,7 +284,10 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
     root.append(node);
     const page = { node, heading, body, message, opener, scrollTop: 0 };
     pages.push(page);
-    if (prior) { heading.focus({ preventScroll: true }); header.scrollIntoView({ block: "nearest" }); }
+    if (prior) {
+      heading.focus({ preventScroll: true });
+      (switcher.hidden ? header : switcher).scrollIntoView({ block: "nearest" });
+    }
     sync();
     return page;
   }
@@ -336,45 +370,93 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
       for (const route of wire.routes.map(routeFrom)) routes.set(routeKey(route), route);
       const search = el("input"), tools = el("div", "acp-route-tools"), count = el("p", "small muted acp-route-count");
       const list = el("ul", "acp-route-ledger");
+      const pagesBar = el("nav", "acp-route-pages");
+      pagesBar.setAttribute("aria-label", tr("路由分页", "Route pages"));
+      let index = 0;
+      const changePage = (delta: number) => {
+        const control = delta < 0 ? prev : next;
+        if (control.getAttribute("aria-disabled") === "true") return;
+        index += delta;
+        render();
+      };
+      const prev = button(tr("上页", "Prev"), () => changePage(-1), "button--quiet small");
+      const next = button(tr("下页", "Next"), () => changePage(1), "button--quiet small");
+      prev.setAttribute("aria-label", tr("上一页路由", "Previous route page"));
+      next.setAttribute("aria-label", tr("下一页路由", "Next route page"));
+      pagesBar.append(count, prev, next);
       const create = remote(tr("新建路由", "New route"), () => nativeEditor(create), "button--primary small");
       search.type = "search";
       search.placeholder = tr("筛选路由", "Filter routes");
       search.setAttribute("aria-label", tr("搜索角色或分类", "Search roles or categories"));
       count.setAttribute("role", "status");
       tools.append(search, create);
-      page.body.append(tools, count, list);
-      const priority = (route: Route) => route.binding ? 2 : route.primary || route.reasoning || route.followsParent ? 1 : 0;
+      page.body.append(tools, list, pagesBar);
       const render = () => {
         const terms = search.value.trim().toLocaleLowerCase().split(/\s+/u);
-        const matched = [...routes.values()].filter(route => {
+        const matched = orderedRoutes().filter(route => {
           const index = [route.name, groupName(route), nativeModel(route), route.binding?.backend, route.binding?.model].join(" ").toLocaleLowerCase();
           return terms.every(term => index.includes(term));
-        }).sort((left, right) => priority(right) - priority(left));
-        const countLabel = routes.size ? (matched.length ? tr(`${matched.length} 项路由`, `${matched.length} routes`) : tr("没有匹配项。", "No matches."))
+        });
+        const lastPage = Math.max(0, Math.ceil(matched.length / pageSize) - 1);
+        index = Math.min(lastPage, Math.max(0, index));
+        const start = index * pageSize, end = Math.min(start + pageSize, matched.length);
+        const range = lastPage ? `${start + 1}–${end} / ${matched.length}` : String(matched.length);
+        const countLabel = routes.size ? (matched.length ? tr(`${range} 项路由`, `${range} routes`) : tr("没有匹配项。", "No matches."))
           : tr("未报告原生角色或分类。", "No native routes reported.");
         notice(count, wire.truncated === true ? `${countLabel} · ${tr("仅部分结果", "Partial results")}` : countLabel);
-        list.replaceChildren(...matched.map(route => {
+        prev.hidden = next.hidden = !lastPage;
+        prev.setAttribute("aria-disabled", String(index === 0));
+        next.setAttribute("aria-disabled", String(index === lastPage));
+        list.replaceChildren(...matched.slice(start, end).map(route => {
           const key = routeKey(route), item = el("li", "acp-route-ledger__row");
           item.dataset.routeKey = key;
-          const header = el("div", "acp-route-ledger__head"), identity = el("div", "row acp-route-ledger__identity");
+          const identity = el("div", "row acp-route-ledger__identity");
           const group = groupName(route);
           const edit = remote(tr("编辑", "Edit"), () => showRoute(route, edit), "button--quiet small acp-route-edit");
           edit.dataset.acpChoice = key;
           edit.setAttribute("aria-label", tr(`编辑 ${route.name}（${group}）`, `Edit ${route.name} (${group})`));
           identity.append(el("strong", "break", route.name), el("span", "acp-routes__badge", group));
-          header.append(identity, edit);
-          item.append(header, routeModels(route, options.pendingRoute?.(key)));
+          item.append(identity, edit, routeModels(route, options.pendingRoute?.(key)));
           return item;
         }));
         sync();
       };
-      search.addEventListener("input", () => { list.scrollTop = 0; render(); });
+      search.addEventListener("input", () => { index = 0; render(); });
       updateList = render;
       render();
     });
   }
 
+  function orderedRoutes() {
+    const priority = (route: Route) => route.binding ? 2 : route.primary || route.reasoning || route.followsParent ? 1 : 0;
+    return [...routes.values()].sort((left, right) => priority(right) - priority(left));
+  }
+
+  function renderRouteSelect() {
+    routeSelect.replaceChildren(...orderedRoutes().map(route => option(`${route.name} · ${groupName(route)}`, routeKey(route))));
+    routeSelect.value = selectedKey;
+    routeSelect.title = routeSelect.selectedOptions[0]?.text ?? "";
+  }
+
+  routeSelect.addEventListener("change", () => {
+    const [directory, detail] = pages;
+    const target = routes.get(routeSelect.value);
+    if (!directory || !detail?.opener || !target || writing || !canBrowseAcp(options.availability())) {
+      routeSelect.value = selectedKey;
+      return;
+    }
+    const directoryScroll = directory.scrollTop;
+    cancelRead();
+    for (const page of pages.splice(1)) page.node.remove();
+    showRoute(target, detail.opener);
+    directory.scrollTop = directoryScroll;
+    routeSelect.focus({ preventScroll: true });
+  });
+
   function showRoute(target: Route, opener: HTMLElement) {
+    selectedKey = routeKey(target);
+    renderRouteSelect();
+    switcher.hidden = false;
     const page = enter(target.name, { context: groupName(target), opener });
     read(page, { input: { action: "show", ...targetOf(target) }, progress: tr("正在读取已保存设置…", "Loading saved settings…") }, wire => {
       if (!sameTarget(wire, target)) return invalidReceipt();
@@ -404,7 +486,7 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
     if (!route.missing && route.status !== "disabled") {
       const fields = el("div", "row");
       function edit(label: string, field: NativeField) {
-        const action = remote(label, () => nativeEditor(action, { route, field }), "small");
+        const action = remote(label, () => nativeEditor(action, { route, field }), field === "model" ? "small acp-routes__native-model-action" : "small");
         fields.append(action);
       }
       if (!route.followsParent) {
@@ -440,7 +522,8 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
     const descriptionLabel = tr("描述", "Description");
     const page = enter(edit ? opener.textContent || tr("编辑路由", "Edit route") : tr("新建路由", "New route"),
       { opener, context: edit ? `${groupName(edit.route)} · ${edit.route.name}` : "" });
-    const form = el("form", "stack stack--tight acp-routes__editor");
+    const form = el("form", "acp-routes__editor"), controls = el("fieldset", "stack stack--tight acp-editor-fields");
+    form.append(controls);
     const section = el("select"), name = el("input"), model = el("input"), reasoning = el("input"), description = el("textarea");
     section.append(option(tr("角色", "Role"), "agents"), option(tr("分类", "Category"), "categories"));
     name.maxLength = 80; name.required = true; name.pattern = "[A-Za-z0-9][A-Za-z0-9_.\\-]{0,79}";
@@ -448,15 +531,15 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
     reasoning.maxLength = 64; reasoning.dir = "ltr"; reasoning.spellcheck = false;
     description.maxLength = 4096; description.rows = 3;
     if (!edit) {
-      form.append(field(tr("类型", "Type"), section), field(tr("名称", "Name"), name), field(descriptionLabel, description),
-        field(modelLabel, model));
-      form.append(el("p", "small muted", nextRuntime));
+      controls.append(field(tr("类型", "Type"), section), field(tr("名称", "Name"), name), field(descriptionLabel, description),
+        nativeCatalogue(page, model, modelLabel));
+      controls.append(el("p", "small muted", nextRuntime));
     } else {
       const { route, field: key } = edit;
       switch (key) {
-        case "model": model.value = route.primary; model.required = true; form.append(field(modelLabel, model)); break;
-        case "reasoning": reasoning.value = route.reasoning; reasoning.required = true; form.append(field(thinkingLabel, reasoning)); break;
-        case "description": description.value = route.description; form.append(field(descriptionLabel, description)); break;
+        case "model": model.required = true; controls.append(nativeCatalogue(page, model, modelLabel, route)); break;
+        case "reasoning": reasoning.value = route.reasoning; reasoning.required = true; controls.append(field(thinkingLabel, reasoning)); break;
+        case "description": description.value = route.description; controls.append(field(descriptionLabel, description)); break;
       }
     }
     const submit = el("button", "button button--primary", edit ? tr("保存修改", "Save changes") : tr("创建路由", "Create route"));
@@ -464,13 +547,15 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
     submit.dataset.acpRequest = "write";
     const actions = el("div", "row");
     actions.append(submit);
-    form.append(actions);
+    controls.append(actions);
     const fieldValue = (key: NativeField) => key === "model" ? model.value.trim() : key === "reasoning" ? reasoning.value.trim() : description.value.trim();
     form.addEventListener("submit", event => {
       event.preventDefault();
       if (current() !== page || !available("write")) return;
-      const nativeModel = model.value.trim(), nativeDescription = description.value.trim();
-      if ((nativeModel && !portableModel(nativeModel)) || (edit?.field === "model" && !nativeModel)) {
+      const modelId = model.value.trim(), nativeDescription = description.value.trim();
+      if ((modelId && !portableModel(modelId)) || (edit?.field === "model" && !modelId)) {
+        const manual = model.closest("details");
+        if (manual) { manual.open = true; model.disabled = false; }
         report(page, tr("输入有效的原生模型 ID。", "Enter a valid native model ID."), "error"); model.focus(); return;
       }
       if (edit?.field === "reasoning" && !reasoningId.test(reasoning.value.trim())) {
@@ -479,20 +564,96 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
       if (nativeDescription.includes("\0")) {
         report(page, tr("输入有效的描述。", "Enter a valid description."), "error"); description.focus(); return;
       }
-      if (edit) void saveNative(page, targetOf(edit.route), { action: "set", field: edit.field, value: fieldValue(edit.field) || null });
+      if (edit) void saveNative(page, controls, targetOf(edit.route), { action: "set", field: edit.field, value: fieldValue(edit.field) || null });
       else if ((section.value === "agents" || section.value === "categories") && routeName.test(name.value)) {
-        void saveNative(page, { kind: "native", section: section.value, name: name.value }, { action: "create",
-          ...(nativeDescription ? { description: nativeDescription } : {}), ...(nativeModel ? { model: nativeModel } : {}) });
+        void saveNative(page, controls, { kind: "native", section: section.value, name: name.value }, { action: "create",
+          ...(nativeDescription ? { description: nativeDescription } : {}), ...(modelId ? { model: modelId } : {}) });
       }
     });
     page.body.append(form);
     sync();
   }
 
-  async function saveNative(page: Page, target: Target, change: NativeEdit) {
+  function nativeCatalogue(page: Page, manual: HTMLInputElement, label: string, route?: Route) {
+    const wrap = el("div", "stack stack--tight acp-native-model"), select = el("select"), feedback = el("p", "notice small");
+    const result = el("div", "acp-native-model__result");
+    const modelId = el("p", "small muted break");
+    const disclosure = el("details", "acp-native-model__manual");
+    const retry = button(tr("重试", "Retry"), () => load(), "button--quiet small");
+    const currentId = route?.primary || "";
+    const composeLabel = tr("原生模型目录", "Native model catalog");
+    const catalog = field(composeLabel, select);
+    manual.value = currentId;
+    manual.autocomplete = "off";
+    manual.disabled = true;
+    select.dir = "ltr";
+    select.append(option(currentId ? tr(`${currentId} · 已保存`, `${currentId} · Saved`) : tr("选择模型", "Choose a model"), currentId));
+    select.disabled = true;
+    select.title = currentId;
+    retry.hidden = feedback.hidden = true;
+    feedback.setAttribute("role", "status");
+    disclosure.append(el("summary", "", tr("手动输入模型 ID", "Enter model ID manually")), field(label, manual));
+    if (route) wrap.append(facts([tr("当前原生模型", "Current native model"), nativeModel(route)]));
+    modelId.hidden = true;
+    result.append(feedback, retry);
+    wrap.append(catalog, modelId, result, disclosure);
+    if (!options.readOptions) {
+      catalog.hidden = result.hidden = true;
+      disclosure.open = true;
+      manual.disabled = false;
+    }
+    const chosen = () => {
+      select.title = select.value;
+      notice(modelId, !disclosure.open && select.value !== currentId ? select.value : "");
+      if (!disclosure.open) manual.value = select.value;
+    };
+    const syncControls = () => {
+      manual.disabled = !disclosure.open;
+      select.disabled = disclosure.open || select.options.length < 2;
+    };
+    select.addEventListener("change", chosen);
+    disclosure.addEventListener("toggle", () => {
+      chosen();
+      syncControls();
+    });
+    disclosure.addEventListener("click", event => { if (writing && event.target instanceof HTMLElement && event.target.closest("summary")) event.preventDefault(); });
+
+    function load() {
+      const read = options.readOptions;
+      if (!read || current() !== page || modelRead || writing || !canBrowseAcp(options.availability())) return;
+      const controller = modelRead = new AbortController();
+      const live = () => current() === page && modelRead === controller && !controller.signal.aborted;
+      notice(feedback, tr("正在读取模型…", "Loading models…"));
+      feedback.classList.remove("error");
+      retry.hidden = true;
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(readDeadline)]);
+      void read(signal).then(result => {
+        if (!live()) return;
+        const choices = nativeModelChoices(result);
+        choices.delete(currentId);
+        const models = [...choices].filter(([id]) => portableModel(id) && !id.startsWith("acp:") && !id.startsWith("external-task/"));
+        for (const [id, name] of models) select.append(option(name && name !== id ? `${name} · ${id}` : id, id));
+        syncControls();
+        notice(feedback, models.length ? tr(`${models.length} 个可选模型`, `${models.length} selectable ${models.length === 1 ? "model" : "models"}`) :
+          tr("没有其他模型。", "No other models."));
+      }).catch(() => {
+        if (!live()) return;
+        feedback.classList.add("error");
+        notice(feedback, tr("无法读取原生模型。", "Could not load native models."));
+        retry.hidden = false;
+      }).finally(() => { if (modelRead === controller) modelRead = undefined; });
+    }
+    if (options.readOptions) {
+      const start = () => { deferredRead = undefined; load(); };
+      if (canBrowseAcp(options.availability())) start();
+      else deferredRead = start;
+    }
+    return wrap;
+  }
+
+  async function saveNative(page: Page, controls: HTMLFieldSetElement, target: Target, change: NativeEdit) {
     writing = page;
-    const controls = page.body.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("input, select, textarea");
-    for (const input of controls) input.disabled = true;
+    controls.disabled = true;
     report(page, tr("正在保存…", "Saving…"));
     sync();
     try {
@@ -501,6 +662,7 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
       if (!sameTarget(receipt, target) || receipt.scope !== "user_config" || typeof receipt.changed !== "boolean") return invalidReceipt();
       if (change.action === "create") {
         if (receipt.changed !== true || receipt.restartRequired !== true) return invalidReceipt();
+        cancelRead();
         page.body.replaceChildren(facts([groupName(target), target.name]));
         report(page, tr("已创建 · 下次启动 OmO 生效", "Created · next OmO runtime"), "success");
         page.heading.focus({ preventScroll: true });
@@ -510,6 +672,7 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
         : receipt.value !== change.value)) return invalidReceipt();
       const route = routes.get(routeKey(target)), previous = pages.at(-2);
       if (!route || !previous) return invalidReceipt();
+      cancelRead();
       const updated = change.field === "model" ? { ...route, primary: str(receipt.value) }
         : { ...route, [change.field]: str(receipt.value) };
       routes.set(routeKey(target), updated);
@@ -525,8 +688,9 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
     } catch (error) {
       if (current() === page) report(page, tr(`未确认保存：${errorText(error)}`, `Save not confirmed: ${errorText(error)}`), "error");
     } finally {
-      for (const input of controls) input.disabled = false;
-      writing = undefined; sync();
+      controls.disabled = false;
+      writing = undefined;
+      sync();
     }
   }
 
@@ -679,6 +843,8 @@ export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & {
       cancelRead();
       pages.splice(0).forEach(page => page.node.remove());
       routes.clear();
+      selectedKey = "";
+      switcher.hidden = true;
       updateList = undefined;
       host.replaceChildren();
     },

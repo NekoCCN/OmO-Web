@@ -9,13 +9,16 @@ const entries = [
   { id: "alpha-one", name: "Alpha one", cwd: roots[0], active: true, running: false, updatedAt: Date.UTC(2026, 10, 27, 12) },
   { id: "alpha-two", name: "Alpha two", cwd: roots[0], active: true, running: true, updatedAt: Date.UTC(2026, 10, 27, 11) },
   { id: "beta-one", name: "Beta one", cwd: roots[1], active: true, running: false, updatedAt: Date.UTC(2026, 10, 27, 10) },
+  { id: "web-only", name: "Native title", cwd: roots[0], active: true, running: false, updatedAt: Date.UTC(2026, 10, 27, 9) },
 ];
 const [first, second] = entries;
 const firstHistory = "1".repeat(64);
+const secondHistory = "2".repeat(64);
+const unlinkedHistory = "3".repeat(64);
 const draft = "Draft in Alpha two, not sent";
 const sessionLink = ".session-link[data-session]";
 const railLink = `#session-list ${sessionLink}`;
-const bookmark = `#cli-history-web-list ${sessionLink}`;
+const fileRow = (id: string) => `#cli-history-list button[data-history="${id}"]`;
 const disclosure = `#session-list [data-cwd="${roots[0]}"] button[aria-expanded]`;
 const row = (selector: string, id: string) => `${selector}[data-session="${id}"]`;
 const close = (id: string) =>
@@ -80,12 +83,14 @@ async function openPicker(browser: Bun.WebView, mobile: boolean): Promise<void> 
     && document.querySelectorAll("#cli-history-tree button[data-directory]").length === ${roots.length}`);
   await browser.press("Enter");
   await waitFor(browser, `document.querySelector('#cli-history-tree > li > button[aria-expanded="true"]').dataset.directory === ${JSON.stringify(roots[0])}
-    && ${query(row(bookmark, first.id))} && ${query(row(bookmark, second.id))}
+    && ${query(fileRow(firstHistory))} && ${query(fileRow(secondHistory))}
     && !document.querySelector("#cli-history-refresh").hasAttribute("aria-disabled")`);
 }
 
-async function openBookmark(browser: Bun.WebView, id: string, content = visibleConversation(id)): Promise<void> {
-  await browser.click(row(bookmark, id));
+async function openFileSession(browser: Bun.WebView, historyId: string, content: string): Promise<void> {
+  await browser.click(fileRow(historyId));
+  await waitFor(browser, `document.querySelector("#cli-history-messages article") && !document.querySelector("#cli-history-resume").disabled`);
+  await browser.click("#cli-history-resume");
   await waitFor(browser, `!document.querySelector("#cli-history-dialog").open && (${content})`);
 }
 
@@ -134,9 +139,13 @@ for (const [width, locale] of [[1440, "en"], [390, "zh-CN"]] as const) {
           pickedDirectories.push(cwd);
           return Response.json({ available: true, sessions: cwd === first.cwd ? [
             { id: firstHistory, name: "Native title", cwd, adopted: true, webSessionId: first.id },
-            { id: "2".repeat(64), name: "Native title", cwd, adopted: false },
+            { id: secondHistory, name: "Native title", cwd, adopted: true, webSessionId: second.id },
+            { id: unlinkedHistory, name: "Native title", cwd, adopted: false },
           ] : [] });
         },
+        "/api/cli-history/:id": { GET: () => Response.json({ session: { name: "Native title" }, messages: [
+          { role: "user", content: "On-disk transcript" },
+        ] }) },
         "/api/sessions": { GET: catalog },
         "/api/sessions/:id": { GET: request => {
           const id = request.params.id;
@@ -184,21 +193,22 @@ for (const [width, locale] of [[1440, "en"], [390, "zh-CN"]] as const) {
 
     await openPicker(browser, mobile);
     expect(pickedDirectories).toEqual([roots[0]]);
-    expect(await sessionIds(browser, bookmark)).toEqual([first.id, second.id]);
+    expect(await browser.evaluate(`Array.from(document.querySelectorAll("#cli-history-results .session-link"),
+      entry => entry.dataset.history ?? entry.dataset.session)`)).toEqual([firstHistory, secondHistory, unlinkedHistory]);
     const historyMark = `[data-cli-history-row="${firstHistory}"] .cli-history-linked`;
-    expect(await browser.evaluate(`${query(row(bookmark, first.id))}.innerText`)).toBe("Native title");
+    expect(await browser.evaluate(`${query(fileRow(firstHistory))}.querySelector(".cli-history-name").innerText`)).toBe("Native title");
     expect(await browser.evaluate(`${query(historyMark)} === null`)).toBe(true);
     expect(await sessionIds(browser, railLink)).toEqual([]);
     expect(await browser.evaluate(welcome)).toBe(true);
     expect(snapshots).toEqual([]);
 
-    await openBookmark(browser, first.id);
+    await openFileSession(browser, firstHistory, visibleConversation(first.id));
     expect(await sessionIds(browser, railLink)).toEqual([first.id]);
     expect(snapshots).toEqual([first.id]);
     await openPicker(browser, mobile);
     expect(await browser.evaluate(`${query(historyMark)}.textContent`)).toBe(locale === "en" ? "Opened in Web" : "已在 Web 打开");
     expect(await browser.evaluate(`document.querySelectorAll("#cli-history-list .cli-history-linked").length`)).toBe(1);
-    await openBookmark(browser, second.id);
+    await openFileSession(browser, secondHistory, visibleConversation(second.id));
     const storage = `JSON.parse(localStorage.getItem("omo-web-open-sessions")).map(item => typeof item === "string" ? item : item.id).sort()`;
     expect(await browser.evaluate(storage)).toEqual([first.id, second.id]);
     await browser.click("#prompt");
@@ -304,7 +314,7 @@ for (const [width, locale] of [[1440, "en"], [390, "zh-CN"]] as const) {
     await capture(browser, width, "active-closed");
 
     await openPicker(browser, mobile);
-    await openBookmark(browser, second.id, `!document.querySelector("#resume").hidden && !document.querySelector("#resume").disabled`);
+    await openFileSession(browser, secondHistory, `!document.querySelector("#resume").hidden && !document.querySelector("#resume").disabled`);
     expect(snapshots).toEqual([first.id, second.id]);
     expect(writes).toEqual(expectedWrites);
     expect(await browser.evaluate(`!document.querySelector("#resume").disabled`)).toBe(true);

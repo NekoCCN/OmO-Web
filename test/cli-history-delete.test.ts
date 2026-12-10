@@ -209,6 +209,12 @@ test.skipIf(process.platform !== "linux" || !chromium || typeof Bun.WebView !== 
     expect(await browser.evaluate("window.cliManagerPosts")).toEqual([]);
     await browser.resize(390, 500);
     await browser.cdp("Emulation.setTouchEmulationEnabled", { enabled: true });
+    await browser.evaluate(`document.querySelector('#cli-history-dialog').scrollTop = document.querySelector('#cli-history-dialog').scrollHeight`);
+    expect(await browser.evaluate(`(() => {
+      const close = document.querySelector('#cli-history-title-close');
+      const { x, y, width, height } = close.getBoundingClientRect();
+      return close.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    })()`)).toBe(true);
     const target = await browser.evaluate<{ x: number; y: number }>(`(() => {
       const label = document.querySelector("${list} label");
       label.scrollIntoView({block:"center", behavior:"instant"});

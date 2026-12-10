@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startApp } from "../src/server.ts";
 import type { AppSettings } from "../src/server.ts";
+import { catalog } from "./genui-catalog-fixture.ts";
 
 const surface = {
   version: 1,
@@ -110,6 +111,21 @@ test("render_genui emits the normalized receipt with readable text and rejects i
     expect(result.content[0]?.text).toContain(text);
   }
   await expect(tool.execute("call-2", invalidInputs.activeField)).rejects.toThrow(/GenUI/);
+});
+
+test("Native fallback exposes chart coordinates and workflow states even in inactive tabs", async () => {
+  const { default: register } = await nativeModule("web-genui");
+  const tools: GenuiTool[] = [];
+  register({ registerTool: (tool: GenuiTool) => tools.push(tool) });
+  const receipt = await tools[0].execute("catalog", catalog);
+  expect(receipt.details?.genui).toEqual(catalog);
+  for (const literal of ["[warning] Hold the rollout", "Completed: Mon -5", "Queued: Version 1 3; Version 2 5",
+    "Design: 4", "South | 2 | 9", "10–20: 14", "Steady rollout: 3 (2–4)", "Capacity used: 72 % (0–100)",
+    "Owner: North team", "— Review notes", "Stage in one region — Limits the first release to one cluster. (93)",
+    "Risk score (max 5)", "Review — Check remaining samples [current]", "[x] Confirm rollout scope", "Ready (1)",
+    "2026-12-10 09:30: Gate review", "Confidence: 3", "Review time: 09:30", "[Preview only]"]) {
+    expect(receipt.content[0]?.text, literal).toContain(literal);
+  }
 });
 
 test("only an opted-in Web host loads render_genui, without changing the Native profile or serving its source", async () => {

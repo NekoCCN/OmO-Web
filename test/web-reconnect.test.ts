@@ -12,6 +12,8 @@ const cwd = "/tmp/omo-synthetic/workspace";
 const id = "11111111-1111-4111-8111-111111111111";
 const session = { id, cwd, name: "Reconnect fixture", updatedAt: 2, archived: false, active: true, running: false };
 const sessions = [session, { ...session, id: "22222222-2222-4222-8222-222222222222", name: "Other session", updatedAt: 1 }];
+const journals = sessions.map((row, index) => ({ id: String(index + 1).repeat(64), webSessionId: row.id,
+  cwd: row.cwd, name: row.name, updatedAt: row.updatedAt, adopted: true }));
 const draft = "Unsent synthetic draft";
 const fromRoot = (path: string) => fileURLToPath(new URL(`../${path}`, import.meta.url));
 
@@ -109,7 +111,10 @@ async function fixture(holdSnapshot?: (sessionId: string, message: string) => Pr
       });
     }
     if (sessions.some(row => path === `/api/sessions/${row.id}/options`)) return Response.json({ models: [], levels: [], commands: [] });
-    if (path === "/api/cli-history" || path === "/api/cli-live") return Response.json({ available: false, sessions: [] });
+    if (path === "/api/cli-history") return Response.json({ available: Boolean(holdSnapshot), sessions: holdSnapshot ? journals : [] });
+    const journal = holdSnapshot && journals.find(row => path === `/api/cli-history/${row.id}`);
+    if (journal) return Response.json({ session: journal, messages: [{ role: "assistant", content: "Saved local transcript" }] });
+    if (path === "/api/cli-live") return Response.json({ available: false, sessions: [] });
     if (path === "/app.js") return new Response(script, { headers: { "Content-Type": "text/javascript" } });
     const asset = path === "/" ? "index.html" : path.slice(1);
     return /\.(?:html|css|svg)$/u.test(asset) && !asset.includes("/")
@@ -706,12 +711,15 @@ test.skipIf(!chromium)("retryable EOFs let the opening snapshot render before re
   try {
     using view = new Bun.WebView({ backend: { type: "chrome", url: false, path: chromium }, width: 1440, height: 900 });
     const row = `#session-list .session-link[data-session="${id}"]`;
-    const openBookmark = async (sessionId: string) => {
+    const openFileSession = async (historyId: string) => {
       await view.click("#cli-history-button");
       await view.click(`#cli-history-tree button[data-directory=${JSON.stringify(cwd)}]`);
-      const bookmark = `#cli-history-web-list .session-link[data-session="${sessionId}"]`;
-      await visible(view, bookmark);
-      await view.click(bookmark);
+      const file = `#cli-history-list button[data-history="${historyId}"]`;
+      await visible(view, file);
+      await view.click(file);
+      await visible(view, "#cli-history-messages article", "Saved local transcript");
+      await visible(view, "#cli-history-resume:not(:disabled)");
+      await view.click("#cli-history-resume");
     };
     const online = '#connection[data-state="online"]';
     const connecting = '#connection[data-state="connecting"]';
@@ -735,7 +743,7 @@ test.skipIf(!chromium)("retryable EOFs let the opening snapshot render before re
 
     await view.navigate(f.url);
     await visible(view, online);
-    await openBookmark(id);
+    await openFileSession(journals[0].id);
     await opening.arrived.promise;
     await reopen(first);
     await reopen(second);
@@ -773,7 +781,7 @@ test.skipIf(!chromium)("retryable EOFs let the opening snapshot render before re
     const otherId = sessions[1].id;
     const other = `#session-list .session-link[data-session="${otherId}"]`;
     expect(await view.evaluate(`document.querySelector(${JSON.stringify(other)}) === null`)).toBe(true);
-    await openBookmark(otherId);
+    await openFileSession(journals[1].id);
     await otherOpening.arrived.promise;
     otherOpening.respond.resolve();
     await visible(view, article, "Other session");

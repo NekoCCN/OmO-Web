@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { parseGenuiSurface } from "../src/web/genui-schema.ts";
+import { exerciseGenuiCatalog } from "./genui-catalog-browser.ts";
 
 const chart = { type: "chart", chart: "bar", title: "Checks by region", categories: ["North", "West", "South"],
   series: [{ label: "Passed", values: [18, 12, 16] }, { label: "Queued", values: [2, 6, 4] }] };
@@ -94,7 +95,7 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")("v2 inline transcript 
     `);
     watching = true;
   };
-  const paint = async (session = "alpha", payload = dashboard, id = "rich-dashboard", saved = true) => {
+  const paint = async (session = "alpha", payload: unknown = dashboard, id = "rich-dashboard", saved = true) => {
     const name = "render_genui";
     const content = [{ type: "text", text: "Readable review fallback" }];
     const messages = [{ key: "call", message: { role: "assistant", content: [{ type: "toolCall", name, id }] } }];
@@ -227,5 +228,6 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")("v2 inline transcript 
   await click('.genui-card button[type="submit"]');
   expect(await run(`return [window.draft.value.split(${JSON.stringify("\n")}).at(-1), window.attempts, window.sends];`))
     .toEqual(["Include details: No", ["alpha"], 0]);
+  await exerciseGenuiCatalog({ browser, mount, paint, ready, run }, evidence);
   expect(unexpected).toEqual([]);
-}, 30_000);
+}, 45_000);

@@ -166,7 +166,7 @@ browserTest("Agents browses routes and models while busy without saving or dispa
   await wait(`document.querySelector('#acp-agent-model option[value="category/precise"]')`);
   await run("document.querySelector('#acp-agent-prompt').value = 'Preview this'; control('Review run').click(); control('Confirm run').click()");
   expect(await run("control('Confirm run').getAttribute('aria-disabled')")).toBe("true");
-  expect(await run("[calls.filter(c => c.body.surface === 'agent' || c.body.input.action === 'set'), document.querySelector('#prompt').value]"))
+  expect(await run("[calls.filter(c => c.body.surface === 'agent' || c.body.input?.action === 'set'), document.querySelector('#prompt').value]"))
     .toEqual([[], "Original conversation draft"]);
 });
 
@@ -315,9 +315,10 @@ browserTest("ordinary Agents creates a category and edits a role only on explici
   await run(`window.editControl = (label) => [...document.querySelectorAll('#subagent-route-panel .acp-routes__page:not([hidden]) label')]
     .find(node => node.firstElementChild.textContent === label).lastElementChild;
     control('New route').click(); editControl('Type').value='categories'; editControl('Name').value='new-review';
-    editControl('Description').value='A new review'; editControl('Native model ID').value='native/precise';`);
+    editControl('Description').value='A new review'; document.querySelector('.acp-native-model summary').click();
+    editControl('Native model ID').value='native/precise';`);
   await capture("route-create");
-  const writes = "calls.filter(c=>['create','set'].includes(c.body.input.action)).map(c=>c.body.input)";
+  const writes = "calls.filter(c=>['create','set'].includes(c.body.input?.action)).map(c=>c.body.input)";
   expect(await run(writes)).toEqual([]);
   await run("control('Create route').click()");
   await wait("document.querySelector('#subagent-route-panel').innerText.includes('next OmO runtime')");
@@ -325,7 +326,9 @@ browserTest("ordinary Agents creates a category and edits a role only on explici
   await wait("control('Edit native model')");
   for (const [action, label, value] of [["Edit native model", "Native model ID", "native/other"],
     ["Edit native Thinking", "Native Thinking", "high"], ["Edit description", "Description", "Revised review"]]) {
-    await run(`control(${JSON.stringify(action)}).click(); editControl(${JSON.stringify(label)}).value=${JSON.stringify(value)};`);
+    await run(`control(${JSON.stringify(action)}).click();
+      if (${JSON.stringify(label)} === 'Native model ID') document.querySelector('.acp-native-model summary').click();
+      editControl(${JSON.stringify(label)}).value=${JSON.stringify(value)};`);
     if (label === "Native model ID") await capture("route-edit");
     await run("control('Save changes').click()");
     await wait("control('Edit native model')");

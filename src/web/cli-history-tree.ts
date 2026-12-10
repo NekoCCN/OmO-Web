@@ -12,7 +12,6 @@ type DirectoryPicker = {
   readonly scope: () => { readonly paths: readonly string[]; readonly browse: boolean };
   readonly directoryLabel: (cwd: string) => string;
   readonly onDirectory: (cwd: string) => void;
-  readonly renderBookmarks: () => void;
   readonly isOpened: (webId: string) => boolean;
 };
 const box = (id: string) => byId(id, HTMLElement);
@@ -139,7 +138,6 @@ export function cliHistoryTree(api: Api, picker: DirectoryPicker, openRecord: (r
     notice(listStatus, listing ? tr("正在读取会话…", "Loading sessions…") : available === false
       ? tr("CLI 历史不可用。", "CLI history unavailable.") : available && !matched.length
         ? query() ? tr("没有匹配的会话。", "No matching sessions.") : tr("此目录没有 CLI 会话。", "No CLI sessions in this directory.") : "");
-    picker.renderBookmarks();
   }
 
   async function loadList(): Promise<void> {
@@ -262,7 +260,6 @@ export function cliHistoryTree(api: Api, picker: DirectoryPicker, openRecord: (r
     [...rowControls.values()][previous]?.open.focus();
   });
   return {
-    titleFor: (id: string) => items.find(item => item.webSessionId === id)?.name,
     refreshMembership: () => {
       for (const item of items) {
         if (!item.webSessionId) continue;
@@ -273,9 +270,8 @@ export function cliHistoryTree(api: Api, picker: DirectoryPicker, openRecord: (r
           if (!badge) name.append(el("small", "cli-history-linked", tr("已在 Web 打开", "Opened in Web")));
         } else badge?.remove();
       }
-      picker.renderBookmarks();
     },
-    entry, scopeChanged, setDirectory, query,
+    entry, scopeChanged, setDirectory,
     get cwd() { return cwd; },
     reset: () => { bulk.dismiss(); setDirectory(""); },
     adopted(item: HistoryRow, webSessionId: string) {

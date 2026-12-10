@@ -1,7 +1,7 @@
 // allow: SIZE_OK — contextual inspector lifecycles and the two dispatch forms share one bounded ACP transport.
 import { newClientMessageId, sessionPath } from "./api.ts";
 import { catalogue, createAcpBackends, manifestRows, type AcpAvailability, type AcpBackend } from "./acp-backends.ts";
-import { canBrowseAcp, createAcpRoutes, dagCapability, groupName, nativeModel, routeFrom, routeKey } from "./acp-routes.ts";
+import { canBrowseAcp, createAcpRoutes, dagCapability, groupName, nativeModel, nativeModelChoices, routeFrom, routeKey } from "./acp-routes.ts";
 import { button, byId, el, field, notice, object, option, str, type Wire } from "./dom.ts";
 import { tr } from "./locale.ts";
 
@@ -206,7 +206,9 @@ export function mountAcpNative(options: AcpMountOptions) {
         sections[context.tab].hidden = false;
         if (context.tab === "agents") {
           const api = port(binding);
-          binding.routes = createAcpRoutes(routes, { ...api, onRouteChanged: (route, bindingChanged) => {
+          const agentHeading = box("acp-agent-heading");
+          agentHeading.tabIndex = -1;
+          binding.routes = createAcpRoutes(routes, { ...api, agentsHeading: agentHeading, onRouteChanged: (route, bindingChanged) => {
             if (!bindingChanged) return;
             const key = binding.context.viewKey, pending = pendingRoutes.get(key) ?? new Set<string>();
             pending.add(routeKey(route));
@@ -431,12 +433,7 @@ function dagModel(api: Port, id: string) {
     retry.hidden = true;
     void api.readOptions(request.signal).then(data => {
       if (!api.live() || request.signal.aborted) return;
-      if (!Array.isArray(data.models)) throw new AcpFailure("model_unavailable");
-      const models = new Map<string, string>();
-      for (const entry of data.models) {
-        const row = object(entry), provider = str(row.provider), model = str(row.id);
-        if (provider && model) models.set(`${provider}/${model}`, str(row.name));
-      }
+      const models = nativeModelChoices(data);
       for (const [id, name] of models) select.append(option(name && name !== id ? `${name} · ${id}` : id, id));
       report(message, models.size ? "" : tr("未报告可选模型。", "No selectable models reported."));
     }).catch(() => {
@@ -735,10 +732,13 @@ function dagRegion(host: HTMLElement, api: Port, completed: (surface: Dispatch) 
       prompt.rows = 2;
       const dependencies = el("fieldset", "acp-dependencies row"), selected = new Set<number>();
       const source = el("span", "acp-dag-source");
-      source.hidden = true;
+      const kind = el("span", "acp-dag-route-kind");
+      source.hidden = kind.hidden = true;
       role.addEventListener("change", () => {
         const target = targets.get(role.value);
         notice(source, target ? dagSourceText[target.source] : "");
+        notice(kind, target ? target.kind === "agent" ? groupName({ section: "agents" }) : groupName({ section: "categories" }) : "");
+        role.title = target?.label ?? "";
         if (target) node.dataset.source = target.source;
         else delete node.dataset.source;
         model.load(target);
@@ -753,7 +753,7 @@ function dagRegion(host: HTMLElement, api: Port, completed: (surface: Dispatch) 
       const item = { index, remove, role, prompt, model, dependencies, selected };
       const legend = el("legend", "acp-node-title", tr(`节点 ${index}`, `Node ${index}`)), choices = el("div", "acp-dag-choices");
       const actions = el("div", "row row--between acp-dag-node-actions");
-      legend.append(source);
+      legend.append(source, kind);
       choices.append(field(tr("路由", "Route"), role), model.wrap);
       actions.append(dependencies, remove);
       node.append(legend, choices, field(tr("任务", "Task"), prompt), actions);

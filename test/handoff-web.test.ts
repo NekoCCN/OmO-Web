@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { seedOpenedSessions } from "./opened-session-fixture.ts";
 
 const chromium = process.env.OMO_HANDOFF_CHROMIUM;
 const evidence = process.env.OMO_HANDOFF_EVIDENCE;
@@ -123,7 +124,9 @@ function page(view: Bun.WebView, width: number) {
     watcher.observe(document, { childList: true, subtree: true, attributes: true, characterData: true }); inspect();
   })`);
   const click = async (selector: string) => { await visible(selector); await view.click(selector); };
-  const nav = async () => { if (width < 761) await click("#open-navigation"); };
+  const nav = async () => { if (width < 761 && !await view.evaluate(
+    'document.querySelector("#open-navigation").getAttribute("aria-expanded") === "true"',
+  )) await click("#open-navigation"); };
   const chooseDirectory = async () => {
     await nav();
     await click("#cli-history-button");
@@ -132,7 +135,6 @@ function page(view: Bun.WebView, width: number) {
   return {
     visible, click, chooseDirectory,
     async history() { await chooseDirectory(); await click("#cli-history-list button"); await visible("#cli-history-messages article", historyMessage.content); },
-    async openBookmark(id: string) { await chooseDirectory(); await click(`#cli-history-web-list .session-link[data-session="${id}"]`); },
     async select(id: string) { await nav(); await click(`#session-list .session-link[data-session="${id}"]`); },
     async check(name: string) {
       expect(await view.evaluate("innerWidth")).toBe(width);
@@ -156,12 +158,13 @@ function page(view: Bun.WebView, width: number) {
 }
 
 for (const width of [1440, 390]) {
-  test.skipIf(!chromium)(`handoff UI uses the same bookmark and preserves an image draft at ${width}px`, async () => {
+  test.skipIf(!chromium)(`handoff uses the same local session file and preserves an image draft at ${width}px`, async () => {
     if (!chromium) throw new Error("Set OMO_HANDOFF_CHROMIUM to an isolated Chromium executable.");
     const f = await fixture();
     try {
       using view = new Bun.WebView({ backend: { type: "chrome", url: false, path: chromium }, width, height: 900 });
       const p = page(view, width);
+      await seedOpenedSessions(view, f.url, [otherId]);
       await view.navigate(f.url);
       await p.history();
       await p.visible("#cli-history-resume:not(:disabled)", "在 Web 继续");
@@ -178,16 +181,18 @@ for (const width of [1440, 390]) {
       await p.visible("#cli-history-resume:disabled");
       await historyStarted.promise;
       await p.click("#cli-history-dialog [data-close]");
-      await p.openBookmark(otherId);
+      await p.select(otherId);
       slowHistory.resolve();
       await p.visible("#session-title", other.name);
-      await p.openBookmark(bookmarkId);
+      await p.history();
+      await p.click("#cli-history-resume:not(:disabled)");
       await p.visible("#messages article", historyMessage.content);
       await p.chooseDirectory();
-      await p.visible(`#cli-history-web-list button[data-session="${bookmarkId}"]`);
       await p.visible(`#cli-history-list button[data-history="${historyId}"]`, row.name);
       await p.visible(`#cli-history-list button[data-history="${historyId}"] .cli-history-linked`, "已在 Web 打开");
-      await p.click(`#cli-history-web-list button[data-session="${bookmarkId}"]`);
+      await p.click(`#cli-history-list button[data-history="${historyId}"]`);
+      await p.visible("#cli-history-messages article", historyMessage.content);
+      await p.click("#cli-history-resume:not(:disabled)");
       await p.visible("#composer-shell #prompt");
       expect(await view.evaluate('document.querySelector("#session-list .session-link[aria-current=true]").dataset.session')).toBe(bookmarkId);
       expect(await view.evaluate("document.activeElement.id")).toBe("conversation");
@@ -269,12 +274,13 @@ test.skipIf(!chromium)("an older host leaves history readable and handoff unavai
   try {
     using view = new Bun.WebView({ backend: { type: "chrome", url: false, path: chromium }, width: 1440 });
     const p = page(view, 1440);
+    await seedOpenedSessions(view, f.url, [otherId]);
     await view.navigate(f.url);
     await p.history();
     await p.visible("#cli-history-resume:disabled", "在 Web 继续");
     await p.visible("#cli-history-resume-status", "切换到 CLI 需要私有本机连接。");
     await p.click("#cli-history-dialog [data-close]");
-    await p.openBookmark(otherId);
+    await p.select(otherId);
     await p.click("#manage-button");
     await p.visible("#manage-handoff:disabled", "转到 CLI");
     await p.visible("#manage-handoff-status", "切换到 CLI 需要私有本机连接。");
@@ -320,6 +326,8 @@ test.skipIf(!chromium)("CLI history waits for directory intent and does not put 
     await p.chooseDirectory();
     await p.visible("#cli-history-list button", record.name);
     expect(f.catalogRequests).toEqual([cwd]);
+    expect(await view.evaluate(`Array.from(document.querySelectorAll("#cli-history-results .session-link"),
+      entry => entry.dataset.history ?? entry.dataset.session)`)).toEqual([historyId]);
     expect(await view.evaluate('document.querySelector("#session-list").textContent')).not.toContain(record.name);
     await p.click("#cli-history-list button");
     await p.visible("#cli-history-messages article", historyMessage.content);

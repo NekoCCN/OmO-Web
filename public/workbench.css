@@ -6,16 +6,24 @@
   --hud-sweep-glint: color-mix(in srgb, var(--accent), transparent 83%);
 }
 
-:is(#cli-history-list, #cli-history-web-list) { gap: var(--s1); padding: 0; }
-:is(#cli-history-list, #cli-history-web-list) .session-link {
+#cli-history-list { gap: var(--s1); padding: 0; }
+#cli-history-list .session-link {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   justify-content: stretch;
   gap: var(--s1) var(--s2);
 }
-:is(#cli-history-list, #cli-history-web-list) .session-link span { white-space: normal; overflow-wrap: anywhere; }
+#cli-history-list .session-link span { white-space: normal; overflow-wrap: anywhere; }
 .cli-history-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s2); align-items: center; }
 .cli-history-heading > button { grid-column: 2; }
+#cli-history-dialog > .stack > .cli-history-heading:first-child {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 3;
+  padding-block: var(--s1);
+  background: var(--surface);
+}
+#cli-history-dialog { scroll-padding-block-start: calc(var(--touch) + var(--s2)); }
 #cli-history-tree { padding: 0; gap: var(--s2); }
 #cli-history-tree > li { display: grid; min-inline-size: 0; justify-items: stretch; }
 #cli-history-tree .session-group-toggle { align-items: center; }
@@ -1153,7 +1161,7 @@ button.workspace-entry { color: var(--accent); }
   #cli-history-index > .workspace-path-form { grid-template-columns: minmax(0, 1fr); }
   #cli-history-directory-path { grid-row: 2; }
   #cli-history-browse { justify-self: start; }
-  :is(#cli-history-list, #cli-history-web-list) .session-link { grid-template-columns: minmax(0, 1fr); }
+  #cli-history-list .session-link { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (width <= 760px) and (height <= 36rem) {

@@ -7,8 +7,8 @@ const unsafeText = [
   /\b(?:[a-z][a-z0-9+.-]*:\/\/|(?:https?|s?ftp|wss?|javascript|vbscript|data|blob|file|filesystem|mailto|tel):|www\.)|(?:^|[\s('"=])\/\/(?:[\w.-]+|\[[\da-f:]+\])(?=[:/]|\s|$)/imu,
   /\]\s*\(\s*[^\s)]|^\s*\[[^\]\n]+\]:\s*\S/mu,
 ];
-const reservedIds = new Set(["constructor", "prototype"]);
 const L = genuiV2Limits;
+const activeTex = /\\(?:href|url|includegraphics|htmlClass|htmlId|htmlStyle|htmlData|def|gdef|edef|xdef|let|futurelet|global|newcommand|renewcommand|providecommand|csname|endcsname)\b/u;
 
 function record(value) {
   if (!value || typeof value !== "object") return false;
@@ -45,7 +45,7 @@ function parse(schema, value, budget) {
   switch (schema.type) {
     case "string": {
       if (typeof value !== "string" || value.length > schema.maxLength || unsafeText.some(pattern => pattern.test(value))) return;
-      if (schema.pattern && (!new RegExp(schema.pattern, "u").test(value) || reservedIds.has(value))) return;
+      if (schema.pattern && !new RegExp(schema.pattern, "u").test(value)) return;
       const text = value.trim();
       if (text.length >= (schema.minLength ?? 1) && (!schema.enum || schema.enum.includes(value))) return text;
       break;
@@ -105,6 +105,9 @@ function parseFieldValue(field, raw) {
   if (value === undefined) return;
   switch (field.type) {
     case "date": return realDate(value) && within(value, field) ? value : undefined;
+    case "time":
+    case "rating": return within(value, field) ? value : undefined;
+    case "radio":
     case "select": return field.options.some(option => option.value === value) ? value : undefined;
     case "multiselect":
       return unique(value) && value.every(item => field.options.some(option => option.value === item)) ? value : undefined;
@@ -135,7 +138,33 @@ function validCondition(condition, fields) {
   const ordered = op !== "eq" && op !== "ne";
   if (field.type === "number" || field.type === "slider") return typeof value === "number";
   if (field.type === "date") return typeof value === "string" && realDate(value);
+  if (field.type === "time" || field.type === "rating") return parseFieldValue(field, value) !== undefined;
   return !ordered && parseFieldValue(field, value) !== undefined;
+}
+
+function validFlowchart({ nodes, edges }) {
+  const outgoing = new Map(nodes.map(node => [node.id, []]));
+  const starts = nodes.filter(node => node.kind === "start");
+  if (outgoing.size !== nodes.length || starts.length !== 1 ||
+      !unique(edges.map(edge => JSON.stringify([edge.from, edge.to, edge.label])))) return false;
+  for (const edge of edges) {
+    if (!outgoing.has(edge.from) || !outgoing.has(edge.to)) return false;
+    outgoing.get(edge.from).push(edge);
+  }
+  for (const node of nodes) {
+    const branches = outgoing.get(node.id);
+    if (node.kind === "end" ? branches.length !== 0 : branches.length === 0) return false;
+    if (node.kind === "decision" && (branches.length < 2 || branches.some(edge => !edge.label) ||
+        !unique(branches.map(edge => edge.label.normalize("NFKC").toLowerCase())))) return false;
+  }
+  const pending = [starts[0].id];
+  const visited = new Set();
+  for (const id of pending) {
+    if (visited.has(id)) continue;
+    visited.add(id);
+    for (const edge of outgoing.get(id)) pending.push(edge.to);
+  }
+  return visited.size === nodes.length;
 }
 
 function validBlock(block, fields) {
@@ -146,14 +175,28 @@ function validBlock(block, fields) {
       if (rows.some(row => row.length !== columns.length) || (rowDetails && rowDetails.length !== rows.length)) return false;
       if (!filter) return true;
       const field = fields.get(filter.fieldId);
-      return filter.column < columns.length && (field?.type === "text" || field?.type === "select");
+      return filter.column < columns.length && (field?.type === "text" || field?.type === "select" || field?.type === "radio");
     }
     case "progress": return block.value <= block.max;
     case "comparison": return block.features.every(feature => feature.values.length === block.options.length);
     case "chart": return block.chart === "scatter" || block.series.every(series => series.values.length === block.categories.length);
+    case "heatmap": return block.rows.every(row => row.values.length === block.columns.length);
+    case "score-matrix": return block.rows.every(row => row.values.length === block.columns.length && row.values.every(value => value <= block.max));
+    case "histogram": return block.bins.every((bin, i) => bin.from < bin.to && (i === 0 || block.bins[i - 1].to === bin.from));
+    case "range": return block.items.every(item => item.low <= item.value && item.value <= item.high);
+    case "gauge": return block.min < block.max && within(block.value, block);
+    case "stepper": return block.current < block.steps.length;
+    case "checklist": return unique(block.items.map(item => item.id));
+    case "schedule": return block.items.every(item => realDate(item.date));
     case "preview": return fields.has(block.fieldId);
     case "tabs": return unique(block.tabs.map(tab => tab.id)) &&
       (block.defaultTab === undefined || block.tabs.some(tab => tab.id === block.defaultTab));
+    case "math": return !activeTex.test(block.latex);
+    case "derivation": return block.steps.every(step => !activeTex.test(step.latex));
+    case "flowchart": return validFlowchart(block);
+    case "algorithm-trace": return block.frames.every(frame => frame.line <= block.pseudocode.length && unique(frame.state.map(value => value.label)));
+    case "quiz": return unique(block.options.map(option => option.id)) && unique(block.options.map(option => option.label)) &&
+      block.options.some(option => option.id === block.answerId);
     default: return true;
   }
 }
@@ -164,6 +207,7 @@ function* walk(blocks, ancestorConditional = false) {
     yield { block, conditional };
     if (block.blocks) yield* walk(block.blocks, conditional);
     if (block.type === "tabs") for (const tab of block.tabs) yield* walk(tab.blocks, conditional);
+    if (block.type === "columns") for (const column of block.columns) yield* walk(column.blocks, conditional);
   }
 }
 

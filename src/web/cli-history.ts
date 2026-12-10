@@ -3,19 +3,19 @@ import type { Api, BranchSource, Session } from "./api.ts";
 import { cliHistoryTree, historyTime } from "./cli-history-tree.ts";
 import type { HistoryRow } from "./cli-history-tree.ts";
 import { showNativeActivity } from "./details.ts";
-import { byId, button, el, errorText, list, notice, num, object, str } from "./dom.ts";
+import { byId, el, errorText, list, notice, num, object, str } from "./dom.ts";
 import { roleOf, Transcript } from "./transcript.ts";
 import { tr } from "./locale.ts";
 
 type Picker = {
   readonly scope: () => { readonly paths: readonly string[]; readonly browse: boolean };
   readonly directoryLabel: (cwd: string) => string;
-  readonly bookmarks: () => Iterable<Session>;
   readonly isOpened: (webId: string) => boolean;
   readonly onDirectory: (cwd: string) => void;
   readonly browse: (onDismiss: () => void) => boolean;
   readonly onClose: () => void;
-  readonly openBookmark: (session: Session) => void;
+  readonly linkedSession: (row: HistoryRow) => Session | undefined;
+  readonly openLinked: (session: Session) => void;
   readonly openBranch: (source: BranchSource) => void;
   readonly resumeUnavailable: () => string;
   readonly onResumed: (session: Session, show: boolean) => void;
@@ -37,7 +37,7 @@ export function cliHistory(api: Api, picker: Picker) {
   const resumeStatus = box("cli-history-resume-status");
   const resumeError = box("cli-history-resume-error");
   const transcript = new Transcript(box("cli-history-messages"), modal, box("cli-history-empty"), true, "history");
-  const tree = cliHistoryTree(api, { ...picker, renderBookmarks }, openRecord);
+  const tree = cliHistoryTree(api, picker, openRecord);
   let selected: HistoryRow | undefined;
   let reading: AbortController | undefined;
   let snapshot: AbortController | undefined;
@@ -46,34 +46,8 @@ export function cliHistory(api: Api, picker: Picker) {
   let listScroll = 0;
   const opening = new Set<string>();
 
-  function renderBookmarks(): void {
-    if (!modal.open || index.hidden) return;
-    const query = tree.query();
-    const matches = [...picker.bookmarks()].filter(row => row.cwd === tree.cwd)
-      .map(row => ({ ...row, name: tree.titleFor(row.id) ?? row.name }))
-      .filter(row => row.name.toLocaleLowerCase().includes(query))
-      .sort((a, b) => b.updatedAt - a.updatedAt);
-    const host = box("cli-history-web-list");
-    const signature = JSON.stringify(matches.map(({ id, name, archived }) => [id, name, archived, picker.isOpened(id)]));
-    if (host.dataset.rows === signature) return;
-    host.dataset.rows = signature;
-    const focus = document.activeElement instanceof HTMLButtonElement && host.contains(document.activeElement) ? document.activeElement.dataset.session : undefined;
-    host.replaceChildren(...matches.map(row => {
-      const li = el("li");
-      const open = button("", () => picker.openBookmark(row), "button--quiet session-link");
-      open.dataset.session = row.id;
-      open.append(el("span", "", row.name));
-      if (picker.isOpened(row.id)) open.append(el("small", "cli-history-linked", tr("已在 Web 打开", "Opened in Web")));
-      if (row.archived) open.append(el("small", "", tr("已归档", "Archived")));
-      li.append(open);
-      return li;
-    }));
-    box("cli-history-bookmarks").hidden = !matches.length;
-    if (focus) ([...host.querySelectorAll("button")].find(row => row.dataset.session === focus) ?? box("cli-history-search")).focus({ preventScroll: true });
-  }
-
   function update(): void {
-    const reason = picker.resumeUnavailable();
+    const reason = selected && readable && picker.linkedSession(selected) ? "" : picker.resumeUnavailable();
     const pending = selected !== undefined && opening.has(selected.id);
     branch.disabled = !readable || pending;
     resume.disabled = !selected || pending || Boolean(reason);
@@ -204,6 +178,8 @@ export function cliHistory(api: Api, picker: Picker) {
   resume.addEventListener("click", async () => {
     const row = selected;
     if (!row || resume.disabled) return;
+    const linked = readable ? picker.linkedSession(row) : undefined;
+    if (linked) { picker.openLinked(linked); return; }
     const token = api.token;
     opening.add(row.id);
     const stillSelected = () => modal.open && selected === row;
@@ -218,7 +194,6 @@ export function cliHistory(api: Api, picker: Picker) {
       if (session.cwd !== row.cwd) throw new Error(tr("返回的会话不属于所选目录。", "The returned session does not belong to the selected directory."));
       tree.adopted(row, session.id);
       picker.onResumed(session, stillSelected());
-      renderBookmarks();
     } catch (error) {
       if (stillSelected()) {
         notice(resumeError, error instanceof RequestError && error.code === "session_held"
@@ -236,7 +211,7 @@ export function cliHistory(api: Api, picker: Picker) {
     stopRecord();
     record.hidden = true;
     index.hidden = false;
-    renderBookmarks();
+    tree.refreshMembership();
     tree.focusRecord(id);
     modal.scrollTop = listScroll;
   });
@@ -260,10 +235,9 @@ export function cliHistory(api: Api, picker: Picker) {
     scopeChanged();
     suspended = false;
     if (cwd && picker.scope().paths.includes(cwd)) tree.setDirectory(cwd);
-    else renderBookmarks();
     tree.entry().focus();
   }
-  return { open, update, scopeChanged, renderBookmarks, refreshMembership: () => {
+  return { open, update, scopeChanged, refreshMembership: () => {
     if (modal.open && !index.hidden) tree.refreshMembership();
   } };
 }

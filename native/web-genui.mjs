@@ -5,8 +5,13 @@ export default function (pi) {
   pi.registerTool({
     name: "render_genui",
     label: "Render GenUI",
-    description: "Present a declarative surface in the Web conversation. Version 1 supports text, table, progress and choices. Version 2 adds charts, metrics, comparisons, timelines, nested groups, sections, tabs, text-only code/diff, forms and field previews. Use plain text, no links or markup in v2. Choices and explicit form submission only add text to the draft, never send. Use a declared form field ID for visibility, previews and exact table filters. The full JSON input must be at most 16 KiB (UTF-8).",
-    promptSnippet: "Present a bounded, declarative Web result with a readable text fallback",
+    description: "Render a responsive, interactive result directly in the current Web conversation. Prefer version 2 for data and comparisons, teaching, workflows, diagrams, and editable previews; use the declared schemas and plain text except in explicit math fields. Use a declared field ID for visibility, previews and table filters. Legacy choices and explicit draft form submission may fill the draft, never send. Maximum full JSON input: 16 KiB (UTF-8).",
+    promptSnippet: "Prefer for visual explanations, comparisons, workflow updates, and interactive choices in Web replies",
+    promptGuidelines: [
+      "Prefer render_genui early in a Web reply when a structured view would help the user learn, compare, inspect, or decide. Offer it proactively for data, comparisons, progress, review checklists, and draft parameters instead of waiting for an explicit GenUI request.",
+      "Use render_genui for teaching or professional explanations when a formula, worked derivation, algorithm trace, system flow, or practice interaction makes the reasoning easier to follow. Prefer one coherent, focused surface with exact values and useful controls over many decorative blocks.",
+      "Keep brief answers in prose when a card adds no value. Respect requests for plain text; do not duplicate the entire card in the reply. A card never sends a message or executes code, and hypothetical data must be labeled.",
+    ],
     parameters: genuiParameters,
     async execute(_id, params) {
       const genui = parseGenuiSurface(params);

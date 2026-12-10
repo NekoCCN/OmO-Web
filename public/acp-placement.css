@@ -7,8 +7,46 @@
   border-radius: var(--r2);
   background: var(--surface);
 }
+#subagent-extra > .subpanel > h3 { font-size: var(--h4); }
+#subagent-extra > .subpanel + .subpanel { margin-block-start: var(--s1); }
+#acp-agent-heading { scroll-margin-block-start: var(--s3); }
+#acp-agent-directory .acp-results { gap: 0; }
+#acp-agent-directory .acp-agent-row {
+  padding-inline: var(--s1);
+  border: 0;
+  border-block-start: var(--stroke) solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+#acp-agent-directory .acp-agent-identity strong { font-size: var(--small); }
 
-#subagent-route-panel { container-type: inline-size; }
+.acp-route-agents { justify-self: start; }
+.acp-route-switch {
+  padding: var(--s2);
+  border: var(--stroke) solid var(--line);
+  border-radius: var(--r1);
+  background: var(--inset);
+}
+.acp-route-switch select, .acp-native-model :is(select, input) {
+  inline-size: 100%;
+  min-inline-size: 0;
+  text-overflow: ellipsis;
+}
+.acp-routes__header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 var(--s2);
+  min-inline-size: 0;
+}
+.acp-routes__header .acp-routes__back { grid-area: 1 / 2 / span 2; }
+.acp-routes__header .acp-routes__title { min-inline-size: 0; overflow-wrap: anywhere; }
+.acp-routes__context { grid-column: 1; }
+.acp-routes__header, .acp-route-switch { scroll-margin-block-start: var(--s3); }
+.acp-native-model { min-inline-size: 0; }
+.acp-native-model > .button { justify-self: start; }
+.acp-native-model__manual > summary { padding-inline: var(--s1); font-size: var(--small); }
+.acp-native-model__manual[open] { padding-block-end: var(--s1); }
 .acp-route-tools {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -16,29 +54,32 @@
   gap: var(--s2);
 }
 .acp-route-tools input { inline-size: 100%; min-inline-size: 0; background: var(--field-surface); }
-.acp-route-count { padding-inline: var(--s1); font-variant-numeric: tabular-nums; }
+.acp-route-pages {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--s1);
+  padding-inline-start: var(--s1);
+  font-variant-numeric: tabular-nums;
+}
 .acp-route-ledger {
-  max-block-size: calc(4 * var(--touch));
-  overflow-y: auto;
   list-style: none;
-  padding: 0 var(--s1);
-  scroll-padding-block: var(--s1);
-  border: var(--stroke) solid var(--line);
-  border-radius: var(--r1);
-  background: var(--field-surface);
+  padding: 0;
+  border-block: var(--stroke) solid var(--line);
 }
 .acp-route-ledger:empty { display: none; }
 .acp-route-ledger__row {
   display: grid;
-  padding: var(--s1) var(--s2) var(--s2);
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--s2);
+  align-items: center;
+  padding: var(--s1);
 }
 .acp-route-ledger__row + .acp-route-ledger__row { border-block-start: var(--stroke) solid var(--line); }
-.acp-route-ledger__head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--s1); }
-.acp-route-ledger__identity { align-items: baseline; }
+.acp-route-ledger__identity { align-items: baseline; gap: var(--s1); }
 .acp-route-ledger__identity strong { color: var(--ink); font-size: var(--small); }
-.acp-route-edit { color: var(--accent); }
-.acp-route-ledger :is(.acp-route-edit, .acp-route-model) { scroll-margin-block: var(--s1); }
-.acp-route-models { display: grid; gap: 0 var(--s2); }
+.acp-route-ledger .acp-route-edit { grid-area: 1 / 2 / span 2; color: var(--accent); }
+.acp-route-models { display: grid; gap: var(--s1) var(--s2); }
 .acp-route-model {
   display: flex;
   align-items: baseline;
@@ -54,11 +95,21 @@
 .acp-route-model--bound :is(dt, dd:first-of-type) { color: var(--accent); }
 .acp-route-model--bound .acp-route-meta { flex-basis: 100%; }
 @container (min-width: 19rem) {
-  .acp-route-ledger { max-block-size: calc(5 * var(--touch)); }
   .acp-route-models { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+#subagent-route-panel { container-type: inline-size; }
 
 #subagent-route-panel .acp-routes__editor { border: 0; padding-inline: 0; }
+.acp-editor-fields { min-inline-size: 0; padding: 0; border: 0; }
+.acp-native-model__result {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s2);
+}
+.acp-native-model__result:has(button:not([hidden])) { min-block-size: var(--touch); }
+#subagent-route-panel .acp-routes__saved { padding: var(--s2); }
+#subagent-route-panel .acp-routes__facts > div { padding-block: var(--s1); }
 
 #dag-acp-actions:has([aria-expanded="false"]) .button {
   background: var(--accent-bg);
@@ -70,10 +121,11 @@
 }
 #dag-acp-panel { gap: var(--s2); container-type: inline-size; }
 .acp-dag-nodes { gap: var(--s2); }
+#dag-acp-panel .acp-dag-node { padding-inline: var(--s2); }
 .acp-dag-choices, .acp-dag-model { display: grid; min-inline-size: 0; gap: var(--s2); }
 .acp-dag-choices { align-items: start; }
 #dag-acp-panel :is(select, input:not([type="checkbox"]), textarea) { inline-size: 100%; }
-#dag-acp-panel select { padding-inline: var(--s2); font-size: var(--small); }
+#dag-acp-panel select { padding-inline: var(--s2); font-size: var(--small); text-overflow: ellipsis; }
 .acp-dag-node-actions { align-items: end; }
 .acp-dag-node-actions:not(:has(.acp-dependencies:not([hidden]))) { display: none; }
 .acp-dag-source {
@@ -84,6 +136,11 @@
   color: var(--ink);
   font-size: var(--caption);
 }
+.acp-dag-route-kind {
+  margin-inline-start: var(--s2);
+  color: var(--muted);
+  font-size: var(--caption);
+}
 [data-source="acp"] .acp-dag-source { background: var(--accent-tint); color: var(--accent); }
 .acp-dag-model-label { color: var(--muted); font-size: var(--small); font-weight: 600; }
 .acp-dag-model > div > .acp-dag-model-label + .acp-dag-model-value { margin-block-start: calc(var(--s1) - var(--s2)); }
@@ -91,7 +148,7 @@
   display: grid;
   align-items: center;
   min-block-size: var(--touch);
-  padding: var(--s1) var(--s3);
+  padding: var(--s1) var(--s2);
   color: var(--ink);
   border-radius: var(--r1);
   background: var(--inset);
@@ -99,5 +156,5 @@
 }
 .acp-dag-model :is(.button, .notice), #dag-acp-panel > .button { justify-self: start; }
 @container (min-width: 20rem) {
-  .acp-dag-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .acp-dag-choices { grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); }
 }

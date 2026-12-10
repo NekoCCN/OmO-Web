@@ -1,9 +1,10 @@
-.context-controls { gap: var(--s3); }
+.context-controls { gap: var(--s4); }
+.context-controls h3 { font-size: var(--h4); }
 
 .context-usage {
   padding: var(--s3);
   border-radius: var(--r1);
-  background: linear-gradient(120deg, var(--material-tint), var(--accent-tint));
+  background: var(--material-tint);
 }
 .context-percent {
   color: var(--accent);
@@ -26,17 +27,13 @@
 }
 .context-usage .context-gauge rect { fill: var(--accent); }
 .context-usage:has(meter[hidden]) .context-gauge { visibility: hidden; }
-.context-readings {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s1) var(--s3);
-}
-.context-readings > div { flex: 1 1 auto; min-inline-size: 0; }
+.context-readings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s1) var(--s3); }
+.context-readings > div { min-inline-size: 0; }
 .context-readings dd { font-weight: 650; overflow-wrap: anywhere; }
 .context-composition { gap: var(--s1); border-block-start: var(--stroke) solid var(--line); padding-block-start: var(--s2); }
 .context-composition .context-readings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(8rem, 100%), 1fr)); }
 .context-composition .context-readings:empty { display: none; }
-.context-composition .context-readings > div { padding: var(--s1) var(--s2); border-radius: var(--r1); background: var(--surface); }
+.context-composition .context-readings > div { padding-block: var(--s1); border-block-end: var(--stroke) solid var(--line); }
 .context-composition dt { overflow-wrap: anywhere; }
 .context-compaction {
   border-block-start: var(--stroke) solid var(--line);
@@ -54,8 +51,8 @@
   background: var(--field-surface);
 }
 .context-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: var(--s2);
 }
 .context-controls .button { min-inline-size: var(--touch); padding-inline: var(--s2); overflow-wrap: anywhere; }

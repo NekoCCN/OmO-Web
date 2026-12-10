@@ -4,6 +4,7 @@ import { browserEvent, record, transcriptMessage } from "../src/protocol.ts";
 import type { WireObject } from "../src/protocol.ts";
 import { projectTranscriptRow, TranscriptCache } from "../src/transcript-pages.ts";
 import type { Transcript } from "../src/web/transcript.ts";
+import { catalog } from "./genui-catalog-fixture.ts";
 
 const id = "genui-fixture";
 const toolName = "render_genui";
@@ -55,6 +56,14 @@ test("restores a Native GenUI result through the bounded get_messages snapshot",
   expect(failedResult?.isError).toBe(true);
   expect(failedResult).not.toHaveProperty("genui");
   expect(failedResult).not.toHaveProperty("details");
+});
+
+test("replays the expanded v2 catalog through both final events and bounded history", () => {
+  const details = { genui: catalog };
+  const [restored] = snapshotMessages([{ ...persisted, details }]);
+  const live = browserEvent({ ...final, result: { ...receipt, details } });
+  expect(restored?.genui).toEqual(catalog);
+  expect(record(live?.result).genui).toEqual(catalog);
 });
 
 test("releases only bounded, attributed GenUI metadata on successful final and persisted receipts", () => {

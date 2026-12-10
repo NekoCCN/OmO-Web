@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { genuiV2InitialFormState, matchesGenuiV2Condition, parseGenuiSurface, parseGenuiV2FormState } from "../src/web/genui-schema.ts";
+import { analytics, catalog } from "./genui-catalog-fixture.ts";
 
 const fields = [
   { type: "select", id: "region", label: "Region", options: [{ value: "east", label: "East" }], default: "east" },
@@ -22,6 +23,51 @@ const dashboard = surface([
 
 test("accepts a v2 dashboard with nested blocks, forward field references and typed data", () => {
   expect<unknown>(parseGenuiSurface(dashboard)).toEqual(dashboard);
+});
+
+test("callouts accept a bounded tone and literal copy only", () => {
+  const callout = { type: "callout", tone: "warning", title: "Review paused", text: "Two checks are pending." };
+  expect<unknown>(parseGenuiSurface(surface([callout]))).toEqual(surface([callout]));
+  expect(parseGenuiSurface(surface([{ ...callout, tone: "custom" }]))).toBeUndefined();
+  expect(parseGenuiSurface(surface([{ ...callout, href: "review" }]))).toBeUndefined();
+});
+
+test("new analytic views keep numeric relationships and fixed shapes", () => {
+  expect<unknown>(parseGenuiSurface(surface(analytics))).toEqual(surface(analytics));
+  for (const block of [
+    { ...analytics[1], series: [{ label: "Signed", values: [-1, 2] }] },
+    { ...analytics[2], items: [{ label: "Empty", value: 0 }] },
+    { ...analytics[3], rows: [{ label: "Too short", values: [2] }] },
+    { ...analytics[4], bins: [{ from: 0, to: 10, count: 1 }, { from: 11, to: 12, count: 2 }] },
+    { ...analytics[4], bins: [{ from: 10, to: 8, count: 1 }] },
+    { ...analytics[5], items: [{ label: "Outside", low: 10, value: 11, high: 9 }] },
+    { ...analytics[6], value: 101 },
+  ]) expect(parseGenuiSurface(surface([block])), JSON.stringify(block)).toBeUndefined();
+});
+
+test("catalog validates nested references, preview forms, and workflow structure", () => {
+  expect<unknown>(parseGenuiSurface(catalog)).toEqual(catalog);
+  const [, tabs] = catalog.blocks;
+  const [columns] = tabs.tabs[1].blocks;
+  const [, matrix] = columns.columns[1].blocks;
+  const [stepper, checklist, , schedule] = tabs.tabs[2].blocks;
+  const [previewForm] = tabs.tabs[3].blocks;
+  const grouped = { type: "columns", columns: [{ blocks: [previewForm] }, { blocks: [tabs.tabs[3].blocks[1]] }] };
+  expect<unknown>(parseGenuiSurface(surface([grouped]))).toEqual(surface([grouped]));
+  const withField = (field: unknown) => ({ ...previewForm, fields: [field] });
+  for (const block of [
+    { ...matrix, rows: [{ label: "Over limit", values: [6, 3] }] },
+    { ...stepper, current: 3 },
+    { ...checklist, items: [checklist.items[0], checklist.items[0]] },
+    { ...schedule, items: [{ date: "2026-02-29", time: "09:30", label: "Impossible day" }] },
+    { ...schedule, items: [{ date: "2026-12-10", time: "24:01", label: "Impossible time" }] },
+    { ...previewForm, submitLabel: "Unexpected action" },
+    withField({ ...previewForm.fields[0], default: "# heading\nRead [source](/local)" }),
+    withField({ ...previewForm.fields[1], default: "undeclared" }),
+    withField({ ...previewForm.fields[2], default: 8 }),
+    withField({ ...previewForm.fields[3], default: "9:30" }),
+    { ...grouped, visibleWhen: { fieldId: "mode", op: "eq", value: "safe" } },
+  ]) expect(parseGenuiSurface(surface([block])), JSON.stringify(block)).toBeUndefined();
 });
 
 test("v2 rejects unsafe text, active properties and invalid field/shape relationships", () => {
