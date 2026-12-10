@@ -15,12 +15,13 @@ afterEach(async () => {
   await Promise.all(cleanups.splice(0).map(cleanup => cleanup()));
 });
 
-async function launch(restrictedCatalog = false) {
+async function launch(restrictedCatalog = false, machineCatalog = false) {
   const directory = await mkdtemp(join(tmpdir(), "omo-web-commands-test-"));
   const settings = {
     dataDir: join(directory, "data"),
     workspaces: [directory],
-    engineCommand: [process.execPath, fixture, ...(restrictedCatalog ? ["--restricted-catalog"] : [])] as const,
+    engineCommand: [process.execPath, fixture, ...(restrictedCatalog ? ["--restricted-catalog"] : []),
+      ...(machineCatalog ? ["--machine-catalog"] : [])] as const,
     port: 0,
   };
   const app = await startApp(settings);
@@ -175,6 +176,156 @@ describe("native command contracts", () => {
       const raw = await (await fetch(`${client.origin}${path}`)).text();
       expect(raw).not.toContain("durable-");
     }
+  });
+});
+
+describe("HTTP machine command transport", () => {
+  const path = (id: string) => `/api/sessions/${id}/actions`;
+  const send = (client: Awaited<ReturnType<typeof launch>>, id: string, input: object, clientMessageId = randomUUID()) =>
+    client.post(path(id), { action: "command", invocation: "/prompts", input, clientMessageId });
+
+  async function events(client: Awaited<ReturnType<typeof launch>>) {
+    const abort = new AbortController();
+    cleanups.push(async () => abort.abort());
+    const response = await fetch(`${client.origin}/api/events`, { signal: abort.signal });
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    return async (marker: string) => {
+      while (!text.includes(marker)) {
+        const part = await reader.read();
+        if (part.done) throw new Error(`Missing event: ${marker}`);
+        text += decoder.decode(part.value, { stream: true });
+      }
+      return text;
+    };
+  }
+
+  test("catalog opts in registered package rows only, without exposing provenance paths", async () => {
+    const client = await launch(false, true);
+    const id = await create(client);
+    const raw = await (await fetch(`${client.origin}/api/sessions/${id}/options`)).text();
+    const { commands } = JSON.parse(raw);
+    expect(commands.filter((row: { machine?: string }) => row.machine === "omo-ext-v1")
+      .map((row: { invocation: string }) => row.invocation)).toEqual([
+      "/acp-model", "/actions", "/agent-detail", "/auto-compact", "/background", "/mode", "/prompts", "/subagent-model",
+    ]);
+    expect(raw).not.toMatch(/sourceInfo|fixture\/extension|NekoCCN/);
+  });
+
+  test("returns only the initiating HTTP caller's safe payload; raw JSON notices are not toasts", async () => {
+    const client = await launch(false, true);
+    const id = await create(client);
+    const observed = await events(client);
+    const promptText = "Open /workspace/main.ts\nShow the literal token=example; do not modify it.";
+    const messageId = randomUUID();
+    const response = await send(client, id, { text: promptText }, messageId);
+    expect(response.status).toBe(200);
+    const raw = await response.text();
+    expect(JSON.parse(raw).result).toEqual({ disposition: "handled", clientMessageId: messageId,
+      extension: { version: 1, command: "prompts", ok: true, result: {
+        prompt: { name: "fixture", text: promptText }, bytes: Buffer.byteLength(JSON.stringify({ text: promptText })),
+        nested: { profile: "default", reason: expect.stringContaining("[redacted]") },
+      } } });
+    expect(raw).not.toMatch(/\/home\/local|argv-witness|token-witness|secret-witness/);
+    const rawPrompt = await client.post(path(id), { action: "prompt", message: "/prompts --json {}" });
+    expect(rawPrompt.status).toBe(200);
+    expect((await rawPrompt.json()).result.extension).toBeUndefined();
+    expect((await client.post(path(id), { action: "command", invocation: "/prompts" })).status).toBe(200);
+    const stream = await observed("fixture:ordinary-notice");
+    expect(stream).not.toMatch(/OMO_EXT_V1|raw-receipt-must-not-broadcast|fixture\/extension/);
+    expect(await assistantTexts(client, id)).toEqual([]);
+  });
+
+  test("distinguishes extension decline from RPC failure and malformed, ambiguous or unconfirmed receipts", async () => {
+    const client = await launch(false, true);
+    const id = await create(client);
+    await create(client);
+    const observed = await events(client);
+    const decline = await send(client, id, { scenario: "failed" });
+    expect(decline.status).toBe(200);
+    const body = await decline.text();
+    expect(JSON.parse(body).result.extension).toEqual({ version: 1, command: "prompts", ok: false,
+      error: { code: "confirmation_required", message: expect.stringContaining("Set confirm to true.") } });
+    expect(body).not.toMatch(/\/home\/local|secret-witness/);
+    for (const [scenario, status, code] of [
+      ["rpc-error", 409, "extension_dispatch_failed"], ["missing", 502, "extension_receipt_missing"],
+      ["other-session", 502, "extension_receipt_missing"], ["wrong-command", 502, "extension_receipt_invalid"],
+      ["bad-json", 502, "extension_receipt_invalid"], ["duplicate", 502, "extension_receipt_ambiguous"],
+      ["late", 502, "extension_receipt_missing"], ["not-handled", 502, "extension_not_handled"],
+      ["duplicate-prompt", 502, "extension_not_handled"], ["wrong-message-id", 502, "extension_not_handled"],
+      ["large", 502, "extension_receipt_too_large"], ["handler-error", 502, "extension_handler_failed"],
+      ["replaced", 409, "session_changed"],
+    ] as const) {
+      const response = await send(client, id, { scenario });
+      expect(response.status).toBe(status);
+      const raw = await response.text();
+      expect(JSON.parse(raw)).toMatchObject({ code });
+      expect(raw).not.toMatch(/\/home\/local|secret-witness|"extension"/);
+    }
+    expect(await assistantTexts(client, id)).toEqual([]);
+    const exact = await send(client, id, { scenario: "boundary" });
+    expect(exact.status).toBe(200);
+    expect(Buffer.byteLength(JSON.stringify((await exact.json()).result.extension))).toBe(65_536);
+    expect((await client.post(path(id), { action: "command", invocation: "/prompts" })).status).toBe(200);
+    const stream = await observed("fixture:ordinary-notice");
+    expect(stream).not.toMatch(/\/home\/local|extension_error/);
+    expect(stream).toContain('"message":"Hot-reloading"');
+    expect(stream).toContain('"message":"Hot-reloaded"');
+  });
+
+  test("rejects invalid and oversized input, missing registration, and offline sessions without fallback", async () => {
+    const client = await launch(false, true);
+    const id = await create(client);
+    const request = { action: "command", invocation: "/prompts", clientMessageId: randomUUID() };
+    for (const fields of [{ input: null }, { input: [] }, { input: "{}" }, { input: {}, arguments: "" }]) {
+      expect((await client.post(path(id), { ...request, ...fields })).status).toBe(400);
+    }
+    const text = "中".repeat(21_842); // 65,526 UTF-8 bytes plus 11 JSON bytes.
+    const oversized = await send(client, id, { text });
+    expect(oversized.status).toBe(413);
+    expect(await oversized.json()).toHaveProperty("code", "extension_input_too_large");
+    const exact = await send(client, id, { text: `${text.slice(1)}ab` });
+    expect(exact.status).toBe(200);
+    expect((await exact.json()).result.extension.result.bytes).toBe(65_536);
+    const absent = await launch();
+    const absentId = await create(absent);
+    const noInstall = await send(absent, absentId, {});
+    expect(noInstall.status).toBe(400);
+    expect(await noInstall.json()).toHaveProperty("code", "unknown_command");
+    const ordinary = await absent.post(path(absentId), { ...request, invocation: "/echo", input: {} });
+    expect(ordinary.status).toBe(400);
+    expect(await ordinary.json()).toHaveProperty("code", "extension_unavailable");
+    expect(await assistantTexts(absent, absentId)).toEqual([]);
+    const observed = await events(client);
+    await client.post(path(id), { action: "prompt", message: "/fixture-stop" });
+    await observed('"type":"engine","engine":{"online":false');
+    const offline = await send(client, id, {});
+    expect(offline.status).toBe(409);
+    expect(await offline.json()).toHaveProperty("code", "session_not_open");
+  });
+
+  test("reserves the same binding against raw and concurrent dispatch in both directions", async () => {
+    const client = await launch(false, true);
+    const id = await create(client);
+    const second = await create(client);
+    const observed = await events(client);
+    const active = send(client, id, { scenario: "hold" });
+    await observed("fixture:machine-running");
+    for (const action of [{ action: "prompt", message: "/prompts --json {}" },
+      { action: "command", invocation: "/prompts" }, { action: "close" }, { action: "resume" }]) {
+      expect((await client.post(path(id), action)).status).toBe(409);
+    }
+    expect((await send(client, id, {})).status).toBe(409);
+    expect((await send(client, second, {})).status).toBe(200);
+    await fetch(`${client.origin}/api/sessions/${id}/details`);
+    expect((await active).status).toBe(200);
+    const raw = client.post(path(id), { action: "prompt", message: "/prompts hold" });
+    await observed("fixture:raw-running");
+    expect((await send(client, id, {})).status).toBe(409);
+    await fetch(`${client.origin}/api/sessions/${id}/details`);
+    expect((await raw).status).toBe(200);
+    expect((await send(client, id, {})).status).toBe(200);
   });
 });
 

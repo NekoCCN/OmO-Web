@@ -19,9 +19,9 @@ In an interactive terminal, `omo-web` opens a keyboard-driven launcher. Use ↑/
 
 For a local proxy or tunnel that handles HTTPS, keep the default upstream `http://127.0.0.1:4317`, preserve the original `Host`, and set the exact public origin (for example `https://web.example.com`) in **Proxy origin** or `OMO_WEB_PROXY_ORIGIN`.
 
-Once running, open the browser or stop the service from the same screen. For scripts or logging, `omo-web serve` uses environment variables only.
+**Start web** runs Web in the foreground. Open the browser or stop that instance from the same screen; quitting the launcher stops it too. For scripts or logging, `omo-web serve` uses environment variables only.
 
-On Linux and Windows, `omo-web service register` starts a background user service that uses the saved TUI access settings. It starts on sign-in and retries failures within the platform's restart limit. Use `omo-web service status`, `stop`, `start`, `restart`, or `unregister` to manage it. After updating the package in place, restart the service; on Windows, stop it before updating and start it afterward. See the [user service guide](https://github.com/NekoCCN/OmO-Web/blob/main/docs/service.md).
+On Linux and Windows, open **Background service** to check status, register and start, start, restart, stop, or unregister. Registration uses the launch directory and environment (not temporary TUI directory edits), plus your saved access settings. Stop an existing listener on the same address and port before registering. Quitting the launcher does not stop the background service. You can also manage it with `omo-web service`. After updating the package in place, restart the service; on Windows, stop it before updating and start it afterward. See the [user service guide](https://github.com/NekoCCN/OmO-Web/blob/main/docs/service.md).
 
 OmO Web is licensed under MIT. The package includes the original notices for its third-party assets.
 

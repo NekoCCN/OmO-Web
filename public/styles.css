@@ -281,6 +281,8 @@ a { text-underline-offset: .18em; }
 
 button, input, textarea, select { font: inherit; color: inherit; }
 button, select { cursor: pointer; }
+/* Use the controls' own rounded states in place of Chromium's tap overlay. */
+:root { -webkit-tap-highlight-color: transparent; }
 .button, select, input:not([type="checkbox"], [type="radio"], [type="file"]), textarea {
   min-height: var(--control);
   max-width: 100%;
@@ -301,9 +303,11 @@ button, select { cursor: pointer; }
   border-radius: var(--pill);
 }
 .button:hover:not(:disabled), .button:active:not(:disabled) { background: var(--hover); color: var(--ink); }
+.button:active:not(:disabled) { background: var(--selection-surface); }
 .button--quiet { background: transparent; border-color: transparent; color: var(--muted); }
 .button--primary, .button--primary:hover:not(:disabled) { background: var(--accent-bg); color: var(--accent-on); border-color: var(--accent-bg); }
-.button--primary:is(:hover, :active):not(:disabled) { background: color-mix(in srgb, var(--accent-bg), var(--accent-on) 10%); }
+.button--primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-bg), var(--accent-on) 10%); }
+.button--primary:active:not(:disabled) { background: color-mix(in srgb, var(--accent-bg), var(--accent-on) 20%); }
 .button--danger { color: var(--error); }
 .button--danger:hover:not(:disabled) { background: var(--error-tint); color: var(--error); }
 :disabled { cursor: not-allowed; opacity: .58; }
@@ -316,6 +320,7 @@ svg { width: var(--s4); height: var(--s4); flex: none; }
 details { min-width: 0; }
 summary { display: list-item; align-content: center; min-height: var(--control); padding: var(--s1) var(--s3); cursor: pointer; color: var(--muted); border-radius: var(--r1); overflow-wrap: anywhere; }
 summary:hover { background: var(--hover); color: var(--ink); }
+summary:active { background: var(--selection-surface); color: var(--ink); }
 pre {
   max-height: var(--code-height);
   max-width: 100%;
@@ -478,7 +483,6 @@ legend { padding-inline: var(--s1); font-size: var(--small); color: var(--muted)
   padding-block: var(--s1);
   color: var(--ink);
   font-size: var(--small);
-  border-radius: inherit;
 }
 .tool-summary::-webkit-details-marker { display: none; }
 .tool-chevron {
@@ -647,9 +651,10 @@ legend { padding-inline: var(--s1); font-size: var(--small); color: var(--muted)
 .attachments { display: flex; flex-wrap: wrap; gap: var(--s2); padding: var(--s2) var(--s3) 0; max-block-size: min(22dvh, 9rem); overflow: auto; }
 .attachment { display: inline-flex; min-inline-size: 0; max-inline-size: min(100%, 17rem); align-items: center; gap: var(--s2); padding-inline-start: var(--s2); background: var(--rail); border: var(--stroke) solid var(--line); border-radius: var(--r2); }
 .attachment img { width: 2rem; height: 2rem; object-fit: cover; border-radius: var(--r1); }
-.attachment-file { flex: none; padding: var(--s1); color: var(--accent); background: var(--accent-tint); border-radius: var(--r1); font-size: var(--small); }
-.attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--small); }
-.attachment button { flex: none; inline-size: 44px; block-size: 44px; min-inline-size: 44px; padding: 0; font-size: 1.2rem; }
+#attach { font-size: var(--small); }
+.attachment-file { flex: none; padding: var(--s1); color: var(--accent); background: var(--accent-tint); border-radius: var(--r1); font-size: var(--caption); }
+.attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--caption); }
+.attachment button { flex: none; inline-size: 44px; block-size: 44px; min-inline-size: 44px; padding: 0; font-size: var(--body); }
 .details-list { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); column-gap: var(--s4); row-gap: var(--s1); overflow-wrap: anywhere; }
 .details-list dt { color: var(--muted); }
 .subpanel { border-block-start: var(--stroke) solid var(--line); padding-block-start: var(--s3); }
@@ -657,6 +662,50 @@ legend { padding-inline: var(--s1); font-size: var(--small); color: var(--muted)
 .command-list { display: grid; gap: var(--s3); list-style: none; padding: var(--s2) var(--s3); }
 .command-list li { justify-items: start; }
 .command-list .button { overflow-wrap: anywhere; text-align: start; }
+#command-candidates { gap: var(--s3); }
+#command-management { display: grid; gap: var(--s2); padding: var(--s3); background: var(--inset); border-radius: var(--r2); }
+#command-management h3 { color: var(--ink); font-size: var(--small); }
+#command-management-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: var(--s2); list-style: none; }
+.command-management-entry { inline-size: 100%; block-size: 100%; min-block-size: var(--touch); justify-content: start; text-align: start; white-space: normal; }
+.command-list .command-extension-entry, .extension-invocation { color: var(--accent); background: var(--accent-tint); }
+.extension-toolbar { padding-block-end: var(--s2); border-block-end: var(--stroke) solid var(--line); }
+.extension-invocation { padding: var(--s1) var(--s2); border-radius: var(--r1); font-size: var(--small); }
+.extension-settings > .button {
+  min-block-size: var(--touch); justify-content: start; text-align: start; white-space: normal;
+}
+.extension-settings > .button[aria-expanded="true"] { color: var(--accent); background: var(--accent-tint); }
+.extension-inline-slot:empty { display: none; }
+.extension-inline-slot > #extension-panel {
+  min-inline-size: 0; gap: var(--s3); padding: var(--s3);
+  border: var(--stroke) solid var(--line); border-radius: var(--r2); background: var(--field-surface);
+}
+#extension-fields { padding: var(--s3); background: var(--rail); border-radius: var(--r2); }
+#extension-fields textarea { resize: vertical; max-block-size: var(--code-height); }
+#extension-boundary, #extension-status { white-space: pre-wrap; }
+.extension-feedback:has(> :not([hidden])) { display: grid; gap: var(--s2); }
+.extension-feedback:not(:has(> :not([hidden]))) { display: none; }
+.extension-feedback:has(#extension-status[data-state="confirm"]) {
+  padding: var(--s3); border-radius: var(--r2); background: var(--warning-tint);
+}
+#extension-status[data-state="confirm"] { padding: 0; color: var(--warning); background: transparent; }
+#extension-status:is([data-state="restart-required"], [data-state="offline"]) { color: var(--warning); background: var(--warning-tint); }
+#extension-status[data-state="failure"] { color: var(--error); background: var(--error-tint); }
+#extension-status[data-state="success"] { color: var(--success); background: var(--success-tint); }
+#extension-status[data-state="pending"] { color: var(--accent); background: var(--accent-tint); }
+#extension-result .plain, .extension-facts dd { white-space: pre-wrap; }
+.extension-facts { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); padding-block: var(--s1); }
+.extension-data-group, .extension-model { padding: var(--s2) var(--s3); border-block-start: var(--stroke) solid var(--line); }
+.extension-data-group + .extension-data-group { margin-block-start: var(--s1); }
+.extension-launch { display: block; }
+.extension-backend { min-inline-size: 0; border: var(--stroke) solid var(--line); border-radius: var(--r2); background: var(--field-surface); }
+.extension-backend-header { padding: var(--s2) var(--s3); background: var(--inset); border-radius: var(--r2) var(--r2) 0 0; }
+.extension-reasoning { padding-inline: var(--s3); padding-block: var(--s1); }
+.extension-ref { align-items: center; justify-content: space-between; }
+.extension-ref code { min-inline-size: 0; color: var(--accent); }
+.extension-exact { font-family: var(--mono); }
+.extension-catalogue > .button { justify-self: start; }
+#extension-result pre { white-space: pre-wrap; }
+#extension-result pre code { overflow-wrap: anywhere; }
 .tree { padding-inline-start: var(--s3); }
 .tree li::marker { color: var(--muted); }
 .tree .button { text-align: start; overflow-wrap: anywhere; max-width: 100%; }

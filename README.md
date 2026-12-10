@@ -28,7 +28,7 @@ Prefer source or a runtime archive? See [Install, upgrade, and release](docs/ins
 
 ## The workflow
 
-1. Run `omo-web`, pick a working directory, check **Access settings**, and start the service.
+1. Run `omo-web`, pick a working directory, check **Access settings**, and select **Start web**. On Linux and Windows, **Background service** manages a separate instance that can run after you close the launcher.
 2. Open the printed address and choose **Open session**: pick the session's working directory, then its CLI record, then **Continue in Web**. If that session is still open in its terminal, quit it there first. For a fresh start, choose **New session** instead.
 3. To hand back to the terminal, finish the turn and any pending questions, then choose Session management → **Go to CLI** and run the printed command.
 
@@ -81,6 +81,7 @@ Private input stays in the local CLI and is never sent through the browser.
 - **Todos and subagents**: see the current todo, inspect the dependency graph, or open a subagent’s Markdown output in the floating reader.
 - **Appearance**: five palettes, each with light and dark variants. Open **Appearance and language** to choose one.
 - **Session sidebar**: context, cache hit rates, tokens and cost, session tree, project rules, and memory counts. The Capabilities tab lists commands, extensions, and MCP servers.
+- **Extra OmO Extension**: [manage prompts, routes and ACP models in Web](docs/extra-omo-extension.md).
 
 ## Shortcuts
 

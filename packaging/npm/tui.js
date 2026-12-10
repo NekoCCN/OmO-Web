@@ -1,20 +1,25 @@
 // allow: SIZE_OK — The npm package ships this indivisible terminal session as one module.
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
+import { createServer } from "node:net";
 import { delimiter, join, resolve } from "node:path";
 import { emitKeypressEvents } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { parseProxyOrigin, passwordPattern, recommendedPasswordLength } from "./access-policy.js";
 import { loadLauncherSettings } from "./launcher-settings.js";
 import { generateCertificate } from "./launcher-tls.js";
 import { interfaceAddresses, isRemoteAddress, loopbackAddress, wildcardAddress } from "./listen-address.js";
 import { cliTr } from "./locale.js";
+import { nativeLaunchEnv } from "./native-launcher.js";
 
 const CSI = "\x1b[";
 const HOME_CLEAR = `${CSI}H${CSI}2J`;
 const SHOW_CURSOR = `${CSI}?25h`;
 const HIDE_CURSOR = `${CSI}?25l`;
 const MAX_RECEIPT = 4096;
+const SERVICE_RECEIPT = 512;
+const serviceCli = fileURLToPath(new URL("./omo-web.js", import.meta.url));
 const CONFIG_PREFIX = "OmO Web config: ";
 const WARNING_PREFIX = "OmO Web warning: ";
 const START_MS = 30_000;
@@ -23,6 +28,7 @@ const REMOTE_WARNING = cliTr("警告：无密码保护", "Warning: No password p
 const REMOTE_RISK = cliTr("能连上的人可访问 OmO 和工作目录。",
   "Anyone who connects can access OmO and your working directories.");
 const windows = process.platform === "win32";
+const managedServices = windows || process.platform === "linux";
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const controls = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 const safeText = value => value.replace(controls, " ");
@@ -110,6 +116,45 @@ function receiveListener(stream, onUrl) {
   });
 }
 
+function runServiceCli(action, cwd) {
+  // Use this installation's entry point, not an npm shim or a launcher on PATH.
+  const child = spawn(process.execPath, [serviceCli, "service", action], {
+    cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
+  });
+  function receipt(stream) {
+    let text = "";
+    stream.setEncoding("utf8");
+    stream.on("data", chunk => { text += chunk.slice(0, SERVICE_RECEIPT - text.length); });
+    return () => safeText(stripVTControlCharacters(text).trim()).replace(/\s+/gu, " ");
+  }
+  const stdout = receipt(child.stdout);
+  const stderr = receipt(child.stderr);
+  return new Promise((done, fail) => {
+    child.once("error", fail);
+    child.once("close", (code, signal) => {
+      if (code === 0) done(stdout());
+      else fail(new Error(stderr().replace(/^omo-web service:\s*/u, "") || stdout() ||
+        cliTr(`服务命令已退出 (${signal ?? code})。`, `Service command exited (${signal ?? code}).`)));
+    });
+  });
+}
+
+function checkRegistrationPort(host, port) {
+  // Register starts the service immediately. Probe the configured endpoint, not
+  // another process's identity, and never stop whatever is using that port.
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(cliTr("端口必须是 0–65535 的整数。", "Expected a port from 0 to 65535."));
+  }
+  if (port === 0) return;
+  return new Promise((done, fail) => {
+    const probe = createServer();
+    probe.once("error", error => fail(error.code === "EADDRINUSE"
+      ? new Error(cliTr(`端口 ${port} 已被占用。请先停止现有监听。`, `Port ${port} is already in use. Stop the existing listener first.`))
+      : error));
+    probe.listen({ host, port, exclusive: true }, () => probe.close(done));
+  });
+}
+
 // Windows signals sent through Node terminate only the direct child.
 // Stop the owned server process tree so a native engine cannot outlive it.
 export function stopWindowsServer(child) {
@@ -154,6 +199,8 @@ export async function startTui({ entry, version }) {
   let workspaces;
   let draft;
   let saving;
+  let serviceOperation;
+  let serviceState = "";
   let networks = [];
   let pasting = false;
   let selected = 0;
@@ -175,11 +222,26 @@ export async function startTui({ entry, version }) {
   };
   const directoriesLabel = cliTr("工作目录", "Working directories");
   const quitAction = [cliTr("退出", "Quit"), () => quit(0)];
-  const stopAction = [cliTr("停止服务", "Stop web"), stopWeb];
+  const stopAction = [cliTr("停止 Web", "Stop web"), stopWeb];
   const backAction = [cliTr("返回", "Back"), () => go("idle")];
   const menus = {
-    idle: [[cliTr("启动服务", "Start web"), requestStart], [directoriesLabel, editWorkspaces],
-      [cliTr("访问设置", "Access settings"), () => go("settings")], quitAction],
+    idle: [[cliTr("启动 Web", "Start web"), requestStart], [directoriesLabel, editWorkspaces],
+      [cliTr("访问设置", "Access settings"), () => go("settings")],
+      [cliTr("后台服务", "Background service"), openServices], quitAction],
+    services: managedServices ? [
+      [cliTr("状态", "Status"), () => manageService("status")],
+      [cliTr("注册并启动", "Register and start"), () => manageService("register")],
+      [cliTr("启动", "Start"), () => manageService("start")],
+      [cliTr("重启", "Restart"), () => manageService("restart")],
+      [cliTr("停止", "Stop"), () => manageService("stop")],
+      [cliTr("注销", "Unregister"), () => go("removeService")],
+      backAction,
+    ] : [backAction],
+    removeService: [[cliTr("返回", "Back"), backFromServiceRemoval],
+      [cliTr("确认注销", "Confirm removal"), () => {
+        backFromServiceRemoval();
+        manageService("unregister");
+      }]],
     confirming: [
       [cliTr("返回", "Back"), backFromConfirmation],
       [cliTr("仅本次无密码启动", "Start once without a password"), () => startWeb(true)],
@@ -193,6 +255,8 @@ export async function startTui({ entry, version }) {
       : stopped ? cliTr("已停止", "Stopped") : cliTr("待机", "Idle"), "36"],
     settings: [() => cliTr("访问设置", "Access settings"), "36;1"],
     networks: [() => cliTr("监听地址", "Listen address"), "36;1"],
+    services: [() => cliTr("后台服务", "Background service"), "36;1"],
+    removeService: [() => cliTr("注销后台服务？", "Unregister background service?"), "33;1"],
     confirming: [() => cliTr("确认远程访问", "Confirm remote access"), "33;1"],
     starting: [() => cliTr("启动中", "Starting"), "33;1"],
     ready: [() => cliTr("监听中", "Listening"), "32;1"],
@@ -209,6 +273,7 @@ export async function startTui({ entry, version }) {
   const riskLines = width => [cliTr(`${proxyOrigin() || address()} 无密码访问`, `${proxyOrigin() || address()} without a password`), REMOTE_RISK]
     .flatMap(line => fold(line, width));
   const confirmationFits = ({ width, height }) => width >= 32 && riskLines(width).length + 2 <= height;
+  const removalText = cliTr("停止服务并移除注册；保留用户数据。", "Stops the service and removes its registration; keeps your data.");
   function activeMenu(dimensions) {
     if (phase === "settings") return [
       [cliTr(`监听地址：${address()}`, `Listen address: ${address()}`), () => {
@@ -229,7 +294,11 @@ export async function startTui({ entry, version }) {
         [`${cidr ?? ip} — ${name}`, () => chooseAddress(ip)]),
       [cliTr("返回", "Back"), () => go("settings")],
     ];
-    return phase === "confirming" && !confirmationFits(dimensions) ? menus.confirming.slice(0, 1) : menus[phase];
+    if (phase === "confirming" && !confirmationFits(dimensions)) return menus.confirming.slice(0, 1);
+    if (phase === "removeService" && (dimensions.width < 24 || fold(removalText, dimensions.width).length + 4 > dimensions.height)) {
+      return menus.removeService.slice(0, 1);
+    }
+    return menus[phase];
   }
 
   function render() {
@@ -279,6 +348,14 @@ export async function startTui({ entry, version }) {
         ...fold(menu.length > 1
           ? cliTr("↑/↓ 移动 / Enter 选择 / Esc 返回", "Up/Down move / Enter select / Esc back")
           : cliTr("请放大终端以查看风险提示。", "Enlarge the terminal to review the risk."), width)];
+    } else if (phase === "services" || phase === "removeService") {
+      const detail = phase === "removeService"
+        ? fold(menu.length > 1 ? removalText : cliTr("请放大终端以确认注销。", "Enlarge the terminal to confirm removal."), width)
+        : [...message, ...fold(serviceState, width).filter(Boolean).slice(0, 3)];
+      const slots = Math.max(1, height - header.length - detail.length);
+      const first = Math.max(0, Math.min(focus - Math.floor(slots / 2), actions.length - slots));
+      lines = height <= header.length ? [actions[focus]]
+        : [...header, ...actions.slice(first, first + slots), ...detail];
     } else if (phase === "settings" || phase === "networks") {
       const hint = phase === "networks" ? cliTr("选择监听网卡，不会修改防火墙规则。", "Select a listen interface; firewall rules are unchanged.")
         : cliTr("Enter 修改 · 保存后下次启动生效 · Esc 返回", "Enter to edit · Applies on the next start · Esc back");
@@ -346,6 +423,52 @@ export async function startTui({ entry, version }) {
     phase = next;
     selected = 0;
     notice = "";
+  }
+
+  function openServices() {
+    go("services");
+    if (managedServices) manageService("status");
+    else serviceState = cliTr("仅 Linux 和 Windows 支持后台服务。", "Managed services are supported on Linux and Windows only.");
+  }
+
+  function backFromServiceRemoval() {
+    go("services");
+    selected = menus.services.length - 2;
+  }
+
+  function manageService(action) {
+    if (serviceOperation || server) return;
+    serviceState = "";
+    notice = cliTr("正在执行…", "Working…");
+    serviceOperation = (async () => {
+      if (action === "register") {
+        if (settings.warning) throw new Error(settings.warning);
+        if (unprotected() && !optedIn()) throw new Error(cliTr(
+          "请先设置远程访问密码，再注册后台服务。", "Set a password for remote access before registering."));
+        await checkRegistrationPort(address(), Number(env.OMO_WEB_PORT ?? "4317"));
+      }
+      let succeeded = false;
+      try {
+        const result = await runServiceCli(action, cwd);
+        succeeded = true;
+        notice = action === "status" ? "" : result;
+        if (action === "status") serviceState = result;
+        if (action === "unregister") serviceState = cliTr("未注册。", "Not registered.");
+      } catch (error) {
+        notice = error.message;
+      }
+      // A failed command can still have changed the registration or state.
+      if (action !== "status" && !(succeeded && action === "unregister") && exitCode === undefined) {
+        try { serviceState = await runServiceCli("status", cwd); }
+        catch (error) {
+          serviceState = cliTr(`无法查询状态：${error.message}`, `Status unavailable: ${error.message}`);
+        }
+      }
+    })().catch(error => { notice = error.message; }).finally(() => {
+      serviceOperation = undefined;
+      if (exitCode !== undefined) settle(exitCode);
+      else redraw();
+    });
   }
 
   function runSetting(action) {
@@ -526,16 +649,23 @@ export async function startTui({ entry, version }) {
   }
 
   function startWeb(confirmed = false) {
+    let serverEnv;
+    try {
+      serverEnv = nativeLaunchEnv({
+        ...env,
+        ...(workspaces === undefined ? {} : { OMO_WEB_WORKSPACES: workspaces }),
+        ...(confirmed ? { OMO_WEB_ALLOW_UNAUTHENTICATED: "1" } : {}),
+      });
+    } catch (error) {
+      go("idle");
+      notice = error.message;
+      return;
+    }
     phase = "starting";
     selected = 0;
     notice = "";
     startupWarning = "";
     redraw();
-    const serverEnv = {
-      ...env,
-      ...(workspaces === undefined ? {} : { OMO_WEB_WORKSPACES: workspaces }),
-      ...(confirmed ? { OMO_WEB_ALLOW_UNAUTHENTICATED: "1" } : {}),
-    };
     const child = spawn("bun", ["--no-env-file", entry], {
       env: serverEnv, stdio: ["ignore", "pipe", "pipe"], detached: !windows, windowsHide: true,
     });
@@ -559,6 +689,9 @@ export async function startTui({ entry, version }) {
       if ((phase === "starting" || phase === "ready") && line.startsWith(WARNING_PREFIX)) {
         startupWarning = safeText(stripVTControlCharacters(line.slice(WARNING_PREFIX.length))).trim();
         redraw();
+      }
+      if (phase === "starting" && /^\s*code:\s*["']EADDRINUSE["']/u.test(line)) {
+        errorMessage = cliTr("端口已被占用。请先停止现有监听。", "Port is already in use. Stop the existing listener first.");
       }
       if (phase !== "starting" || configMessage || !line.startsWith(CONFIG_PREFIX)) return;
       configMessage = safeText(stripVTControlCharacters(line.slice(CONFIG_PREFIX.length))).trim();
@@ -638,20 +771,26 @@ export async function startTui({ entry, version }) {
     if (exitCode !== undefined) return;
     exitCode = code;
     if (server) stopWeb();
-    else if (!saving) settle(code);
+    else if (!saving && !serviceOperation) settle(code);
   }
 
   function onKey(text, key) {
     if (exitCode !== undefined || !key) return;
     if (key.ctrl && key.name === "c") return quit(130);
-    if (saving) return;
     if (key.name === "paste-start" || key.name === "paste-end") {
       pasting = key.name === "paste-start";
       return;
     }
+    if (serviceOperation) {
+      if (!pasting && key.name === "q") quit(0);
+      return;
+    }
+    if (saving) return;
     if (draft) editKey(text, key);
     else if (pasting) return;
     else if (key.name === "escape" && phase === "confirming") backFromConfirmation();
+    else if (key.name === "escape" && phase === "removeService") backFromServiceRemoval();
+    else if (key.name === "escape" && phase === "services") go("idle");
     else if (key.name === "escape" && (phase === "settings" || phase === "networks")) go(phase === "settings" ? "idle" : "settings");
     else if (key.name === "q" || key.name === "escape") return quit(0);
     else {

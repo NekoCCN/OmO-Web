@@ -25,11 +25,13 @@ test.skipIf(!node)("a managed launch reloads the TUI file from the same profile 
   const runLog = join(root, "receipt");
   const entry = join(root, "server.js");
   const service = new URL("../packaging/npm/service.js", import.meta.url).href;
+  const manifest = join(cwd, "ACP manifest.json");
   const env = { ...process.env, OMO_WEB_DATA: data, OMO_WEB_HOST: "0.0.0.0", OMO_WEB_ORIGIN: "https://old.invalid",
-    OMO_WEB_PASSWORD_FILE: join(root, "old-password"), OMO_WEB_PORT: "4317" };
+    OMO_WEB_PASSWORD_FILE: join(root, "old-password"), OMO_WEB_PORT: "4317", OMO_EXTERNAL_SUBAGENTS_MANIFEST: "ACP manifest.json" };
   const source = `import { serviceCommand } from ${JSON.stringify(service)};
     import { snapshotService } from ${JSON.stringify(service)};
     const payload = await snapshotService();
+    delete process.env.OMO_EXTERNAL_SUBAGENTS_MANIFEST;
     process.exitCode = await serviceCommand(['run', payload], { cli: ${JSON.stringify(cli)}, entry: ${JSON.stringify(entry)}, fromScheduler: false });`;
   try {
     await Promise.all([mkdir(dirname(config), { recursive: true, mode: 0o700 }), mkdir(cwd)]);
@@ -37,11 +39,12 @@ test.skipIf(!node)("a managed launch reloads the TUI file from the same profile 
       await writeFile(config, JSON.stringify({ OMO_WEB_HOST: host, OMO_WEB_PASSWORD_FILE: null, httpsEnabled: "0" }), { mode: 0o600 });
       await writeFile(entry, `import {writeFileSync} from 'node:fs';
         writeFileSync(${JSON.stringify(runLog)}, JSON.stringify({revision:${JSON.stringify(revision)}, cwd:process.cwd(), host:process.env.OMO_WEB_HOST,
-        origin:process.env.OMO_WEB_ORIGIN??null,password:process.env.OMO_WEB_PASSWORD_FILE??null, data:process.env.OMO_WEB_DATA}));`);
+        origin:process.env.OMO_WEB_ORIGIN??null,password:process.env.OMO_WEB_PASSWORD_FILE??null, data:process.env.OMO_WEB_DATA,
+        manifest: process.env.OMO_EXTERNAL_SUBAGENTS_MANIFEST}));`);
       const proc = Bun.spawn([node, "--input-type=module", "-e", source], { cwd, env, stdout: "ignore", stderr: "pipe", timeout: 12_000 });
       const [code, error] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
       expect(code, error).toBe(0);
-      expect(JSON.parse(await readFile(runLog, "utf8"))).toEqual({ revision, cwd, host, origin: null, password: null, data });
+      expect(JSON.parse(await readFile(runLog, "utf8"))).toEqual({ revision, cwd, host, origin: null, password: null, data, manifest });
     }
   } finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -73,6 +76,30 @@ test("Windows task arguments retain spaces, quote marks, and a trailing backslas
   const name = "omo-web-0000000000000000";
   expect(servicePipe(name, Buffer.from("first"))).toMatch(/^\\\\\.\\pipe\\omo-web-0000000000000000-[0-9a-f]{32}$/u);
   expect(servicePipe(name, Buffer.from("first"))).not.toBe(servicePipe(name, Buffer.from("second")));
+});
+
+test.skipIf(!node)("Windows Native npm fallback accepts Path from copied launcher settings and prefers an executable", async () => {
+  if (!node) throw new Error("Node is required");
+  const root = await mkdtemp(join(tmpdir(), "ow-native-"));
+  const script = join(root, "node_modules", "omo-ai", "bin", "omo.js");
+  const helper = new URL("../packaging/npm/native-launcher.js", import.meta.url).href;
+  const source = `import { writeFileSync } from 'node:fs';
+    import { nativeLaunchEnv } from ${JSON.stringify(helper)};
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const env = { Path: ${JSON.stringify(`"${root}"`)} };
+    const shim = nativeLaunchEnv(env).OMO_WEB_NATIVE_SCRIPT;
+    writeFileSync(${JSON.stringify(join(root, "omo.exe"))}, '');
+    console.log(JSON.stringify([shim, nativeLaunchEnv(env).OMO_WEB_NATIVE_SCRIPT]));`;
+  try {
+    await mkdir(dirname(script), { recursive: true });
+    await writeFile(script, "");
+    const proc = Bun.spawn([node, "--input-type=module", "-e", source], { env: process.env, stdout: "pipe", stderr: "pipe", timeout: 3000 });
+    const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    expect(code, stderr).toBe(0);
+    expect(JSON.parse(stdout)).toEqual([script, null]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test.skipIf(process.platform !== "win32" || process.env.OMO_WEB_TEST_WINDOWS_SERVICE !== "1")(
@@ -119,7 +146,7 @@ test.skipIf(process.platform !== "win32" || process.env.OMO_WEB_TEST_WINDOWS_SER
       await Promise.all([bin, dist, dirname(config)].map(path => mkdir(path, { recursive: true })));
       await writeFile(join(bin, "..", "package.json"), JSON.stringify({ type: "module", version: "0.0.0" }));
       await Promise.all(["omo-web.js", "launcher-settings.js", "tui.js", "launcher-tls.js", "locale.js", "windows-password.js",
-        "listen-address.js", "access-policy.js", "service.js", "service-linux.js", "service-windows.js"]
+        "listen-address.js", "access-policy.js", "native-launcher.js", "service.js", "service-linux.js", "service-windows.js"]
         .map(file => copyFile(join(dirname(cli), file), join(bin, file))));
       await update("first");
       registered = true;

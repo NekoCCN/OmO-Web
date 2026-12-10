@@ -57,8 +57,9 @@ export const actions = z.discriminatedUnion("action", [
     action: z.literal("command"),
     invocation: z.string().min(2).max(80).refine(value => /^[/$][A-Za-z0-9_\-:]+$/.test(value)),
     arguments: z.string().max(2000).refine(value => noControlChars(value)).optional(),
+    input: object.optional(),
     clientMessageId: z.uuid().optional(),
-  }),
+  }).refine(value => value.input === undefined || value.arguments === undefined),
   z.strictObject({ action: z.literal("abort") }),
   z.strictObject({ action: z.literal("rename"), name: z.string().trim().min(1).max(120) }),
   z.strictObject({ action: z.literal("archive"), enabled: z.boolean() }),
@@ -318,6 +319,11 @@ export function shellSnapshot(value: unknown): ShellSnapshot | undefined {
 // cache so a chatty Native can never grow it without bound; oldest drop.
 export const TERMINAL_LOG_LIMIT = 64;
 
+export function machineNotice(value: WireObject): value is WireObject & { message: string } {
+  return value.type === "extension_ui_request" && value.method === "notify" &&
+    typeof value.message === "string" && value.message.startsWith("OMO_EXT_");
+}
+
 export function browserEvent(value: WireObject): WireObject | undefined {
   switch (value.type) {
     case "message_start":
@@ -335,10 +341,12 @@ export function browserEvent(value: WireObject): WireObject | undefined {
     }
     case "extension_ui_request": {
       if (value.method === "notify") {
+        if (machineNotice(value)) return;
         if (value.secret === true || value.private === true || value.privateInput ||
           typeof value.message !== "string" || !value.message.trim()) return;
         const notifyType = value.notifyType === "warning" || value.notifyType === "error" ? value.notifyType : "info";
-        return { type: value.type, method: "notify", message: value.message.slice(0, 2000), notifyType };
+        const reload = /^(Hot-reloading|Hot-reloaded):/u.exec(value.message);
+        return { type: value.type, method: "notify", message: reload?.[1] ?? value.message.slice(0, 2000), notifyType };
       }
       return dialog(value);
     }

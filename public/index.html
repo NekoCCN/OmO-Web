@@ -99,6 +99,9 @@
             <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#follow"/></svg><span data-en="Follow">跟随</span>
           </button>
         </div>
+        <button type="button" class="button" id="prompt-library-button" aria-haspopup="dialog" aria-controls="prompt-library-dialog" hidden>
+          <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#tasks"/></svg><span data-en="Prompt library">提示词库</span>
+        </button>
       </div>
       <div class="session-rail">
         <nav class="sessions" aria-label="已打开的会话" data-en-aria-label="Opened sessions"><div id="session-list"></div><p id="list-empty" class="muted small" data-en="Loading sessions…">正在读取会话…</p></nav>
@@ -324,8 +327,10 @@
             </div>
             <div class="row compose-discovery">
               <div class="notice-receipts" id="notice-receipts"></div>
+              <button type="button" class="button" id="command-picker" aria-haspopup="dialog" aria-controls="command-dialog">
+                <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><use href="/icons.svg#command"/></svg><span data-en="Commands">命令</span>
+              </button>
               <button type="button" class="button button--quiet" id="command-mode" aria-pressed="false" data-en="Command mode">命令模式</button>
-              <button type="button" class="button" id="command-picker" aria-haspopup="dialog" data-en="Find commands" hidden>查找命令</button>
               <div id="compact-preferences-slot"></div>
             </div>
           </div>
@@ -399,7 +404,16 @@
         </div>
         <div id="details-native-activity">
           <div id="runtime-background" class="runtime-panel stack" role="tabpanel" aria-labelledby="runtime-open-background" tabindex="0" hidden></div>
-          <div id="runtime-subagent" class="runtime-panel stack" role="tabpanel" aria-labelledby="runtime-open-subagents" tabindex="0" hidden></div>
+          <div id="runtime-subagent" class="runtime-panel stack" role="tabpanel" aria-labelledby="runtime-open-subagents" tabindex="0" hidden>
+            <div id="subagent-extra" class="stack stack--tight" hidden>
+              <div class="row extension-settings">
+                <button type="button" class="button" id="subagent-route-settings" aria-controls="extension-panel" aria-expanded="false" data-en="Subagent routes" hidden>子代理路由</button>
+                <button type="button" class="button" id="acp-settings" aria-controls="extension-panel" aria-expanded="false" data-en="ACP models and backends" hidden>ACP 模型与后端</button>
+              </div>
+              <div id="subagent-extension-slot" class="extension-inline-slot"></div>
+            </div>
+            <div id="runtime-subagent-runs" class="runtime-panel stack"></div>
+          </div>
           <div id="runtime-dag" class="runtime-panel stack" role="tabpanel" aria-labelledby="runtime-open-dag" tabindex="0" hidden>
             <div id="runtime-dag-current" class="runtime-panel stack"></div>
             <details id="runtime-dag-history" class="metric-breakdown">
@@ -502,6 +516,18 @@
       </section>
       <hr class="rule">
       <div id="manage-body" class="stack"></div>
+      <section class="subpanel stack stack--tight" aria-labelledby="manage-run-settings">
+        <h3 id="manage-run-settings" data-key="run-settings" tabindex="-1" data-en="Run settings">运行设置</h3>
+        <div id="manage-runtime-flags" class="row" hidden></div>
+        <div id="session-extra" class="stack stack--tight" hidden>
+          <div class="row extension-settings">
+            <button type="button" class="button" id="session-mode-settings" aria-controls="extension-panel" aria-expanded="false" data-en="Session mode" hidden>会话模式</button>
+            <button type="button" class="button" id="auto-compaction-settings" aria-controls="extension-panel" aria-expanded="false" data-en="Auto-compaction threshold" hidden>自动压缩阈值</button>
+          </div>
+          <div id="session-extension-slot" class="extension-inline-slot"></div>
+        </div>
+        <div id="manage-compact-slot"></div>
+      </section>
       <p id="manage-error" class="notice error small" role="alert" hidden></p>
     </div>
   </dialog>
@@ -656,13 +682,22 @@
       </div>
     </dialog>
   </dialog>
+  <dialog id="prompt-library-dialog" aria-labelledby="prompt-library-title">
+    <div class="stack">
+      <header class="row row--between">
+        <h2 id="prompt-library-title" data-en="Prompt library">提示词库</h2>
+        <button type="button" class="button button--quiet" data-close data-en="Close" autofocus>关闭</button>
+      </header>
+      <div id="prompt-library-slot"></div>
+    </div>
+  </dialog>
   <dialog id="command-dialog" aria-labelledby="command-title">
     <div class="stack">
       <div class="row row--between">
-        <h2 id="command-title" data-en="Find commands">查找命令</h2>
+        <h2 id="command-title">查找命令</h2>
         <button type="button" class="button button--quiet" data-close data-en="Close">关闭</button>
       </div>
-      <p class="small muted" data-en="Selection only fills the draft.">选中只填草稿。</p>
+      <div id="command-candidates" class="stack stack--tight">
       <details id="command-shortcuts">
         <summary data-en="Keyboard shortcuts">键盘快捷键</summary>
         <dl class="details-list small">
@@ -676,9 +711,38 @@
         </dl>
       </details>
       <label class="field"><span data-en="Filter commands">筛选命令</span><input id="command-search" type="search" placeholder="/命令、$技能或说明" data-en-placeholder="Command, skill, or text" autocomplete="off" autofocus></label>
+      <section id="command-management" aria-labelledby="command-management-title" hidden>
+        <h3 id="command-management-title" data-en="Management">管理功能</h3>
+        <ul id="command-management-list"></ul>
+      </section>
       <ul id="command-list" class="command-list"></ul>
       <p id="command-status" class="small muted" role="status" hidden></p>
       <p id="command-error" class="notice error small" role="alert" hidden></p>
+      </div>
+      <section id="extension-panel" class="stack" aria-labelledby="command-title" hidden>
+        <div class="row row--between extension-toolbar">
+          <button id="extension-back" class="button button--quiet" type="button">返回命令</button>
+          <code id="extension-invocation" class="extension-invocation" dir="ltr"></code>
+        </div>
+        <form id="extension-form" class="stack" novalidate>
+          <label class="field"><span data-en="Action">操作</span><select id="extension-operation"></select></label>
+          <p id="extension-help" class="small muted" hidden></p>
+          <div id="extension-fields" class="stack stack--tight" hidden></div>
+          <p id="extension-boundary" class="notice small" hidden></p>
+          <div class="row extension-actions">
+            <button id="extension-run" class="button button--primary" type="submit" data-en="Run">执行</button>
+            <button id="extension-raw" class="button button--quiet" type="button" data-en="Insert into draft">填入草稿</button>
+          </div>
+        </form>
+        <div class="extension-feedback">
+          <p id="extension-status" class="notice small" role="status" tabindex="-1" hidden></p>
+          <div id="extension-confirmation" class="row" hidden>
+            <button id="extension-cancel" class="button" type="button" data-en="Cancel">取消</button>
+            <button id="extension-confirm" class="button button--primary" type="button"></button>
+          </div>
+        </div>
+        <section id="extension-result" class="subpanel stack stack--tight" hidden></section>
+      </section>
     </div>
   </dialog>
   <dialog id="branch-dialog" aria-labelledby="branch-title">

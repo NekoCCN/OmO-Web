@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, fchmodSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { cliTr } from "./locale.js";
+import { nativeLaunchEnv } from "./native-launcher.js";
 import { startTui, stopWindowsServer } from "./tui.js";
 import { createWindowsPasswordFile } from "./windows-password.js";
 import { serviceCommand } from "./service.js";
@@ -50,7 +51,7 @@ https://github.com/NekoCCN/OmO-Web/blob/main/docs/usage.md`);
 } else if (args[0] !== "serve" && terminal) {
   process.exitCode = await startTui({ entry, version: version() });
 } else {
-  const child = spawn("bun", ["--no-env-file", entry], { stdio: "inherit" });
+  const child = spawn("bun", ["--no-env-file", entry], { env: nativeLaunchEnv(process.env), stdio: "inherit" });
   let stopping = false;
   const stop = signal => {
     if (stopping) return;

@@ -36,6 +36,7 @@ export type AppSettings = {
   readonly dataDir: string;
   readonly workspaces: readonly string[];
   readonly engineCommand: readonly [string, ...string[]];
+  readonly prepareEngine?: (cwd: string) => Promise<{ readonly paths: readonly string[] }>;
   readonly port: number;
   readonly cliAgentDir?: string;
   readonly webEnv?: Readonly<NodeJS.ProcessEnv>;
@@ -261,6 +262,8 @@ export async function startApp(settings: AppSettings) {
   const extensions: string[] = [];
   if (extensionPath) extensions.push("--extension", extensionPath);
   if (observerPath) extensions.push("--extension", observerPath);
+  const prepared = await settings.prepareEngine?.(root);
+  for (const path of prepared?.paths ?? []) extensions.push("--extension", path);
   const sendFile = extensionPath
     ? await startSendFile(settings.dataDir, input => sessions.attachmentBinding(input), attachmentQuota) : undefined;
   const command: readonly [string, ...string[]] = extensions.length
@@ -281,7 +284,8 @@ export async function startApp(settings: AppSettings) {
   const sessions: Sessions = new Sessions(settings.dataDir, workspaces, engine, fanout,
     async (nativeSessionId, cwd) => history.branchSource(nativeSessionId, cwd),
     { sameProfile: cliProfileDir !== undefined,
-      ...(cliProfileDir === undefined ? {} : { profileDir: cliProfileDir }) });
+      ...(cliProfileDir === undefined ? {} : { profileDir: cliProfileDir }),
+      ...(prepared?.paths.length ? { extraCommandPaths: new Set(prepared.paths) } : {}) });
   try { await sessions.load(); } catch (error) { await sendFile?.stop(); throw error; }
   const workbenchState = new WorkbenchState(settings.dataDir);
   // Folders persist like opened sessions: every workspace root is stored

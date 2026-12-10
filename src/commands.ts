@@ -12,12 +12,14 @@ export type NativeCommand = {
   readonly source: CommandSource;
   /** Canonical invocation: `/name` for extension/prompt commands, `$name` for skills. */
   readonly invocation: string;
+  readonly machine?: "omo-ext-v1";
 };
 
 const SHORT_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const SKILL_NAME = /^skill:[A-Za-z0-9-]{1,64}$/;
 const SKILL_SHORT = /^[A-Za-z0-9-]{1,64}$/;
 const reservedCommands = new Set([...dedicatedCommands, ...terminalOnlyCommands].map(name => `/${name}`));
+const machinePackage = /^git:github\.com\/NekoCCN\/extra-omo-extension(?:@[A-Za-z0-9_-][A-Za-z0-9._/-]{0,254})?$/u;
 
 /** These names have a dedicated Web path or require the local terminal, not the command relay. */
 export function refuseRuntimeCommandRelay(text: string): void {
@@ -46,15 +48,31 @@ export function invocationFor(name: string, source: CommandSource): string | und
  * registered extension/prompt/skill commands survive; `sourceInfo` (paths and
  * discovery metadata) is always dropped.
  */
-export function projectCommands(value: unknown): NativeCommand[] {
-  return array(value).flatMap((entry): NativeCommand[] => {
+export function projectCommands(value: unknown, extraCommandPaths?: ReadonlySet<string>): NativeCommand[] {
+  const entries = array(value).flatMap((entry) => {
     const raw = record(entry);
     const name = str(raw.name);
     const source = raw.source;
     if (!name || !isCommandSource(source)) return [];
     const invocation = invocationFor(name, source);
     if (!invocation || reservedCommands.has(invocation)) return [];
-    return [{ name, description: str(raw.description), source, invocation }];
+    return [{ name, description: str(raw.description), source, invocation, sourceInfo: record(raw.sourceInfo) }];
+  });
+  const seen = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const { invocation } of entries) {
+    if (seen.has(invocation)) ambiguous.add(invocation);
+    seen.add(invocation);
+  }
+  return entries.map(({ sourceInfo, ...row }) => {
+    const packageSource = sourceInfo.source;
+    const fromPackage = sourceInfo.origin === "package" &&
+      typeof packageSource === "string" && packageSource === packageSource.trim() && machinePackage.test(packageSource);
+    // Native labels explicit --extension registrations as CLI rather than package resources.
+    const fromStartup = packageSource === "cli" && sourceInfo.origin === "top-level" && sourceInfo.scope === "temporary" &&
+      typeof sourceInfo.path === "string" && extraCommandPaths?.has(sourceInfo.path);
+    const machine = row.source === "extension" && !ambiguous.has(row.invocation) && (fromPackage || fromStartup);
+    return machine ? { ...row, machine: "omo-ext-v1" } : row;
   });
 }
 

@@ -4,9 +4,10 @@ import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
-import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { delimiter, isAbsolute, join, resolve, sep } from "node:path";
 import { cliTr } from "./locale.js";
 import { loadLauncherSettings } from "./launcher-settings.js";
+import { nativeLaunchEnv } from "./native-launcher.js";
 import { linuxService } from "./service-linux.js";
 import { servicePipe, windowsService } from "./service-windows.js";
 import { readWindowsPasswordFile } from "./windows-password.js";
@@ -17,7 +18,7 @@ const actions = new Set(["register", "start", "stop", "restart", "status", "unre
 const envNames = ["PATH", "OMO_WEB_DATA", "OMO_WEB_HOST", "OMO_WEB_PORT", "OMO_WEB_ORIGIN", "OMO_WEB_PROXY_ORIGIN",
   "OMO_WEB_PASSWORD_FILE", "OMO_WEB_TLS_CERT", "OMO_WEB_TLS_KEY", "OMO_WEB_ALLOW_UNAUTHENTICATED", "OMO_WEB_WORKSPACES",
   "OMO_WEB_BIN", "OMO_WEB_CLI_AGENT_DIR", "OMO_WEB_ATTACHMENT_QUOTA_BYTES", "OMO_CODING_AGENT_DIR", "SENPI_CODING_AGENT_DIR",
-  "PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "BUN_INSTALL"];
+  "PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "BUN_INSTALL", "OMO_EXTERNAL_SUBAGENTS_MANIFEST"];
 const serviceHelp = `omo-web service <register | start | stop | restart | status | unregister>
 ${cliTr("注册当前用户的后台服务，使用 TUI 全局设置。", "Register a background service for the current user, using the TUI settings.")}
 ${cliTr("同一位置更新后可运行 omo-web service restart。", "After updating in place, run omo-web service restart.")}`;
@@ -48,7 +49,8 @@ export async function snapshotService() {
   env.OMO_WEB_DATA = dataDir(env);
   env.PATH = (env.PATH ?? "").split(delimiter).filter(Boolean).map(dir => resolve(dir.replace(/^"(.*)"$/u, "$1"))).join(delimiter);
   for (const key of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "BUN_INSTALL", "OMO_WEB_CLI_AGENT_DIR",
-    "OMO_CODING_AGENT_DIR", "SENPI_CODING_AGENT_DIR", "PI_CODING_AGENT_DIR", "OMO_WEB_PASSWORD_FILE", "OMO_WEB_TLS_CERT", "OMO_WEB_TLS_KEY"]) {
+    "OMO_CODING_AGENT_DIR", "SENPI_CODING_AGENT_DIR", "PI_CODING_AGENT_DIR", "OMO_WEB_PASSWORD_FILE", "OMO_WEB_TLS_CERT", "OMO_WEB_TLS_KEY",
+    "OMO_EXTERNAL_SUBAGENTS_MANIFEST"]) {
     if (env[key]) env[key] = resolve(env[key]);
   }
   if (env.OMO_WEB_BIN && (env.OMO_WEB_BIN.includes(sep) || (windows && env.OMO_WEB_BIN.includes("/")))) {
@@ -73,30 +75,6 @@ function loadSnapshot(payload) {
   return { cwd, bun, env };
 }
 
-// Native npm installations use a .cmd shim on Windows; launch its specific JS
-// entry directly rather than passing an arbitrary command through cmd.exe.
-async function nativeEnv(env) {
-  if (!windows) return env;
-  const command = env.OMO_WEB_BIN || "omo";
-  if (isAbsolute(command) && /\.(?:m?js)$/iu.test(command)) return { ...env, OMO_WEB_NATIVE_SCRIPT: command };
-  if (command !== "omo" && basename(command).toLowerCase() !== "omo.cmd") return env;
-  for (const dir of command === "omo" ? (env.PATH ?? "").split(delimiter) : [dirname(resolve(command))]) {
-    if (!dir) continue;
-    if (command === "omo" && await regularFile(join(dir, "omo.exe"))) return env;
-    const npmEntry = join(dir, "node_modules", "omo-ai", "bin", "omo.js");
-    if (await regularFile(npmEntry)) return { ...env, OMO_WEB_NATIVE_SCRIPT: npmEntry };
-  }
-  return env;
-}
-
-async function regularFile(path) {
-  try { return (await stat(path)).isFile(); }
-  catch (error) {
-    if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
-    throw error;
-  }
-}
-
 async function runManaged(payload, entry, fromScheduler = windows) {
   const { cwd, bun, env } = loadSnapshot(payload);
   const { name, control } = serviceIdentity(env.OMO_WEB_DATA);
@@ -108,7 +86,7 @@ async function runManaged(payload, entry, fromScheduler = windows) {
   let stopping = false;
   let deadline;
   const sockets = new Set();
-  const childEnv = await nativeEnv(settings.effectiveEnv());
+  const childEnv = nativeLaunchEnv(settings.effectiveEnv());
   const stop = () => {
     if (stopping || !child) return;
     stopping = true;

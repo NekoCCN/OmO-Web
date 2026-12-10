@@ -29,8 +29,10 @@ import { COMPOSER_FILE_BYTES, COMPOSER_FILE_LIMIT } from "../composer-attachment
 import { opensReadOnlyView, parseBuiltinInput, terminalCommandReason } from "./builtin-commands.ts";
 import { terminalOnlyCommands } from "../command-ownership.ts";
 import type { BuiltinCommand } from "./builtin-commands.ts";
-import { commandCatalog, commandToken, inlineCommandCompletion } from "./command-completion.ts";
+import { commandCatalog, commandToken, inlineCommandCompletion, installedExtension } from "./command-completion.ts";
 import { bindCommandListKeys } from "./command-list-keys.ts";
+import { createExtensionPanel } from "./extension-panel.ts";
+import type { ExtensionRun } from "./extension-panel.ts";
 import { projectCacheRates, projectContextUsage } from "../runtime-metrics.ts";
 import { bindProjectRules, readGenerationSpeed, thinkingLabels } from "./session-sidebar.ts";
 import { sessionRail } from "./session-rail.ts";
@@ -96,6 +98,8 @@ const chooser = dialog("new-dialog");
 const manager = dialog("manage-dialog");
 const inspector = dialog("details-dialog");
 const commandDialog = dialog("command-dialog");
+const promptLibrary = dialog("prompt-library-dialog");
+const extensionPanel = createExtensionPanel(commandDialog);
 const branchModal = dialog("branch-dialog");
 const settingLabels = thinkingLabels;
 const thinkingSources: Readonly<Record<string, string>> = {
@@ -751,6 +755,8 @@ function leaveCurrentView(): void {
   closeDetails(false);
   setComposeOptions(false);
   commandRequest?.abort();
+  extensionPanel.reset();
+  if (promptLibrary.open) promptLibrary.close();
   if (commandDialog.open) commandDialog.close();
   if (branchModal.open && branchModal.dataset.sourceKind === "web") branchModal.close();
   const path = dialog("session-path-dialog");
@@ -1305,6 +1311,8 @@ function renderQuestionShortcut(requests: ReadonlyMap<string, Wire>): void {
 }
 
 function renderView(): void {
+  renderExtraEntries(current);
+  extensionPanel.sync();
   const following = follow.active;
   box("cli-follow-view").hidden = !following;
   box("transcript").hidden = following;
@@ -1431,7 +1439,6 @@ function renderView(): void {
     (!readOnlyCommand && (view.running || view.compacting || Boolean(view.queue) || posting)) || !commandText.trim();
   btn("command-mode").setAttribute("aria-pressed", String(commandMode));
   btn("command-mode").disabled = closing;
-  btn("command-picker").hidden = !commandMode;
   btn("command-picker").disabled = !online || blocked || closing;
   box("prompt-label").textContent = commandMode ? tr("命令及参数", "Command and arguments") : tr("消息", "Message");
   prompt.placeholder = commandMode ? tr("输入 /命令 或 $技能，可加参数…", "Enter a /command or $skill…") : tr("输入消息…", "Write a message…");
@@ -2663,7 +2670,7 @@ async function releaseToCli(view: View): Promise<void> {
 function renderManager(view: View): void {
   const body = box("manage-body");
   const previously = document.activeElement;
-  const focusedKey = previously instanceof HTMLElement && body.contains(previously) ? previously.dataset.key : undefined;
+  const focusedKey = previously instanceof HTMLElement && manager.contains(previously) ? previously.dataset.key : undefined;
   const id = view.session.id;
   const fail = (message: string) => notice(box("manage-error"), message);
   const name = el("input");
@@ -2702,19 +2709,15 @@ function renderManager(view: View): void {
   );
   manage.append(el("h3", "", tr("会话状态", "Session status")),
     el("p", "small muted", view.session.archived ? tr("已归档", "Archived") : tr("未归档", "Not archived")), controls);
-  const runtime = el("section", "subpanel stack stack--tight");
-  const flags = el("div", "row");
+  const flags = box("manage-runtime-flags");
+  flags.replaceChildren();
   const fast = view.state.fastMode;
   const auto = view.state.autoCompactionEnabled;
   if (typeof fast === "boolean") flags.append(row(fast ? tr("关闭快速模式", "Turn off fast mode") : tr("开启快速模式", "Turn on fast mode"),
     "fast", { action: "fast", enabled: !fast }));
   if (typeof auto === "boolean") flags.append(row(auto ? tr("关闭自动压缩", "Turn off auto-compaction") : tr("开启自动压缩", "Turn on auto-compaction"),
     "auto", { action: "autoCompaction", enabled: !auto }));
-  const runtimeHeading = el("h3", "", tr("运行设置", "Run settings"));
-  runtimeHeading.dataset.key = "run-settings";
-  runtimeHeading.tabIndex = -1;
-  runtime.append(runtimeHeading);
-  if (flags.childElementCount) runtime.append(flags);
+  flags.hidden = !flags.childElementCount;
   const compactForm = el("form", "stack stack--tight");
   const instructions = el("input");
   instructions.type = "text";
@@ -2735,14 +2738,101 @@ function renderManager(view: View): void {
     const value = instructions.value.trim();
     void runAction(view, { action: "compact", ...(value ? { instructions: value } : {}) }, tr("压缩上下文", "Compact context"), fail);
   });
-  runtime.append(compactForm);
+  box("manage-compact-slot").replaceChildren(compactForm);
   save.disabled = connection !== "online";
-  body.replaceChildren(rename, manage, runtime);
-  if (focusedKey) [...body.querySelectorAll<HTMLElement>("[data-key]")].find(node => node.dataset.key === focusedKey)?.focus();
+  body.replaceChildren(rename, manage);
+  if (focusedKey && !previously?.isConnected) {
+    [...manager.querySelectorAll<HTMLElement>("[data-key]")].find(node => node.dataset.key === focusedKey)?.focus();
+  }
 }
 
 let commandRequest: AbortController | undefined;
 let commandOptions: readonly Wire[] = [];
+
+const extraEntries = [
+  { id: "prompt-library-button", invocation: "/prompts", owner: promptLibrary, slot: "prompt-library-slot" },
+  { id: "session-mode-settings", invocation: "/mode", owner: manager, slot: "session-extension-slot" },
+  { id: "auto-compaction-settings", invocation: "/auto-compact", owner: manager, slot: "session-extension-slot" },
+  { id: "subagent-route-settings", invocation: "/subagent-model", owner: inspector, slot: "subagent-extension-slot" },
+  { id: "acp-settings", invocation: "/acp-model", owner: inspector, slot: "subagent-extension-slot" },
+] as const;
+
+function extraSession(view: View | undefined): view is View {
+  return Boolean(view && view === current && view.status === "ready" && view.session.active && !view.session.archived && !follow.active);
+}
+
+function nativeExtra(view: View, invocation: string) {
+  for (const row of list(view.options.commands)) {
+    const command = object(row);
+    if (command.invocation !== invocation) continue;
+    const installed = installedExtension(command);
+    if (installed) return installed;
+  }
+}
+
+function renderExtraEntries(view: View | undefined): void {
+  let sessionControls = false, agentControls = false;
+  for (const { id, invocation, owner } of extraEntries) {
+    const origin = btn(id);
+    const shown = extraSession(view) && Boolean(nativeExtra(view, invocation));
+    origin.hidden = !shown;
+    if (shown && owner === manager) sessionControls = true;
+    if (shown && owner === inspector) agentControls = true;
+    if (!shown && owner === promptLibrary && promptLibrary.open) promptLibrary.close();
+  }
+  box("session-extra").hidden = !sessionControls;
+  box("subagent-extra").hidden = !agentControls;
+}
+
+function openExtraEntry({ id, invocation, owner, slot }: typeof extraEntries[number]): void {
+  const view = current;
+  if (!extraSession(view) || sessionTransitionPending(view.session.id)) return;
+  const command = nativeExtra(view, invocation);
+  if (!command) return;
+  const owningView = () => owner.open && (owner !== inspector || nativePanel() === "tasks");
+  if (owner === promptLibrary && !promptLibrary.open) promptLibrary.showModal();
+  if (!owningView()) return;
+  const origin = btn(id);
+  extensionPanel.open({ invocation, command, origin, owner, slot: box(slot),
+    isCurrent: () => extraSession(view) && owningView() && !origin.hidden,
+    availability: () => extensionAvailability(view), send: (action, signal) => executeExtension(view, action, signal),
+    raw: () => {
+      extensionPanel.reset(owner);
+      if (owner === promptLibrary || owner === manager) owner.close();
+      if (owner === promptLibrary) toggleNav(false);
+      insertCommand(view, invocation);
+    } });
+}
+
+function extensionAvailability(view: View) {
+  if (connection !== "online") return connection;
+  const id = view.session.id;
+  if (current !== view || view.status !== "ready" || !view.session.active || view.session.archived ||
+      sessionTransitionPending(id) || follow.active) return "unavailable";
+  if (view.running || view.compacting || view.queue || view.requests.size || sending.has(id) || writes.has(id)) return "busy";
+  return "ready";
+}
+
+async function executeExtension(view: View, action: ExtensionRun, signal?: AbortSignal): Promise<Wire> {
+  const id = view.session.id;
+  writes.add(id);
+  renderView();
+  try {
+    const data = await api.request(`${sessionPath(id)}/actions`, action, signal);
+    if (view === current && !signal?.aborted) {
+      const session = parseSession(data.session);
+      if (session) remember(session);
+      if (object(object(data.result).extension).ok === true) scheduleSnapshot(view);
+    }
+    return data;
+  } catch (error) {
+    if (view === current && error instanceof RequestError && (error.status === 401 || error.status === 403)) void bootstrap(true);
+    throw error;
+  } finally {
+    writes.delete(id);
+    if (current?.session.id === id) renderView();
+  }
+}
 
 function showCommandMode(view: View, enabled: boolean): void {
   if (view !== current) return;
@@ -2769,23 +2859,45 @@ function insertCommand(view: View, invocation: string): void {
 
 function renderCommandOptions(view: View): void {
   const results = box("command-list");
+  const management = box("command-management-list");
   const focused = document.activeElement;
-  const invocationToRestore = focused instanceof HTMLButtonElement && results.contains(focused) ? focused.dataset.invocation : undefined;
+  const focusedList = focused && (management.contains(focused) ? management : results.contains(focused) ? results : undefined);
+  const invocationToRestore = focused instanceof HTMLButtonElement && focusedList ? focused.dataset.invocation : undefined;
   let restored: HTMLButtonElement | undefined;
   const query = inp("command-search").value.trim().toLocaleLowerCase();
+  const managementRows: HTMLLIElement[] = [];
   const nodes = commandOptions.flatMap(command => {
     const invocation = str(command.invocation);
     const description = str(command.description);
     const source = str(command.source);
+    const installed = installedExtension(command);
+    const title = installed && tr(...installed.label);
     const sourceLabel = source === "builtin" ? tr("内置命令", "Built-in") : source === "skill" ? tr("技能", "Skill")
       : source === "prompt" ? tr("提示模板", "Prompt template") : tr("扩展", "Extension");
-    if (!commandToken.test(invocation) || !`${invocation} ${description} ${sourceLabel} ${source}`.toLocaleLowerCase().includes(query)) return [];
+    if (!commandToken.test(invocation) || ![invocation, title, description, sourceLabel, source].join(" ").toLocaleLowerCase().includes(query)) return [];
+    const raw = () => insertCommand(view, invocation);
+    const makeEntry = (label: string, style: string, list: HTMLElement) => {
+      const entry = button(label, () => {
+        if (view !== current || !commandDialog.open) return;
+        if (!installed) { raw(); return; }
+        extensionPanel.open({ invocation, command: installed, origin: entry, owner: commandDialog, raw,
+          isCurrent: () => view === current && commandDialog.open, availability: () => extensionAvailability(view),
+          send: (action, signal) => executeExtension(view, action, signal) });
+      }, style);
+      entry.dataset.invocation = invocation;
+      if (list === focusedList && invocation === invocationToRestore) restored = entry;
+      return entry;
+    };
+    if (title && !query) {
+      const row = el("li");
+      row.append(makeEntry(title, "command-management-entry", management));
+      managementRows.push(row);
+    }
     const row = el("li", "stack stack--tight");
-    const insert = button(invocation, () => insertCommand(view, invocation), "button--quiet path");
-    insert.dataset.invocation = invocation;
-    if (invocation === invocationToRestore) restored = insert;
-    insert.setAttribute("aria-label", tr(`插入命令：${invocation}`, `Insert command: ${invocation}`));
-    row.append(insert, el("p", "small muted break", [sourceLabel, description].filter(Boolean).join(" · ")));
+    const insert = makeEntry(invocation, `button--quiet path${installed ? " command-extension-entry" : ""}`, results);
+    insert.setAttribute("aria-label", installed ? tr(`打开 ${invocation} · ${title}`, `Open ${invocation} · ${title}`)
+      : tr(`插入命令：${invocation}`, `Insert command: ${invocation}`));
+    row.append(insert, el("p", "small muted break", [title || sourceLabel, description].filter(Boolean).join(" · ")));
     return [row];
   });
   const terminalLabel = tr("仅限本机终端", "Native terminal only");
@@ -2797,16 +2909,19 @@ function renderCommandOptions(view: View): void {
     row.append(el("code", "path", invocation), el("p", "small muted break", `${terminalLabel} · ${reason}`));
     nodes.push(row);
   }
+  management.replaceChildren(...managementRows);
+  box("command-management").hidden = !managementRows.length;
   results.replaceChildren(...nodes);
   results.hidden = !nodes.length;
   restored?.focus({ preventScroll: true });
-  notice(box("command-status"), nodes.length ? "" : query ? tr("没有匹配的命令。", "No matching commands.")
+  notice(box("command-status"), commandRequest ? tr("正在读取命令…", "Reading commands…") : nodes.length ? "" : query ? tr("没有匹配的命令。", "No matching commands.")
     : tr("此会话没有可用命令。", "This session has no listed commands."));
 }
 
 async function openCommandPicker(view: View, help = false): Promise<void> {
   if (commandDialog.open || btn("command-picker").disabled) return;
   commandRequest?.abort();
+  extensionPanel.reset();
   const request = commandRequest = new AbortController();
   commandOptions = commandCatalog([]);
   const filter = inp("command-search");
@@ -2824,13 +2939,13 @@ async function openCommandPicker(view: View, help = false): Promise<void> {
     const data = await api.request(`${sessionPath(view.session.id)}/options`, undefined, request.signal);
     if (!live()) return;
     commandOptions = commandCatalog(data.commands);
-    renderCommandOptions(view);
   } catch (error) {
     if (!live()) return;
     notice(box("command-error"), tr(`无法读取扩展命令：${errorText(error)}。内置命令仍可用。`,
       `Couldn't load extension commands: ${errorText(error)}. Built-in commands remain available.`));
   } finally {
     if (commandRequest === request) commandRequest = undefined;
+    if (live()) renderCommandOptions(view);
   }
 }
 
@@ -2930,7 +3045,7 @@ function invalidateNativeBinding(): void {
   resetRuntimeHistory("dag");
   const status = { status: "unavailable", reason: "binding_unverified" };
   replaceRuntimeRuns(box("runtime-dag-current"), renderRuntimePane("dag", status));
-  replaceRuntimeRuns(box("runtime-subagent"), renderRuntimePane("tasks", status));
+  replaceRuntimeRuns(box("runtime-subagent-runs"), renderRuntimePane("tasks", status));
 }
 
 function syncDetailsRefresh(): void {
@@ -3006,6 +3121,7 @@ function selectDetailsView(tab: HTMLButtonElement, load = true): void {
     nativeData = undefined;
   }
   if (tab.id !== "runtime-open-subagents") {
+    extensionPanel.reset(inspector);
     taskOutput.reset();
     taskControls.reset();
     const row = box("runtime-subagent").querySelector<HTMLDetailsElement>(".task-run[open]");
@@ -3063,7 +3179,8 @@ function openDetails(tab = "overview", opener: HTMLElement = btn("details-button
 function showDetails(view: View): void {
   notice(box("details-error"));
   overviewDirty = false;
-  for (const panel of inspector.querySelectorAll('[role="tabpanel"]:not(#runtime-capabilities, #runtime-todo, #runtime-dag, #runtime-background)')) panel.replaceChildren();
+  for (const panel of inspector.querySelectorAll('[role="tabpanel"]:not(#runtime-capabilities, #runtime-todo, #runtime-dag, #runtime-background, #runtime-subagent)')) panel.replaceChildren();
+  box("runtime-subagent-runs").replaceChildren();
   box("runtime-dag-current").replaceChildren();
   box("runtime-todo").querySelector("[data-runtime-branch]")?.remove();
   box("runtime-memory-journal").replaceChildren();
@@ -3122,6 +3239,7 @@ function dockDetailsOnReady(view: View | undefined, enteringDesktop = false): vo
 
 function closeDetails(restoreFocus = true): void {
   if (!inspector.open) return;
+  extensionPanel.reset(inspector);
   inspector.close();
   detailsTabMarker.reset();
   detailsLifecycle.close(() => {
@@ -3269,7 +3387,7 @@ function loadBranchMemory(view: View): void {
 function replaceRuntimeRuns(host: HTMLElement, contents: readonly HTMLElement[], restore = true): void {
   const rows = ".dag-run, .task-run";
   const keyOf = (node: HTMLElement) => node.dataset.dagKey ?? node.dataset.taskKey;
-  const taskStates = host.id === "runtime-subagent" ? new Map([...host.querySelectorAll<HTMLElement>(".task-run[data-task-key]")]
+  const taskStates = host.id === "runtime-subagent-runs" ? new Map([...host.querySelectorAll<HTMLElement>(".task-run[data-task-key]")]
     .map(row => [row.dataset.taskKey, row.querySelector<HTMLElement>("summary .execution-state")?.dataset.state])) : undefined;
   const opened = new Set([...host.querySelectorAll<HTMLDetailsElement>(rows)].filter(row => row.open).flatMap(row => keyOf(row) || []));
   const active = document.activeElement;
@@ -3505,7 +3623,7 @@ function renderNativeDetails(view: View): void {
   const selection = document.getSelection();
   const { anchorNode, anchorOffset, focusNode, focusOffset } = selection ?? {};
   const selectedText = anchorNode?.parentElement?.closest("#runtime-subagent .task-output");
-  replaceRuntimeRuns(box("runtime-subagent"), renderRuntimePane("tasks", data.tasks, { snapshot, taskJump: key => {
+  replaceRuntimeRuns(box("runtime-subagent-runs"), renderRuntimePane("tasks", data.tasks, { snapshot, taskJump: key => {
     const target = targets.get(key);
     return target ? { label: target.label, open: () => openLinkedDag(view, target) } : undefined;
   }, taskOutput: key => (detail, host, actions, setModel) => {
@@ -3552,7 +3670,7 @@ function loadNativeDetails(view: View): void {
   const panel = nativePanel();
   if (panel === "dag") detailsLifecycle.cancel("dag");
   const read = detailsLifecycle.read("runtime", () => current === view && Boolean(nativePanel()));
-  const host = box(panel === "memory" ? "runtime-memory-journal" : panel === "dag" ? "runtime-dag-current" : "runtime-subagent");
+  const host = box(panel === "memory" ? "runtime-memory-journal" : panel === "dag" ? "runtime-dag-current" : "runtime-subagent-runs");
   if (!host.childElementCount) {
     const status = el("p", "small muted", tr("正在读取原生运行信息…", "Loading native runtime…"));
     status.setAttribute("role", "status");
@@ -3714,9 +3832,18 @@ function listen(): void {
   btn("new-sidebar").addEventListener("click", openChooser);
   form("new-form").addEventListener("submit", event => { event.preventDefault(); void createSession(); });
   const pathDialog = dialog("session-path-dialog");
-  for (const modal of [chooser, manager, commandDialog, pathDialog]) {
+  for (const modal of [chooser, manager, commandDialog, promptLibrary, pathDialog]) {
     for (const close of modal.querySelectorAll("[data-close]")) close.addEventListener("click", () => modal.close());
   }
+  for (const owner of [commandDialog, promptLibrary, manager, inspector]) extensionPanel.bind(owner);
+  for (const entry of extraEntries) btn(entry.id).addEventListener("click", () => openExtraEntry(entry));
+  promptLibrary.addEventListener("close", () => {
+    if (promptLibrary.open || document.querySelector("dialog:modal") || document.activeElement !== document.body) return;
+    const origin = btn("prompt-library-button");
+    if (origin.getClientRects().length && (!mobile.matches || navOpen)) origin.focus({ preventScroll: true });
+    else if (mobile.matches) btn("open-navigation").focus({ preventScroll: true });
+    else if (railCollapsed) btn("rail-toggle").focus({ preventScroll: true });
+  });
   btn("session-path-trigger").addEventListener("click", () => {
     const cwd = box("session-path").textContent;
     if (!cwd || pathDialog.open) return;
@@ -3737,6 +3864,7 @@ function listen(): void {
   });
   btn("manage-button").addEventListener("click", () => {
     if (!current || manager.open) return;
+    extensionPanel.reset(manager);
     notice(box("manage-error"));
     renderManager(current);
     manager.showModal();
@@ -3799,6 +3927,7 @@ function listen(): void {
   });
   inspector.querySelector("[data-close]")?.addEventListener("click", dismissDetails);
   inspector.addEventListener("cancel", event => {
+    if (event.defaultPrevented) return;
     event.preventDefault();
     dismissDetails();
   });
@@ -3807,9 +3936,11 @@ function listen(): void {
   });
   btn("command-picker").addEventListener("click", () => { if (current) void openCommandPicker(current); });
   bindCommandListKeys(commandDialog, inp("command-search"), box("command-list"));
-  commandDialog.addEventListener("close", () => { if (!commandDialog.open) commandRequest?.abort(); });
+  commandDialog.addEventListener("close", () => {
+    if (!commandDialog.open) commandRequest?.abort();
+  });
   inp("command-search").addEventListener("input", () => {
-    if (current && !commandRequest && box("command-error").hidden) renderCommandOptions(current);
+    if (current && commandDialog.open) renderCommandOptions(current);
   });
   btn("retry").addEventListener("click", () => {
     closeEvents();

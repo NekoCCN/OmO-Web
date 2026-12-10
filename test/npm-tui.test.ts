@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, stat, symlink } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { request as httpsRequest } from "node:https";
 import { networkInterfaces, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { checkServerIdentity } from "node:tls";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
@@ -31,7 +31,8 @@ async function terminalFixture(
     readonly exited: Promise<number>;
     readonly launchLog: string;
   }) => Promise<void>,
-  settings: { readonly env?: NodeJS.ProcessEnv; readonly failure?: string; readonly real?: boolean } = {},
+  settings: { readonly env?: NodeJS.ProcessEnv; readonly failure?: string; readonly real?: boolean;
+    readonly prepare?: (root: string, entry: string) => Promise<{ command: string[]; env: NodeJS.ProcessEnv }> } = {},
 ): Promise<void> {
   if (!node) throw new Error("Node is required to run the launcher.");
   const root = await mkdtemp(join(tmpdir(), "omo-web-tui-test-"));
@@ -54,6 +55,7 @@ async function terminalFixture(
           cwd: process.cwd(), directories: process.env.OMO_WEB_WORKSPACES,
           allow: process.env.OMO_WEB_ALLOW_UNAUTHENTICATED,
           host: process.env.OMO_WEB_HOST, passwordFile: process.env.OMO_WEB_PASSWORD_FILE,
+          nativeScript: process.env.OMO_WEB_NATIVE_SCRIPT,
         }),
       });
       console.log("OmO Web: " + server.url.href);
@@ -64,17 +66,21 @@ async function terminalFixture(
       stream += decoder.decode(bytes, { stream: true });
       for (const check of listeners) check();
     } });
-    const command = settings.real && installedCli ? [node, installedCli, "tui"] : [node, "--input-type=module", "-e",
+    const prepared = await settings.prepare?.(root, entry);
+    const command = prepared?.command ?? (settings.real && installedCli ? [node, installedCli, "tui"] : [node, "--input-type=module", "-e",
       `import { startTui } from ${JSON.stringify(launcher)};
        process.exitCode = await startTui({ entry: ${JSON.stringify(settings.real ? sourceServer : entry)}, version: "test" });`,
-    ];
+    ]);
     const spawnLauncher = () => Bun.spawn(command, {
       cwd: workspace, terminal: pty, timeout: 25_000,
       env: {
         PATH: `${process.execPath.slice(0, process.execPath.lastIndexOf("/"))}:${process.env.PATH ?? ""}`,
         HOME: root, TERM: "xterm-256color", OMO_WEB_PORT: "0", LANG: "en_US.UTF-8",
+        OMO_WEB_CLI_AGENT_DIR: join(root, "native profile"), OMO_OFFLINE: "1",
+        OMO_WEB_BIN: join(root, "no native host needed by launcher tests"),
         ...(color ? {} : { NO_COLOR: "1" }),
         ...settings.env,
+        ...prepared?.env,
       },
     });
     let proc = spawnLauncher();
@@ -119,6 +125,200 @@ async function terminalFixture(
     await rm(root, { recursive: true, force: true });
   }
 }
+
+async function isolatedService(root: string, entry: string) {
+  if (!node) throw new Error("Node is required to run the launcher.");
+  const install = join(root, "安装 with spaces");
+  const bin = join(install, "bin");
+  const dist = join(install, "dist");
+  const path = join(root, "fake manager");
+  const config = join(root, "isolated config");
+  const profile = join(root, "isolated data");
+  const calls = join(root, "manager calls");
+  await Promise.all([bin, dist, path].map(dir => mkdir(dir, { recursive: true })));
+  await Promise.all([
+    ...Array.from(new Bun.Glob("*.js").scanSync({ cwd: dirname(cli) }), file => copyFile(join(dirname(cli), file), join(bin, file))),
+    copyFile(entry, join(dist, "server.js")),
+    symlink(node, join(path, "node")), symlink(process.execPath, join(path, "bun")),
+    writeFile(join(install, "package.json"), '{"type":"module","version":"0.0.0"}'),
+    writeFile(join(path, "systemctl"), `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const [user, action, ...args] = process.argv.slice(2);
+if (user !== '--user') process.exit(90);
+const stateFile = ${JSON.stringify(join(root, "fake state"))};
+const unit = args.at(-1);
+let active = fs.existsSync(stateFile);
+fs.appendFileSync(${JSON.stringify(calls)}, action + '\\n');
+switch (action) {
+  case 'show': {
+    const file = path.join(process.env.XDG_CONFIG_HOME, 'systemd', 'user', unit);
+    console.log(fs.existsSync(file) ? 'LoadState=loaded\\nFragmentPath=' + file : 'LoadState=not-found');
+    console.log('ActiveState=' + (active ? 'active\\nSubState=running\\nMainPID=1234' : 'inactive\\nSubState=dead'));
+    break;
+  }
+  case 'enable': case 'start': fs.writeFileSync(stateFile, 'active'); break;
+  case 'restart':
+    if (fs.existsSync(stateFile + '.refused')) { fs.writeFileSync(stateFile, 'active'); break; }
+    fs.writeFileSync(stateFile + '.refused', 'yes');
+    setTimeout(() => {
+      process.stderr.write('\\x1b[31mRestart refused\\x1b[0m\\u202e\\n' + 'x'.repeat(512) + 'RAW_STDERR');
+      process.exitCode = 1;
+    }, 350);
+    break;
+  case 'stop': case 'disable': fs.rmSync(stateFile, { force: true }); break;
+  case 'daemon-reload': break;
+  default: process.exitCode = 91;
+}
+`, { mode: 0o700 }),
+  ]);
+  return { command: [node, join(bin, "omo-web.js"), "tui"],
+    env: { PATH: path, LC_ALL: "en_US.UTF-8", OMO_WEB_DATA: profile, XDG_CONFIG_HOME: config } };
+}
+
+test.skipIf(!supported || process.platform !== "linux")("PTY manages an isolated background service and never owns its process", async () => {
+  await terminalFixture(86, 22, false, async view => {
+    const actions = () => readFile(join(dirname(view.workspace), "manager calls"), "utf8");
+    const down = (count: number) => "\x1b[B".repeat(count);
+    await view.after(/> Start web/u);
+    let mark = view.mark();
+    view.keys(down(3) + "\r");
+    await view.after(/> Status/u, mark);
+    await view.after(/Service is not registered/u, mark);
+    mark = view.mark();
+    view.keys(down(1) + "\r\r\r");
+    await view.after(/active\/running/u, mark);
+    const registered = await actions();
+    expect(registered.match(/^enable$/gm)).toHaveLength(1);
+    view.keys("q");
+    mark = view.mark();
+    await view.restart();
+    expect(await actions()).toBe(registered);
+    await view.after(/> Start web/u, mark);
+    mark = view.mark();
+    view.keys(down(3) + "\r");
+    await view.after(/active\/running/u, mark);
+    mark = view.mark();
+    view.keys(down(3) + "\r\r\r");
+    await view.after(/Restart refused[\s\S]*active\/running/u, mark);
+    expect((await actions()).match(/^restart$/gm)).toHaveLength(1);
+    expect(view.raw().slice(mark)).not.toMatch(/RAW_STDERR|\x1b\[31m|\u202e/u);
+    mark = view.mark();
+    view.keys("\r");
+    await view.after(/restart: [\s\S]*active\/running/u, mark);
+    expect((await actions()).match(/^restart$/gm)).toHaveLength(2);
+    mark = view.mark();
+    view.keys(down(1) + "\r");
+    await view.after(/inactive\/dead/u, mark);
+    mark = view.mark();
+    view.keys("\x1b[A\x1b[A\r");
+    await view.after(/active\/running/u, mark);
+    mark = view.mark();
+    view.keys(down(3) + "\r");
+    await view.after(/> Back[\s\S]*Confirm removal/u, mark);
+    expect(await actions()).not.toMatch(/^disable$/m);
+    mark = view.mark();
+    view.resize(44, 6);
+    await view.after(/Enlarge the terminal to confirm removal/u, mark);
+    mark = view.mark();
+    view.keys(down(1) + "\r");
+    await view.after(/> Unregister/u, mark);
+    mark = view.mark();
+    view.resize(86, 22);
+    await view.after(/> Unregister/u, mark);
+    expect(await actions()).not.toMatch(/^disable$/m);
+    mark = view.mark();
+    view.keys("\r" + down(1) + "\r");
+    await view.after(/unregister:/u, mark);
+    expect((await actions()).match(/^disable$/gm)).toHaveLength(1);
+    await expect(stat(view.launchLog)).rejects.toHaveProperty("code", "ENOENT");
+    const beforeQuit = await actions();
+    view.keys("q");
+    expect(await view.exited).toBe(0);
+    expect(await actions()).toBe(beforeQuit);
+    await view.after(/\x1b\[\?1049l/u, 0, true);
+  }, { prepare: isolatedService });
+}, 15_000);
+
+test.skipIf(!supported || process.platform !== "linux")("PTY leaves an existing foreground listener alone when registration would collide", async () => {
+  using listener = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("existing listener") });
+  await terminalFixture(86, 22, false, async view => {
+    await view.after(/> Start web/u);
+    let mark = view.mark();
+    view.keys("\x1b[B".repeat(3) + "\r");
+    await view.after(/Service is not registered/u, mark);
+    mark = view.mark();
+    view.keys("\x1b[B\r");
+    await view.after(/Port .* is already in use/u, mark);
+    expect(await readFile(join(dirname(view.workspace), "manager calls"), "utf8")).toBe("show\n");
+    mark = view.mark();
+    view.keys("\x1b");
+    await view.after(/> Start web/u, mark);
+    mark = view.mark();
+    view.keys("\r");
+    await view.after(/Port is already in use/u, mark);
+    view.keys("q");
+    expect(await view.exited).toBe(0);
+    expect(await (await fetch(listener.url)).text()).toBe("existing listener");
+  }, { prepare: isolatedService, env: { OMO_WEB_PORT: String(listener.port), OMO_WEB_HOST: "127.0.0.1" }, failure: `
+    Bun.serve({ hostname: process.env.OMO_WEB_HOST, port: Number(process.env.OMO_WEB_PORT), fetch: () => new Response() });
+    throw new Error("Fixture unexpectedly bound the existing listener's port");
+  ` });
+});
+
+test.skipIf(!supported || process.platform !== "linux")("Windows entry dispatch passes an absolute Native script to the foreground launchers", async () => {
+  if (!node) throw new Error("Node is required to run the launcher.");
+  const script = (root: string) => join(root, "Native ACP entry.mjs");
+  await terminalFixture(80, 20, false, async view => {
+    await view.after(/> Start web/u);
+    const mark = view.mark();
+    view.keys("\r");
+    const [, url] = await view.after(/(http:\/\/127\.0\.0\.1:\d+\/)/u, mark);
+    expect(await (await fetch(url!)).json()).toHaveProperty("nativeScript", script(dirname(view.workspace)));
+    view.keys("q");
+    expect(await view.exited).toBe(0);
+  }, { async prepare(root, entry) {
+    const sandbox = await isolatedService(root, entry);
+    const path = sandbox.command[1]!;
+    const preload = join(root, "Windows runtime.cjs");
+    await writeFile(preload, `Object.defineProperty(process, 'platform', { value: 'win32' });`);
+    const command = [node, "--require", preload, path];
+    const child = Bun.spawn([...command, "serve"], {
+      env: { ...sandbox.env, OMO_WEB_BIN: script(root), OMO_WEB_PORT: "0" },
+      cwd: root, stdout: "pipe", stderr: "pipe", stdin: "ignore", timeout: 3000,
+    });
+    try {
+      const reader = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
+      const { value } = await reader.read();
+      const url = value?.match(/OmO Web: (http:\/\/127\.0\.0\.1:\d+\/)/u)?.[1];
+      if (!url) throw new Error("Foreground serve did not emit a listener URL.");
+      expect(await (await fetch(url)).json()).toHaveProperty("nativeScript", script(root));
+    } finally {
+      if (child.exitCode === null) child.kill("SIGTERM");
+      await child.exited;
+    }
+    return { command: [...command, "tui"],
+      env: { ...sandbox.env, OMO_WEB_BIN: script(root) } };
+  } });
+}, 15_000);
+
+test.skipIf(!supported)("The PTY shows no service actions on an unsupported platform", async () => {
+  await terminalFixture(86, 22, false, async view => {
+    await view.after(/> Start web/u);
+    const mark = view.mark();
+    view.keys("\x1b[B".repeat(3) + "\r");
+    await view.after(/> Back[\s\S]*supported on Linux and Windows only/u, mark);
+    expect(view.raw().slice(mark)).not.toContain("Register and start");
+    view.keys("q");
+    expect(await view.exited).toBe(0);
+  }, { async prepare(_root, entry) {
+    if (!node) throw new Error("Node is required to run the launcher.");
+    return { command: [node, "--input-type=module", "-e", `
+      Object.defineProperty(process, 'platform', { value: 'darwin' });
+      const { startTui } = await import(${JSON.stringify(launcher)});
+      process.exitCode = await startTui({ entry: ${JSON.stringify(entry)}, version: "test" });`], env: { LC_ALL: "en_US.UTF-8" } };
+  } });
+});
 
 test.skipIf(!supported)("The terminal launcher edits directories and starts and stops the selected Web service", async () => {
   await terminalFixture(84, 24, true, async view => {
@@ -177,7 +377,7 @@ test.skipIf(!supported)("A narrow no-color terminal remains usable after resize 
 
 test.skipIf(!supported)("A Chinese PTY defaults the remote risk confirmation to Back without launching", async () => {
   await terminalFixture(44, 14, false, async view => {
-    await view.after(/启动服务/u);
+    await view.after(/启动 Web/u);
     let mark = view.mark();
     view.keys("\r");
     await view.after(/> 返回/u, mark);
@@ -186,13 +386,13 @@ test.skipIf(!supported)("A Chinese PTY defaults the remote risk confirmation to 
     expect(prompt).toMatch(/无密码.*工作目录/u);
     mark = view.mark();
     view.keys("\r");
-    await view.after(/> 启动服务/u, mark);
+    await view.after(/> 启动 Web/u, mark);
     mark = view.mark();
     view.keys("\r");
     await view.after(/> 返回/u, mark);
     mark = view.mark();
     view.keys("\x1b");
-    await view.after(/> 启动服务/u, mark);
+    await view.after(/> 启动 Web/u, mark);
     view.keys("q");
     expect(await view.exited).toBe(0);
     await expect(stat(view.launchLog)).rejects.toHaveProperty("code", "ENOENT");
@@ -627,6 +827,7 @@ test.if(Boolean(node && installedCli))("Installed launcher rotates a short passw
   const env = {
     ...process.env, LC_ALL: "en_US.UTF-8", OMO_WEB_PORT: "0", OMO_WEB_HOST: "127.0.0.1", OMO_WEB_WORKSPACES: root,
     OMO_WEB_DATA: data, OMO_WEB_PASSWORD_FILE: path, OMO_WEB_PROXY_ORIGIN: origin.origin,
+    OMO_WEB_CLI_AGENT_DIR: join(root, "native profile"), OMO_OFFLINE: "1",
   };
   const module = new URL("launcher-settings.js", pathToFileURL(installedCli)).href;
   const passwords = ["long fixture credential", "new-7"] as const;

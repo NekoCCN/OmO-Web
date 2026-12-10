@@ -88,6 +88,57 @@ async function capture(browser: Bun.WebView, name: string): Promise<void> {
   if (evidence) await Bun.write(join(evidence, `${name}.png`), await browser.screenshot());
 }
 
+browserTest("Mobile tool disclosures and buttons avoid the rectangular native tap overlay while keeping press and keyboard feedback", async () => {
+  const calls = [call("tap-card", "bash", { command: "printf fixture" }),
+    call("tap-read-one", "read", { path: "src/main.ts" }), call("tap-read-two", "read", { path: "src/server.ts" })];
+  await withWorkbench(390, [{ role: "user", content: "Inspect the workspace" }, assistant(...calls),
+    ...calls.map(item => result(String(item.id), String(item.name), false, "Finished"))], async browser => {
+    await browser.cdp("Emulation.setTouchEmulationEnabled", { enabled: true });
+    const selectors = [".message--tool > .tool-details > .tool-summary", ".tool-group-summary", "#command-mode", "#open-navigation"];
+    const observed = await browser.evaluate(`(${JSON.stringify(selectors)}).map(selector => {
+      const node = document.querySelector(selector);
+      if (!node) throw new Error(selector + " did not render");
+      const css = getComputedStyle(node);
+      return { highlight: css.webkitTapHighlightColor, rounded: parseFloat(css.borderTopLeftRadius) > 0 };
+    })`);
+    expect(observed).toEqual(selectors.map(() => ({ highlight: "rgba(0, 0, 0, 0)", rounded: true })));
+    await browser.cdp("Emulation.setTouchEmulationEnabled", { enabled: false });
+    for (const selector of selectors) {
+      const node = `document.querySelector(${JSON.stringify(selector)})`;
+      const [x, y] = await browser.evaluate<[number, number]>(`(() => {
+        const element = ${node};
+        element.scrollIntoView({ block: "center", behavior: "instant" });
+        const rect = element.getBoundingClientRect();
+        return [Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2)];
+      })()`);
+      expect(await browser.evaluate(`${node}.contains(document.elementFromPoint(${x}, ${y}))`)).toBe(true);
+      const css = () => browser.evaluate<{ active: boolean; background: string }>(`({
+        active: ${node}.matches(":active"), background: getComputedStyle(${node}).backgroundColor
+      })`);
+      const before = await css();
+      await browser.cdp("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+      // Sample the painted end of this background transition, not the first
+      // frame (or the unrelated perpetual tool running indicator).
+      await browser.evaluate(`(async () => {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        getComputedStyle(${node}).backgroundColor;
+        await Promise.all(${node}.getAnimations().filter(a => a.transitionProperty === "background-color").map(a => a.finished));
+      })()`);
+      const down = await css();
+      await capture(browser, `pressed-${selectors.indexOf(selector)}`);
+      await browser.cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: 1, y: 1, button: "left", clickCount: 1 });
+      expect(down).toMatchObject({ active: true });
+      expect(down.background).not.toBe(before.background);
+    }
+    await browser.evaluate(`document.querySelector("#transcript").focus()`);
+    await browser.press("Tab");
+    expect(await browser.evaluate(`(() => {
+      const node = document.activeElement;
+      return node.matches(".tool-summary:focus-visible") && getComputedStyle(node).outlineStyle === "solid";
+    })()`)).toBe(true);
+  });
+});
+
 browserTest("motion speed changes actual effect timing independently of strength and survives reload", async () => {
   await withWorkbench(390, [{ role: "user", content: "Keep the current view." }], async browser => {
     const durations = () => browser.evaluate<number[]>(`(() => {

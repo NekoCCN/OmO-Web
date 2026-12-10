@@ -8,11 +8,15 @@ type SessionState = { messages: unknown[]; name?: string };
 
 const sessions = new Map<string, SessionState>();
 const hanging = new Map<string, boolean>();
+const held = new Map<string, () => void>();
 let sequence = 0;
 let runs = 0;
 const lines = createInterface({ input: process.stdin });
 const send = (value: unknown) => process.stdout.write(`${JSON.stringify(value)}\n`);
 const model = { id: "fixture", provider: "local", name: "Fixture model", baseUrl: "https://credential.invalid" };
+const packageRepo = "git:github.com/NekoCCN/extra-omo-extension";
+const packageSource = `${packageRepo}@ffc0bcceaae9945079583c72633a84a319129057`;
+const installed = process.argv.includes("--machine-catalog");
 
 const registry = [
   { name: "echo", description: "Echo command", source: "extension",
@@ -20,6 +24,19 @@ const registry = [
   { name: "fix-tests", description: "Fix failing tests", source: "prompt" },
   { name: "skill:pdf-tools", description: "PDF tools", source: "skill" },
   { name: "hang-start", description: "Hanging command for busy tests", source: "extension" },
+  ...(installed ? [
+    ...["acp-model", "actions", "agent-detail", "auto-compact", "background", "mode", "prompts", "subagent-model"].map(name => ({
+      name, description: "Machine command", source: "extension",
+      sourceInfo: { origin: "package", source: name === "prompts" ? packageRepo : name === "mode" ? `${packageRepo}@release/v1.2` : packageSource,
+        path: "/fixture/extension.ts" },
+    })),
+    { name: "lookalike", source: "extension", sourceInfo: { origin: "package", source: `${packageRepo}.fork@main` } },
+    { name: "bad-ref", source: "extension", sourceInfo: { origin: "package", source: `${packageRepo}@evil ref` } },
+    { name: "duplicate-row", source: "extension", sourceInfo: { origin: "package", source: packageRepo } },
+    { name: "duplicate-row", source: "prompt" },
+    { name: "top-level", source: "extension", sourceInfo: { origin: "top-level", source: packageSource } },
+    { name: "template", source: "prompt", sourceInfo: { origin: "package", source: packageSource } },
+  ] : []),
   ...(process.argv.includes("--restricted-catalog")
     ? ["reasoning", "efforts", "todo", "tasks", "dag", "task-kill", "compact", "settings", "reload",
       "rules", "history", "files", "remote", "tui", "recompile", "account"].map(name => ({
@@ -87,6 +104,8 @@ for await (const line of lines) {
       reply({ commands: registry });
       break;
     case "get_session_stats":
+      held.get(route)?.();
+      held.delete(route);
       reply({ totalMessages: session?.messages.length ?? 0, cost: 0 });
       break;
     case "get_pending_inputs":
@@ -114,6 +133,81 @@ for await (const line of lines) {
       const first = text.trim().split(/\s+/)[0] ?? "";
       const turnId = `turn-${runs + 1}`;
       const echoId = typeof request.clientMessageId === "string" ? { clientMessageId: request.clientMessageId } : {};
+      if (installed && text === "/fixture-stop") process.exit(0);
+      if (installed && first === "/prompts") {
+        const notify = (message: string, sessionId = route) => ({
+          type: "extension_ui_request", method: "notify", notifyType: "info", id: `notice-${++runs}`, message, sessionId,
+        });
+        const data = { disposition: "handled", ...echoId };
+        const receipt = (fields: object) => `OMO_EXT_V1 ${JSON.stringify({ version: 1, command: "prompts", ...fields })}`;
+        if (!text.startsWith("/prompts --json ")) {
+          if (text === "/prompts hold") {
+            held.set(route, () => reply(data));
+            send(notify("fixture:raw-running"));
+          } else {
+            send(notify("fixture:ordinary-notice"));
+            reply(data);
+          }
+          break;
+        }
+        const input = JSON.parse(text.slice("/prompts --json ".length));
+        if (request.expandPromptTemplates === false) {
+          // Pinned Native disables extension routing as well as templates.
+          session?.messages.push({ role: "user", content: [{ type: "text", text }], timestamp: 8 });
+          reply({ ...data, disposition: "started" });
+          break;
+        }
+        if (request.unknownCommandAsText !== false) {
+          send(notify(receipt({ ok: true, result: { raw: "raw-receipt-must-not-broadcast" } })));
+          reply(data);
+          break;
+        }
+        if (input.scenario === "rpc-error") {
+          refuse("Native diagnostic: /home/local/private/secret and --token=secret-witness");
+          break;
+        }
+        const result = input.scenario === "large" ? { value: "中".repeat(22_000) }
+          : input.scenario === "boundary" ? { value: "x".repeat(65_536 - Buffer.byteLength(receipt({ ok: true, result: { value: "" } }).slice("OMO_EXT_V1 ".length))) }
+            : { prompt: { name: "fixture", text: input.text?.length > 1000 ? "" : input.text ?? "" }, bytes: Buffer.byteLength(JSON.stringify(input)),
+              sessionFile: "/home/local/private/session.jsonl", manifest: "/home/local/manifest.json",
+              nested: { profile: "default", module: "/home/local/adapter.mjs", configPath: "local-config.json",
+                argv: ["--token", "argv-witness"], apiToken: "token-witness",
+                credentials: { header: "secret-witness" }, reason: "Could not read (/home/local/config.json)" } };
+        const frame = notify(input.scenario === "bad-json" ? "OMO_EXT_V1 {\"version\":1,\"command\":\"prompts\""
+          : input.scenario === "failed" ? receipt({ ok: false, error: { code: "confirmation_required",
+            message: "Set confirm to true. File: /home/local/private/secret; token=secret-witness" } })
+            : receipt({ ok: true, result }));
+        if (input.scenario === "late") {
+          // One write ensures a only-awaiting implementation would see this event before its promise resumes.
+          process.stdout.write(`${JSON.stringify({ id: request.id, type: "response", command: "prompt", success: true, data })}\n${JSON.stringify(frame)}\n`);
+          break;
+        }
+        if (input.scenario === "hold") {
+          held.set(route, () => { send(frame); reply(data); });
+          send(notify("fixture:machine-running"));
+          break;
+        }
+        if (input.scenario === "other-session") send({ ...frame, sessionId: [...sessions.keys()].find(key => key !== route) });
+        else if (input.scenario === "wrong-command") send(notify(frame.message.replace('"command":"prompts"', '"command":"mode"')));
+        else if (input.scenario === "replaced") {
+          send({ type: "session_replaced", sessionId: route });
+          send(frame);
+        } else if (input.scenario !== "missing" && input.scenario !== "handler-error") send(frame);
+        if (input.scenario === "duplicate") send(frame);
+        if (input.scenario === "handler-error") {
+          send(notify("Hot-reloading: /home/local/profile-settings.json"));
+          send(notify("Hot-reloaded: /home/local/profile-settings.json"));
+          send({ type: "extension_error", sessionId: route, extensionPath: "command:prompts", event: "command",
+            error: "stale extension generation after reload in /home/local/private/adapter.mjs" });
+          reply(data);
+          break;
+        }
+        if (input.scenario === "not-handled") reply({ ...data, disposition: "started" });
+        else if (input.scenario === "duplicate-prompt") reply({ ...data, duplicate: true });
+        else if (input.scenario === "wrong-message-id") reply({ ...data, clientMessageId: "irrelevant" });
+        else reply(data);
+        break;
+      }
       if (text === text.trimStart() && COMMAND_TOKEN.test(first)) {
         const canonical = canonicalFor(first);
         if (!canonical) {

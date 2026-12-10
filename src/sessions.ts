@@ -3,6 +3,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { MessagesFrameError } from "./bounded-messages.ts";
 import { composeMessage, projectCommands, refuseRuntimeCommandRelay, resolveCommand } from "./commands.ts";
+import { ExtensionReceiptWindow, serializeExtensionInput } from "./extension-receipt.ts";
 import { modelProfile, registeredModel } from "./model-options.ts";
 import type { ModelTarget } from "./model-options.ts";
 import { applyBackgroundAction, readBackground } from "./native-background.ts";
@@ -13,7 +14,7 @@ import { bindNativeRuntime, navigateSessionTree, readBranchRuntime, readCurrentT
 import type { NativeRuntimeBinding, RuntimeInactiveReason, RuntimeReadScope } from "./native-runtime.ts";
 import type { DagScope } from "./native-runtime-projection.ts";
 import { readNativeSurfaces } from "./native-surfaces.ts";
-import { WebError, array, browserEvent, model, pick, record, sessionKey, state, TERMINAL_LOG_LIMIT } from "./protocol.ts";
+import { WebError, array, browserEvent, machineNotice, model, pick, record, sessionKey, state, TERMINAL_LOG_LIMIT } from "./protocol.ts";
 import type { BackgroundAge, MonitorEnded, MonitorSnapshot, ShellSnapshot } from "./protocol.ts";
 import type { Action, SessionKey, WireObject } from "./protocol.ts";
 import type { Engine } from "./engine.ts";
@@ -88,6 +89,7 @@ type PendingSnapshot = {
   waiters: number;
 };
 const sessionChanged = () => new WebError(409, "session_changed", "会话连接已切换，请重新读取。");
+const extensionBusy = () => new WebError(409, "session_busy", "请等当前会话操作结束后再执行命令。");
 const cliOpenKey = (cwd: string, id: string) => JSON.stringify([cwd, id]);
 const historyRemoving = () => new WebError(409, "history_delete_in_progress", "这条 CLI 历史正在移除，请刷新后重试。");
 const resumeSourceChanged = () => new WebError(409, "resume_source_changed", "共享会话日志已不在或已变化，无法恢复。");
@@ -117,6 +119,8 @@ export class Sessions {
   readonly #releasing = new Set<SessionKey>();
   readonly #closing = new Map<SessionKey, { live: LiveSession; ended: boolean }>();
   readonly #actionWrites = new Map<LiveSession, Map<Promise<WireObject>, string>>();
+  readonly #extensionCommands = new Map<SessionKey, { live: LiveSession; receipt?: ExtensionReceiptWindow }>();
+  readonly #uncertainInput = new WeakSet<LiveSession>();
   readonly #modelWrites = new Set<SessionKey>();
   readonly #treeCursors = new TreeCursors();
   readonly #treeWrites = new WeakMap<NativeRuntimeBinding, { pending: boolean }>();
@@ -131,7 +135,7 @@ export class Sessions {
   constructor(dataDir: string, readonly workspaces: readonly string[] | WorkspaceAccess, readonly engine: Engine,
     readonly fanout: (value: WireObject) => void,
     readonly resolveCli?: (nativeSessionId: string, cwd: string) => Promise<{ sourcePath: string }>,
-    readonly hostGuard?: { sameProfile: boolean; profileDir?: string }) {
+    readonly hostGuard?: { sameProfile: boolean; profileDir?: string; extraCommandPaths?: ReadonlySet<string> }) {
     this.#directory = resolve(dataDir, "sessions");
     this.#transcripts = new TranscriptCache();
     this.#branches = new SessionBranches(engine, route => [...this.#live.values()].some(live => live.route === route));
@@ -455,6 +459,7 @@ export class Sessions {
 
   async #resume(row: SavedSession) {
     if (this.#releasing.has(row.id)) throw releaseInProgress();
+    if (this.#extensionCommands.has(row.id)) throw extensionBusy();
     if (row.nativeId && this.#cliRemoving.has(cliOpenKey(row.cwd, row.nativeId))) throw historyRemoving();
     const opening = this.#opening.get(row.id);
     if (opening) { await opening; return; }
@@ -685,6 +690,14 @@ export class Sessions {
     const target = [...this.#live.entries()].find(([, live]) => frame.sessionId === live.route);
     if (!target) return;
     const [sessionId, live] = target;
+    const active = this.#extensionCommands.get(sessionId);
+    const receipt = active?.live === live && this.engine.status === live.host && !this.#releasing.has(sessionId)
+      ? active.receipt : undefined;
+    if (machineNotice(frame)) {
+      receipt?.observe(frame);
+      return;
+    }
+    if (frame.type === "extension_error" && receipt?.observeError(frame)) return;
     if (frame.type === "session_info_changed" && this.#rows.get(sessionId)?.autoTitle) {
       const name = typeof frame.name === "string" ? frame.name.trim().slice(0, 120) : "";
       if (name && !/[\p{Cc}\p{Cf}]/u.test(name)) {
@@ -1011,7 +1024,7 @@ export class Sessions {
         this.#treeWrites.set(target, write);
         this.#treeCursors.invalidate(target);
         this.#transcripts.invalidate(id);
-      }, () => this.#live.get(id)?.running === true || this.#modelWrites.has(id) ||
+      }, () => this.#live.get(id)?.running === true || this.#modelWrites.has(id) || this.#extensionCommands.has(id) ||
         (typeof scope !== "string" && this.#treeWrites.get(scope.target)?.pending === true));
     } finally {
       if (write) write.pending = false;
@@ -1083,6 +1096,7 @@ export class Sessions {
     const live = this.#live.get(id);
     if (this.workspaces instanceof WorkspaceAccess) await this.#requireRowWorkspace(row);
     if (this.#opening.has(id) || this.#releasing.has(id)) throw releaseInProgress();
+    if (this.#extensionCommands.has(id)) throw extensionBusy();
     if (this.#live.get(id) !== live) throw sessionChanged();
     if (!live) throw new WebError(409, "session_not_open", "会话未接入引擎，请先恢复会话。");
     this.#releasing.add(id);
@@ -1422,16 +1436,18 @@ export class Sessions {
   }
 
   async options(id: SessionKey) {
-    const params = { sessionId: this.#route(id) };
+    const live = this.#binding(id);
+    const params = { sessionId: live.route };
     const [models, levels, commands] = await Promise.all([
       this.engine.requestExisting("get_available_models", params),
       this.engine.requestExisting("get_available_thinking_levels", params),
       this.engine.requestExisting("get_commands", params),
     ]);
+    if (this.#live.get(id) !== live || this.engine.status !== live.host || this.#releasing.has(id)) throw sessionChanged();
     return {
       models: array(models.models).map(model),
       levels: array(levels.levels),
-      commands: projectCommands(commands.commands),
+      commands: projectCommands(commands.commands, this.hostGuard?.extraCommandPaths),
     };
   }
 
@@ -1584,10 +1600,81 @@ export class Sessions {
     return { inputs, truncated };
   }
 
+  async #extensionCommand(id: SessionKey, row: SavedSession, live: LiveSession,
+    action: Extract<Action, { action: "command" }>, input: WireObject, checkBinding: () => void) {
+    const check = () => {
+      checkBinding();
+      if (this.#stopping || this.#opening.has(id) || [...this.#live].some(([other, binding]) => other !== id && binding.route === live.route)) {
+        throw sessionChanged();
+      }
+    };
+    check();
+    if (this.#actionWrites.has(live) || this.#modelWrites.has(id) ||
+        (live.runtime && this.#treeWrites.get(live.runtime)?.pending)) throw extensionBusy();
+    if (this.#uncertainInput.has(live)) {
+      throw new WebError(409, "extension_dispatch_uncertain", "先前输入没有确认。请确认会话状态后重新连接，不要直接重复提交。");
+    }
+    const json = serializeExtensionInput(input);
+    const active: { live: LiveSession; receipt?: ExtensionReceiptWindow } = { live };
+    this.#extensionCommands.set(id, active);
+    const params = { sessionId: live.route };
+    const nativeFailure = (error: unknown, dispatched: boolean): never => {
+      if (!(error instanceof WebError)) throw error;
+      if (error.status === 503) throw new WebError(503, "engine_unavailable", "OmO 连接已断开，未确认命令结果。");
+      if (error.status === 504) throw new WebError(504, "engine_timeout", "OmO 未及时确认操作。请先确认状态，不要直接重复提交。");
+      if (error.status === 429) throw new WebError(429, "bridge_busy", "OmO 当前操作过多。");
+      throw new WebError(dispatched && error.status === 409 ? 409 : 502, "extension_dispatch_failed",
+        "OmO 未确认命令结果。请先确认状态，不要直接重复提交。");
+    };
+    try {
+      const current = await this.engine.requestExisting("get_state", params).catch(error => nativeFailure(error, false));
+      check();
+      if (live.runtime && (current.cwd !== live.runtime.cwd || current.sessionId !== live.runtime.sessionId ||
+          current.sessionFile !== live.runtime.sessionFile)) throw sessionChanged();
+      const readiness = closeState.partial({ pendingMessageCount: true }).safeParse(current);
+      if (!readiness.success || hasActiveTurn({ pendingMessageCount: 0, ...readiness.data }) || live.running || row.archived ||
+          current.archived === true || (readiness.data.pendingMessageCount ?? 0) > 0 ||
+          array(current.pendingDialogs).length > 0 || array(current.pendingQuestions).length > 0) throw extensionBusy();
+      const registry = await this.engine.requestExisting("get_commands", params).catch(error => nativeFailure(error, false));
+      check();
+      if (live.running) throw extensionBusy();
+      const target = resolveCommand(projectCommands(registry.commands, this.hostGuard?.extraCommandPaths), action.invocation);
+      if (!target) throw new WebError(400, "unknown_command", "该命令不存在或在此会话不可用，不会发送给模型。");
+      if (target.machine !== "omo-ext-v1") throw new WebError(400, "extension_unavailable", "该命令不支持结构化调用。");
+
+      const receipt = active.receipt = new ExtensionReceiptWindow(target.name);
+      const clientMessageId = action.clientMessageId ?? crypto.randomUUID();
+      const prompt = await this.engine.requestExisting("prompt", {
+        ...params, message: `${target.invocation} --json ${json}`, clientMessageId,
+        // Native gates extension handlers and prompt templates on the same flag.
+        unknownCommandAsText: false, expandPromptTemplates: true,
+      }, 90_000).then(reply => {
+        receipt.close();
+        return reply;
+      }, error => {
+        receipt.close();
+        if (error instanceof WebError && error.status >= 500) this.#uncertainInput.add(live);
+        return nativeFailure(error, true);
+      });
+      check();
+      if (prompt.disposition !== "handled" || prompt.duplicate === true || prompt.clientMessageId !== clientMessageId) {
+        throw new WebError(502, "extension_not_handled", "OmO 未确认此扩展命令已处理。请勿直接重复提交。");
+      }
+      const extension = receipt.result();
+      await this.#persist(id, previous => ({ ...(previous ?? row), updatedAt: Date.now() }));
+      check();
+      return { ...pick(prompt, ["disposition", "turnId", "clientMessageId"]), extension };
+    } finally {
+      active.receipt?.close();
+      this.#extensionCommands.delete(id);
+    }
+  }
+
   async action(id: SessionKey, action: Action, attachments?: AttachmentStore): Promise<{ result: WireObject; session: SessionView }> {
     // Inputs and UI answers must still work while compaction or a prompt is active.
     const row = this.#row(id);
     if (this.#releasing.has(id)) throw releaseInProgress();
+    if (this.#extensionCommands.has(id)) throw extensionBusy();
     if (action.action === "close") return { result: {}, session: await this.#close(row) };
     if (action.action === "resume") {
       await this.#resume(row);
@@ -1607,15 +1694,21 @@ export class Sessions {
       if (this.engine.status !== host || this.#live.get(id) !== binding) throw sessionChanged();
     };
     check();
+    if (this.#extensionCommands.has(id)) throw extensionBusy();
     const live = this.#binding(id);
     const request = async (name: string, fields: WireObject = {}, timeout?: number) => {
       check();
+      if (this.#extensionCommands.has(id)) throw extensionBusy();
       const pending = this.engine.requestExisting(name, { ...fields, sessionId: live.route }, timeout);
       if (name === "get_commands" || name === "get_state") return pending;
       const writes = this.#actionWrites.get(live) ?? new Map<Promise<WireObject>, string>();
       this.#actionWrites.set(live, writes);
       writes.set(pending, name);
-      try { return await pending; } finally {
+      try { return await pending; } catch (error) {
+        if ((name === "prompt" || name === "steer" || name === "follow_up") &&
+            error instanceof WebError && error.status >= 500) this.#uncertainInput.add(live);
+        throw error;
+      } finally {
         writes.delete(pending);
         if (!writes.size) this.#actionWrites.delete(live);
       }
@@ -1648,6 +1741,10 @@ export class Sessions {
       }
       case "command": {
         refuseRuntimeCommandRelay(action.invocation);
+        if (action.input !== undefined) {
+          result = await this.#extensionCommand(id, row, live, action, action.input, check);
+          break;
+        }
         const catalog = projectCommands((await request("get_commands")).commands);
         const target = resolveCommand(catalog, action.invocation);
         if (!target) throw new WebError(400, "unknown_command", "该命令不存在或在此会话不可用，不会发送给模型。");

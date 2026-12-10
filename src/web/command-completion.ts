@@ -1,6 +1,7 @@
 import { BUILTIN_COMMANDS, parseBuiltinInput } from "./builtin-commands.ts";
 import { commandListIndex, isPlainCommandKey, scrollCommandRow } from "./command-list-keys.ts";
 import { el, list, object, str } from "./dom.ts";
+import { getExtraExtensionCommand } from "./extra-extension-actions.ts";
 
 export const commandToken = /^(?:\/(?:[A-Za-z0-9_-]{1,64}|skill:[A-Za-z0-9-]{1,64})|\$[A-Za-z0-9-]{1,64})$/;
 const prefix = /^(?:\/(?:[A-Za-z0-9_-]{0,64}|skill:[A-Za-z0-9-]{0,64})|\$[A-Za-z0-9-]{0,64})$/;
@@ -11,6 +12,12 @@ export function commandCatalog(raw: unknown) {
     ...BUILTIN_COMMANDS.map(command => ({ ...command, source: "builtin" })),
     ...list(raw).map(object).filter(command => parseBuiltinInput(str(command.invocation)).kind === "plain"),
   ];
+}
+
+export function installedExtension(command: ReturnType<typeof commandCatalog>[number]) {
+  const invocation = str(command.invocation);
+  if (command.source !== "extension" || !("machine" in command) || command.machine !== "omo-ext-v1" || !invocation.startsWith("/")) return;
+  return getExtraExtensionCommand(invocation.slice(1));
 }
 
 export function inlineCommandCompletion(input: HTMLTextAreaElement, popup: HTMLElement) {
