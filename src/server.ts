@@ -28,6 +28,7 @@ import { headers, loadWebAccess, WebAccessConfigError } from "./web-access.ts";
 import { webAsset } from "./web-assets.ts";
 import { loginPage } from "./web-login.ts";
 import { MAX_WORKSPACE_UPLOAD_BYTES, WorkspaceAccess, workspacePlatform } from "./workspace-access.ts";
+import { sameDirectoryIdentity } from "./cli-history-identity.ts";
 import { downloadWorkspaceFile } from "./workspace-download.ts";
 import { WorkbenchState, workbenchMutation } from "./workbench-state.ts";
 
@@ -188,11 +189,11 @@ export async function startApp(settings: AppSettings) {
       ...(exact ? ["exact", session.journal] : [])])).digest("hex");
   async function activityFor(durableId: string, cwd: string, expectedKey?: string): Promise<Response> {
     const key = await workspaces.exact(cwd);
-    if (key === undefined || (expectedKey !== undefined && key !== expectedKey)) {
+    if (key === undefined || (expectedKey !== undefined && !sameDirectoryIdentity(expectedKey, key))) {
       throw new WebError(403, "workspace_refused", "此工作目录已不可用。");
     }
     const data = await native.read(durableId, cwd);
-    if (expectedKey !== undefined && await workspaces.exact(cwd) !== expectedKey) {
+    if (expectedKey !== undefined && !sameDirectoryIdentity(expectedKey, await workspaces.exact(cwd) ?? "")) {
       throw new WebError(403, "workspace_refused", "此工作目录已不可用。");
     }
     return activityResponse(data);
@@ -300,7 +301,8 @@ export async function startApp(settings: AppSettings) {
         }
       }
     }
-    if (!selected || selected.workspaceKey === undefined || await workspaces.exact(selected.cwd) !== selected.workspaceKey) {
+    if (!selected || selected.workspaceKey === undefined ||
+        !sameDirectoryIdentity(selected.workspaceKey, await workspaces.exact(selected.cwd) ?? "")) {
       throw new WebError(404, "history_not_found", "找不到这条 CLI 历史，请刷新列表。");
     }
     return selected;
@@ -312,10 +314,10 @@ export async function startApp(settings: AppSettings) {
     const catalog = scopedHistorySessions.get(cwd);
     const selections = ids.map(id => {
       const row = catalog?.get(id);
-      return { id, row: row?.cwd === cwd && row.workspaceKey === workspaceKey ? row : undefined };
+      return { id, row: row?.cwd === cwd && row.workspaceKey !== undefined && sameDirectoryIdentity(row.workspaceKey, workspaceKey) ? row : undefined };
     });
     const removal = await removeHistorySelections(request, selections, async () => {
-      if (await workspaces.exact(cwd) !== workspaceKey) {
+      if (!sameDirectoryIdentity(workspaceKey, await workspaces.exact(cwd) ?? "")) {
         throw new WebError(403, "workspace_refused", "此工作目录未获授权或已不可用。");
       }
     });
@@ -468,7 +470,7 @@ export async function startApp(settings: AppSettings) {
             throw new WebError(403, "workspace_refused", "此工作目录未获授权或已不可用。");
           }
           const { available, sessions: rows } = await history.listWithIds(scope);
-          if (scope !== undefined && await workspaces.exact(scope.root) !== scope.workspaceKey) {
+          if (scope !== undefined && !sameDirectoryIdentity(scope.workspaceKey ?? "", await workspaces.exact(scope.root) ?? "")) {
             throw new WebError(403, "workspace_refused", "此工作目录未获授权或已不可用。");
           }
           const returned = new Map<string, ScopedSummary>();

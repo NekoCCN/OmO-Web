@@ -27,6 +27,7 @@ import type { BranchOptions, BranchSelection, LoadedBranchSource, PreparedBranch
 import { StreamSpeed } from "./stream-speed.ts";
 import { jsonBytes, snapshotStateTooLarge, TranscriptCache, TRANSCRIPT_PAGE_BYTES } from "./transcript-pages.ts";
 import { WorkspaceAccess } from "./workspace-access.ts";
+import { sameDirectoryIdentity } from "./cli-history-identity.ts";
 
 const savedSession = z.strictObject({
   id: sessionKey,
@@ -159,7 +160,13 @@ export class Sessions {
     const rows = [...this.#rows.values()];
     const cwds = new Set(rows.filter(row => this.#workspaceKeyForRow(row) !== undefined).map(row => row.cwd));
     const keys = new Map(await Promise.all([...cwds].map(async cwd => [cwd, await policy.exact(cwd)] as const)));
-    return this.#views(rows.filter(row => keys.get(row.cwd) !== undefined && keys.get(row.cwd) === this.#workspaceKeyForRow(row)));
+    // A row key recorded before a reboot carries a stale device number for
+    // the same directory; compare identity, not the full key string.
+    return this.#views(rows.filter(row => {
+      const live = keys.get(row.cwd);
+      const expected = this.#workspaceKeyForRow(row);
+      return live !== undefined && expected !== undefined && (live === expected || sameDirectoryIdentity(expected, live));
+    }));
   }
 
   workspaceInUse(path: string, retained: ReadonlySet<string>): boolean {
@@ -265,7 +272,7 @@ export class Sessions {
   async #requireWorkspace(cwd: string, expectedKey?: string): Promise<string | undefined> {
     if (this.workspaces instanceof WorkspaceAccess) {
       const key = await this.workspaces.exact(cwd);
-      if (key !== undefined && (expectedKey === undefined || key === expectedKey)) return key;
+      if (key !== undefined && (expectedKey === undefined || key === expectedKey || sameDirectoryIdentity(expectedKey, key))) return key;
     } else if (this.workspaces.includes(cwd) && await realpath(cwd).catch(() => undefined) === cwd &&
       (await lstat(cwd).catch(() => undefined))?.isDirectory()) {
       return undefined;
@@ -1049,9 +1056,11 @@ export class Sessions {
    * nor shadow the currently authorized journal on resume. */
   findAlias(nativeSessionId: string, cwd: string, workspaceKey?: string): SessionKey | undefined {
     for (const row of this.#rows.values()) {
+      const rowKey = this.#workspaceKeyForRow(row);
+      const keyMatches = workspaceKey !== undefined && rowKey !== undefined &&
+        (rowKey === workspaceKey || sameDirectoryIdentity(rowKey, workspaceKey));
       if (row.cwd === cwd && row.nativeId === nativeSessionId &&
-        (!(this.workspaces instanceof WorkspaceAccess) ||
-          (workspaceKey !== undefined && this.#workspaceKeyForRow(row) === workspaceKey))) return row.id;
+        (!(this.workspaces instanceof WorkspaceAccess) || keyMatches)) return row.id;
     }
     return undefined;
   }

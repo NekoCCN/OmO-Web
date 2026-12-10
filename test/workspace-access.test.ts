@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { lstat, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -114,6 +115,42 @@ test("strict one-shot confirmation grants only on allow, refreshes history and p
   expect(afterDelete.bootstrap.workspaces).toEqual([root]);
   expect((await afterDelete.post("workspaces/browse", { path: outside })).status).toBe(403);
   expect((await afterDelete.post(`sessions/${session.id}/actions`, { action: "resume" })).status).toBe(403);
+});
+
+test("a stored key with a stale device number still restores the same folder", async () => {
+  const { app, base, outside, root, post, start } = await launch();
+  const prepared = await (await post("workspaces/prepare", { path: outside })).json();
+  expect((await post("workspaces/confirm", { confirmation: prepared.confirmation, allow: true })).status).toBe(200);
+  const created = await post("sessions", { cwd: outside });
+  expect(created.status).toBe(201);
+  const { session } = await created.json();
+  await app.stop();
+  // Simulate a reboot: the device number recorded in both the persisted
+  // workspace root and the saved session predates the current boot, while
+  // inode and birth time still name the same directory.
+  const db = new Database(join(base, "data", "workbench.sqlite"));
+  const row = db.query<{ directory_key: string }, [string]>(
+    "SELECT directory_key FROM workspaces WHERE path = ?").get(outside);
+  expect(row).not.toBeNull();
+  const stale = (key: string) => `424242:${key.slice(key.indexOf(":") + 1)}`;
+  db.query("UPDATE workspaces SET directory_key = ? WHERE path = ?").run(stale(row!.directory_key), outside);
+  db.close();
+  const index = join(base, "data", "sessions", `${session.id}.json`);
+  const saved = JSON.parse(await Bun.file(index).text()) as { workspaceKey?: string };
+  expect(saved.workspaceKey).toBeDefined();
+  await writeFile(index, JSON.stringify({ ...saved, workspaceKey: stale(saved.workspaceKey!) }));
+  const restarted = await start();
+  // The folder and its session come back; only a truly deleted or replaced
+  // directory (different inode/birth time) stays unavailable.
+  expect(restarted.bootstrap.workspaces).toEqual([root, outside]);
+  expect(restarted.bootstrap.sessions).toMatchObject([{ id: session.id, cwd: outside }]);
+  expect((await restarted.post(`sessions/${session.id}/actions`, { action: "resume" })).status).toBe(200);
+  await restarted.app.stop();
+  await rename(outside, join(base, "replaced outside"));
+  await mkdir(outside);
+  const replaced = await start();
+  expect(replaced.bootstrap.workspaces).toEqual([root]);
+  expect((await replaced.post(`sessions/${session.id}/actions`, { action: "resume" })).status).toBe(403);
 });
 
 test("legacy Web rows require the original startup root, not approval of a replacement", async () => {

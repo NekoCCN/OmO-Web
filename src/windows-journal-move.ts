@@ -2,7 +2,7 @@ import { dlopen, ptr } from "bun:ffi";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, opendirSync,
   readSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, parse, relative } from "node:path";
-import { fileStamp, hasFsCode, historyStoreKey, nodeKey } from "./cli-history-identity.ts";
+import { fileStamp, hasFsCode, historyStoreKey, nodeKey, sameDirectoryIdentity } from "./cli-history-identity.ts";
 import type { DeletionInventory, HistoryDeleteStatus, ScopedSummary } from "./cli-history.ts";
 
 const flags = 0x02200000; // OPEN_REPARSE_POINT | BACKUP_SEMANTICS
@@ -64,7 +64,7 @@ export function moveWindowsJournal(row: ScopedSummary, inventory: DeletionInvent
   try {
     if (row.workspaceKey !== undefined) {
       const workspace = found(row.cwd);
-      if (!workspace?.isDirectory() || nodeKey(workspace) !== row.workspaceKey ||
+      if (!workspace?.isDirectory() || !sameDirectoryIdentity(row.workspaceKey, nodeKey(workspace)) ||
           !samePath(realpathSync(row.cwd), row.cwd)) return "stale";
     }
     const volume = handle(root, attributes, shareRead | shareWrite, true);

@@ -11,7 +11,7 @@ import { WorkspaceAccess } from "./workspace-access.ts";
 import { moveWindowsJournal, windowsJournalMoveSupported } from "./windows-journal-move.ts";
 import { historyProfileStore } from "./cli-history-profile.ts";
 import { fileStamp, hasFsCode, historyStoreKey, nodeKey, owned, ownedDirectory,
-  sessionDirName, validHistoryId as validId } from "./cli-history-identity.ts";
+  sameDirectoryIdentity, sessionDirName, validHistoryId as validId } from "./cli-history-identity.ts";
 
 export { sessionDirName } from "./cli-history-identity.ts";
 
@@ -238,7 +238,7 @@ export class CliHistory {
     if (!scanned.available) throw unavailable();
     for (const file of scanned.files) {
       if ((cwd !== undefined && cwd !== file.root) ||
-          (workspaceKey !== undefined && workspaceKey !== file.workspaceKey) || !await this.#rootMatches(file)) continue;
+          (workspaceKey !== undefined && (file.workspaceKey === undefined || !sameDirectoryIdentity(workspaceKey, file.workspaceKey))) || !await this.#rootMatches(file)) continue;
       const header = await this.#headerOf(file.path);
       if (!header || header.sessionId !== id || header.cwd !== file.root) continue;
       if (!await this.#rootMatches(file)) throw notFound();
@@ -259,20 +259,25 @@ export class CliHistory {
     const policy = this.#workspaces;
     const workspaceKey = policy instanceof WorkspaceAccess ? await policy.exact(cwd) : undefined;
     if (policy instanceof WorkspaceAccess ? workspaceKey === undefined ||
-      (expectedKey !== undefined && workspaceKey !== expectedKey) :
+      (expectedKey !== undefined && !sameDirectoryIdentity(expectedKey, workspaceKey)) :
       !policy.includes(cwd) || await realpath(cwd).catch(() => undefined) !== cwd) throw notFound();
     const scanned = await this.#scan({ root: cwd, workspaceKey });
     if (!scanned.available) throw unavailable();
     let sourcePath: string | undefined;
     for (const file of scanned.files) {
-      if (file.root !== cwd || file.workspaceKey !== workspaceKey ||
+      // Without a WorkspaceAccess policy there is no key to compare; the
+      // plain path-list policy above already authorized this cwd.
+      if (file.root !== cwd ||
+        (policy instanceof WorkspaceAccess &&
+          (file.workspaceKey === undefined || workspaceKey === undefined || !sameDirectoryIdentity(file.workspaceKey, workspaceKey))) ||
         await realpath(file.path).catch(() => undefined) !== file.path || !await this.#rootMatches(file)) continue;
       const header = await readOwnedJournalHeader(file.path);
       if (!header || header.sessionId !== id || header.cwd !== cwd || header.version !== 3) continue;
       if (sourcePath !== undefined) throw new WebError(409, "branch_stale", "CLI 会话身份不唯一，请刷新列表。");
       sourcePath = file.path;
     }
-    if (!sourcePath || (policy instanceof WorkspaceAccess && await policy.exact(cwd) !== workspaceKey)) throw notFound();
+    if (!sourcePath || (policy instanceof WorkspaceAccess &&
+        !sameDirectoryIdentity(workspaceKey ?? "", await policy.exact(cwd) ?? ""))) throw notFound();
     return { cwd, nativeSessionId: id, sourcePath, ...(workspaceKey === undefined ? {} : { workspaceKey }) };
   }
 
@@ -349,7 +354,7 @@ export class CliHistory {
 
   async #rootMatches(file: FileRef): Promise<boolean> {
     return !(this.#workspaces instanceof WorkspaceAccess) ||
-      (file.workspaceKey !== undefined && await this.#workspaces.exact(file.root) === file.workspaceKey);
+      (file.workspaceKey !== undefined && sameDirectoryIdentity(file.workspaceKey, await this.#workspaces.exact(file.root) ?? ""));
   }
 
   async #scan(scope?: HistoryDirectory): Promise<{ available: boolean; files: FileRef[]; profileKey?: string;
@@ -370,7 +375,7 @@ export class CliHistory {
       if (scope !== undefined && root !== scope.root) continue;
       const workspaceKey = this.#workspaces instanceof WorkspaceAccess ? await this.#workspaces.exact(root) : undefined;
       if ((this.#workspaces instanceof WorkspaceAccess && workspaceKey === undefined) ||
-        (scope?.workspaceKey !== undefined && workspaceKey !== scope.workspaceKey)) continue;
+        (scope?.workspaceKey !== undefined && (workspaceKey === undefined || !sameDirectoryIdentity(scope.workspaceKey, workspaceKey)))) continue;
       const dir = join(base, sessionDirName(root));
       try {
         const bucket = await lstat(dir, { bigint: true });
@@ -594,7 +599,7 @@ export function quarantineCliHistory(row: ScopedSummary, inventory: DeletionInve
     // to the profile instead and treats an unselected recorded cwd as data.
     if (journal.profileKey === undefined || row.workspaceKey !== undefined) {
       const workspace = statIfPresent(row.cwd);
-      if (!workspace?.isDirectory() || nodeKey(workspace) !== row.workspaceKey || realpathSync(row.cwd) !== row.cwd) return "stale";
+      if (!workspace?.isDirectory() || row.workspaceKey === undefined || !sameDirectoryIdentity(row.workspaceKey, nodeKey(workspace)) || realpathSync(row.cwd) !== row.cwd) return "stale";
     }
     if (!inBucket()) return "unsafe";
     const device = inventory.identity.dev;

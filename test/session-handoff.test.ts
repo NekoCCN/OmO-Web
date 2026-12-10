@@ -165,7 +165,7 @@ describe("sequential handoff HTTP routes", () => {
     expect(again.sessions).toMatchObject([{ id: opaque, adopted: true }]);
   });
 
-  test("CLI history resumes its original journal despite a stale device number on the Web bookmark", async () => {
+  test("CLI history resumes its original journal, adopting the bookmark despite a stale device number", async () => {
     const nativeId = crypto.randomUUID();
     const staleId = crypto.randomUUID();
     const client = await launchHttp([], { prime: async ({ root, agent, cwd }) => {
@@ -183,9 +183,12 @@ describe("sequential handoff HTTP routes", () => {
     const staleBefore = await readFile(stalePath, "utf8");
     const source = join(client.agent, "sessions", sessionDirName(client.cwd), `history-${nativeId.slice(0, 8)}.jsonl`);
     const journalBefore = await readFile(source, "utf8");
-    expect((await client.post(`/api/sessions/${staleId}/actions`, { action: "resume" })).status).toBe(403);
+    // The bookmark's device number is stale but its inode/birth time name
+    // this same directory, so it resumes as the alias of the original
+    // journal instead of being refused for a key-string mismatch.
+    expect((await client.post(`/api/sessions/${staleId}/actions`, { action: "resume" })).status).toBe(200);
     const { sessions: [history] } = await (await client.get("/api/cli-history")).json();
-    expect(history).toMatchObject({ name: "Still authorized", cwd: client.cwd, adopted: false });
+    expect(history).toMatchObject({ name: "Still authorized", cwd: client.cwd, adopted: true });
     const resume = () => client.post(`/api/cli-history/${history.id}/resume`, {});
 
     const replies = await Promise.all([resume(), resume()]);
@@ -193,13 +196,21 @@ describe("sequential handoff HTTP routes", () => {
 
     expect(opened).toMatchObject([200, 200].map(status => ({ status, body: { session: { active: true, cwd: client.cwd } } })));
     const id = opened[0].body.session.id;
-    expect(id).not.toBe(staleId);
+    // The bookmark is the alias, so history resume opens it directly.
+    expect(id).toBe(staleId);
     expect(opened[1].body.session.id).toBe(id);
     expect(await (await client.get("/api/sessions")).json()).toMatchObject({ sessions: [{ id, active: true }] });
     expect(await (await client.get("/api/cli-history")).json()).toMatchObject({ sessions: [{ id: history.id, adopted: true }] });
     expect((await (await resume()).json()).session.id).toBe(id);
     expect(await readFile(source, "utf8")).toBe(journalBefore);
-    expect(await readFile(stalePath, "utf8")).toBe(staleBefore);
+    // The adopted bookmark keeps its id and (now live) workspace key; only
+    // its display name follows the journal. Its stale device number is not
+    // rewritten.
+    expect(JSON.parse(await readFile(stalePath, "utf8"))).toMatchObject({
+      id: staleId, nativeId, cliBookmark: true,
+      workspaceKey: JSON.parse(staleBefore).workspaceKey, name: "Still authorized",
+    });
+    expect(await (await client.get("/api/cli-history")).json()).toMatchObject({ sessions: [{ id: history.id, adopted: true }] });
   });
 
   test("held oversized journals refuse resume without publishing a bookmark", async () => {

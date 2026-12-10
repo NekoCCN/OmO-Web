@@ -4,6 +4,8 @@ import type { BigIntStats } from "node:fs";
 import { link, lstat, mkdir, open, opendir, realpath, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { WebError } from "./protocol.ts";
+import { sameDirectoryIdentity } from "./cli-history-identity.ts";
+export { sameDirectoryIdentity };
 
 export const workspacePlatform = process.platform === "win32" ? "win32" : "posix";
 const MAX_ENTRIES = 256;
@@ -148,12 +150,15 @@ export class WorkspaceAccess {
       if (displayControls.test(entry.path)) continue;
       const configured = directories.find(directory => directory.path === entry.path);
       if (entry.removed) {
-        if (configured?.key === entry.key) entries.push(entry);
+        if (configured && sameDirectoryIdentity(entry.key, configured.key)) entries.push(entry);
         continue;
       }
       if (configured) continue;
       const directory = await canonicalDirectory(entry.path).catch(() => undefined);
-      if (directory && directory.key === entry.key) entries.push(directory);
+      // Store the live key, not the restored one: a device number recorded
+      // before a reboot is stale, and every later comparison in this
+      // process (exact, launchKey, persisted roots) must use one form.
+      if (directory && sameDirectoryIdentity(entry.key, directory.key)) entries.push(directory);
     }
     return new WorkspaceAccess(directories, entries);
   }
