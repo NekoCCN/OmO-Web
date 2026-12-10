@@ -7,6 +7,7 @@ import { WebAccessConfigError } from "./web-access.ts";
 import { missingWebAssets } from "./web-assets.ts";
 import { prepareExtraStartup } from "./extra-startup.ts";
 import { nativeCommand } from "./native-launch-command.ts";
+import { resolveWebAcpLaunch } from "./native-acp-launch.ts";
 
 const port = Number(process.env.OMO_WEB_PORT ?? "4317");
 if (!Number.isInteger(port) || port < 0 || port > 65535) {
@@ -27,9 +28,12 @@ const configuredProfile = process.env.OMO_WEB_CLI_AGENT_DIR ?? (process.env.OMO_
   || process.env.SENPI_CODING_AGENT_DIR || process.env.PI_CODING_AGENT_DIR || join(homedir(), ".omo", "agent"));
 const cliProfile = configuredProfile.trim() ? resolve(configuredProfile) : undefined;
 const native = nativeCommand(process.env, process.platform, process.execPath);
+const acp = await resolveWebAcpLaunch(process.env, cliProfile);
 const app = await startApp({
   port,
   webEnv: process.env,
+  ...(acp === undefined ? {} : { nativeEnv: { ...process.env,
+    OMO_EXTERNAL_SUBAGENTS_MANIFEST: acp.manifest, OMO_PROFILE: acp.profile } }),
   dataDir: resolve(process.env.OMO_WEB_DATA ?? join(homedir(), ".omo-web")),
   workspaces,
   sendFile: true,
@@ -49,7 +53,8 @@ const app = await startApp({
   // host shape whose holder guard refuses a second opener in both directions.
   // Verified on omo 5.1.81 (engine 2026.11.19-5); keep flags minimal so a stock
   // CLI can still open the same journal after a deliberate handoff release.
-  engineCommand: [...native, "--mode", "rpc", "--multi-session",
+  engineCommand: [...(acp ? nativeCommand({ ...process.env, OMO_WEB_BIN: acp.entry, OMO_WEB_NATIVE_SCRIPT: acp.entry },
+    process.platform, process.execPath) : native), "--mode", "rpc", "--multi-session",
     "--offline", "--no-approve", "--session-runtime", "in-process"],
 }).catch(error => {
   if (error instanceof WebAccessConfigError) {

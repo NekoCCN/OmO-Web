@@ -1,12 +1,14 @@
 import { button, el } from "./dom.ts";
 import { tr, uiLocale } from "./locale.ts";
 import type { GenuiSurface } from "./genui-schema.ts";
+import { genuiRich } from "./genui-rich.ts";
+import type { GenuiIdentity } from "./genui-state.ts";
 
-export type GenuiSelection = (sessionId: string, visibleSelection: string) => boolean;
+export type GenuiSelection = (sessionId: string, visibleSelection: string, kind?: "form") => boolean;
 
 let surfaceSerial = 0;
 
-export function renderGenui(surface: GenuiSurface, select?: (value: string) => boolean): HTMLElement {
+export function renderGenui(surface: GenuiSurface, identity: GenuiIdentity, select?: (value: string) => boolean): HTMLElement {
   const card = el("section", "genui-card panel stack");
   const title = el("h3", "genui-title plain", surface.title);
   card.id = `genui-${++surfaceSerial}`;
@@ -15,6 +17,10 @@ export function renderGenui(surface: GenuiSurface, select?: (value: string) => b
   const heading = el("div", "genui-heading stack stack--tight");
   heading.append(title, el("p", "plain muted", surface.summary));
   card.append(heading);
+  if (surface.version === 2) {
+    genuiRich(card, surface, identity, select);
+    return card;
+  }
   for (const block of surface.blocks) {
     switch (block.type) {
       case "text":

@@ -104,6 +104,51 @@ test("round-trips the private Native tool output at the exact UTF-8 surface ceil
   expect(record(browserEvent({ ...final, result: { ...receipt, details: { genui: payload } } })?.result).genui).toBeUndefined();
 });
 
+test("projects only attributed Native v2 receipts, keeping a readable capped fallback through history", async () => {
+  const url = new URL("../native/web-genui.mjs", import.meta.url);
+  const { default: register } = await import(url.href) as { default: (api: {
+    registerTool: (tool: { execute: (id: string, input: unknown) => Promise<{
+      content: readonly { type: string; text: string }[]; details: { genui: unknown };
+    }> }) => void;
+  }) => void };
+  const categories = Array.from({ length: 32 }, (_, i) => `District ${i} ${"区".repeat(37)}`);
+  const payload = { version: 2, title: "Check dashboard", summary: "Regional results", blocks: [
+    { type: "metrics", items: [{ label: "Checks passed", value: 8, detail: "Of ten" }] },
+    { type: "form", id: "config", title: "Filter", submitLabel: "Add to draft", fields: [
+      { type: "toggle", id: "verify", label: "Verify again", default: false },
+    ] },
+    { type: "section", id: "notes", title: "Notes", blocks: [{ type: "text", text: "Static review notes" }] },
+    { type: "chart", chart: "bar", title: "Results by district", categories,
+      series: ["Pass", "Review", "Pending", "Skipped"].map(label => ({ label, values: categories.map((_, i) => i) })) },
+    { type: "text", text: "界".repeat(2000) },
+  ] };
+  const tools: Parameters<Parameters<typeof register>[0]["registerTool"]>[0][] = [];
+  register({ registerTool: tool => tools.push(tool) });
+  const output = await tools[0].execute(id, payload);
+  const fallback = output.content[0]?.text ?? "";
+  expect(output.content).toEqual([{ type: "text", text: fallback }]);
+  expect(fallback).toContain("Checks passed: 8 — Of ten");
+  expect(fallback).toContain("Verify again: false");
+  expect(fallback).toContain("Static review notes");
+  expect(fallback).toContain(`Pass: ${categories[0]} 0`);
+  expect(fallback).toContain("[More data in the GenUI card]");
+  expect(fallback).not.toContain("\ufffd");
+  expect(new TextEncoder().encode(fallback).length).toBeLessThanOrEqual(16 * 1024);
+  expect(output.details.genui).toEqual(payload);
+
+  const result = { ...persisted, ...output };
+  const [restored] = snapshotMessages([result]);
+  expect(restored?.genui).toEqual(payload);
+  expect(restored?.content).toEqual(output.content);
+  expect(restored).not.toHaveProperty("details");
+  expect(record(browserEvent({ ...final, result: output })?.result).genui).toEqual(payload);
+  expect(record(browserEvent({ ...final, toolName: "send_file", result: output })?.result).genui).toBeUndefined();
+  expect(record(browserEvent({ ...final, result: { ...output, toolCallId: "different" } })?.result).genui).toBeUndefined();
+  expect(transcriptMessage({ ...result, isError: true })?.genui).toBeUndefined();
+  expect(transcriptMessage({ ...result, content: [] })?.genui).toBeUndefined();
+  await expect(tools[0].execute(id, { ...payload, actions: [{ type: "submit" }] })).rejects.toThrow(/GenUI/);
+});
+
 const chrome = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable");
 
 test.skipIf(!chrome || typeof Bun.WebView !== "function")("replays GenUI in Chromium without executing markup or sending a choice", async () => {

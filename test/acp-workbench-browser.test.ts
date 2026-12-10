@@ -1,0 +1,179 @@
+import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { webAcpRequest, webAcpWrites, type WebAcpRequest } from "../src/web-acp.ts";
+import { seedOpenedSessions } from "./opened-session-fixture.ts";
+
+const chrome = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable");
+const browserTest = test.skipIf(!chrome || typeof Bun.WebView !== "function");
+const id = "acp-workbench", cwd = "/fixture/acp", base = `/api/sessions/${id}`;
+const session = { id, cwd, name: "ACP workbench fixture", active: true };
+const key = "a".repeat(64);
+const roleModel = "role/Exact:V2", categoryModel = "category/Exact:V2";
+const agent = { kind: "native", section: "agents", name: "audit", status: "ready", acpBackendEnabled: true,
+  acpBinding: { backend: "external-role", model: null } };
+const category = { ...agent, section: "categories", acpBinding: { backend: "external-category", model: null } };
+const roster = { manifestConfigured: true, agents: [
+  { role: "external-role", boundRoles: ["audit"], enabled: true, registered: true, managed: false, managedModel: null },
+  { role: "external-category", boundCategories: ["audit"], enabled: true, registered: true, managed: false, managedModel: null },
+] };
+
+for (const [width, theme] of [[320, "light"], [390, "dark"], [1440, "dark"]] as const) {
+  browserTest(`ordinary ACP and the read-only DAG preserve the restored conversation at ${width}px`, async () => {
+    const build = await Bun.build({ entrypoints: ["src/web/app.ts"], target: "browser" });
+    const bundle = build.outputs[0];
+    if (!bundle) throw new Error("Missing workbench bundle");
+    const requests: WebAcpRequest[] = [], writes: string[] = [];
+    const saved = new Map<string, string>();
+    const messages = [{ role: "assistant", content: "The previous reply stays in this conversation." }];
+    const response = (result: unknown) => Response.json({ ok: true, result });
+    using server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, routes: {
+      "/": () => new Response(Bun.file("public/index.html"), { headers: { "Content-Type": "text/html" } }),
+      "/app.js": () => new Response(bundle, { headers: { "Content-Type": "text/javascript" } }),
+      "/api/bootstrap": Response.json({ sessions: [session], workspaces: [cwd], engine: { online: true }, token: "fixture" }),
+      "/api/cli-history": Response.json({ available: true, sessions: [] }),
+      "/api/events": () => new Response(new ReadableStream({ start(controller) { controller.enqueue(": fixture\n\n"); } })
+        .pipeThrough(new TextEncoderStream()), { headers: { "Content-Type": "text/event-stream" } }),
+      [base]: Response.json({ session, messages, state: {} }),
+      [`${base}/options`]: Response.json({ commands: [{ invocation: "/acp-model" }, { invocation: "/subagent-model" }] }),
+      [`${base}/details`]: Response.json({ stats: {} }),
+      [`${base}/workbench-status`]: Response.json({ status: "empty" }),
+      [`${base}/native-runtime`]: Response.json({ tasks: { status: "empty" }, dag: { status: "ok", coverage: "native_window", limitReached: false,
+        rows: [{ key, name: "Existing DAG run", status: "running", nodeCount: 1, createdAt: 1, updatedAt: 2 }] } }),
+      [`${base}/native-runtime/dag/${key}`]: Response.json({ status: "ok", name: "Existing DAG run", runStatus: "running",
+        waves: [{ index: 0, nodes: [0] }], nodes: [{ id: 0, state: "running", attempt: 1, upstream: [], label: "Read-only fixture node" }] }),
+      [`${base}/acp`]: { async POST(request) {
+        const envelope = webAcpRequest.parse(await request.json());
+        requests.push(envelope);
+        if (envelope.surface === "backends") {
+          const { input } = envelope;
+          if (input.action === "list") return response(roster);
+          if (input.action === "models" && input.role) {
+            const model = input.role === "external-role" ? roleModel : categoryModel;
+            return response({ role: input.role, enabled: true, status: "ready", supportsModelOverride: true,
+              models: [{ id: model, label: model, ref: `acp:${input.role}/${model}`, selectable: true }] });
+          }
+        } else if (envelope.surface === "routes") {
+          const { input } = envelope;
+          if (input.action === "list") return response({ routes: [agent, category] });
+          if (input.action === "show") return response(input.section === "agents" ? agent : category);
+          if (input.action === "create") {
+            saved.set(`${input.section}:${input.name}`, input.description ?? "");
+            return response({ kind: "native", section: input.section, name: input.name, scope: "user_config", changed: true, restartRequired: true });
+          }
+        } else return response({ accepted: true });
+        return Response.json({ ok: false, code: "invalid_arguments" });
+      } },
+    }, fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (request.method === "POST") writes.push(path);
+      if (/^\/[\w-]+\.(css|svg)$/u.test(path)) return new Response(Bun.file(`public${path}`));
+      return Response.json({}, { status: 404 });
+    } });
+    const height = width === 320 ? 650 : 900;
+    await using browser = new Bun.WebView({ backend: { type: "chrome", path: chrome ?? undefined, url: false }, width, height });
+    await seedOpenedSessions(browser, server.url, [id]);
+    await browser.cdp("Emulation.setDeviceMetricsOverride", { width, height, mobile: width < 760, deviceScaleFactor: 1 });
+    await browser.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    await browser.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
+      localStorage.setItem('omo-web-language','en'); localStorage.setItem('omo-web-theme',${JSON.stringify(theme)});` });
+    const wait = (selector: string) => browser.evaluate(`new Promise((resolve,reject) => {
+      const check = () => document.querySelector(${JSON.stringify(selector)})?.getClientRects().length;
+      const timer = setTimeout(() => { observer.disconnect(); reject(Error(${JSON.stringify(`Not visible: ${selector}`)})); }, 5000);
+      const observer = new MutationObserver(ready);
+      function ready() { if (check()) { clearTimeout(timer); observer.disconnect(); resolve(true); } }
+      observer.observe(document, { subtree: true, attributes: true, childList: true }); ready();
+    })`);
+    const set = async (selector: string, value: string) => {
+      await wait(selector);
+      await browser.evaluate(`(() => {
+      const control = document.querySelector(${JSON.stringify(selector)}); control.value = ${JSON.stringify(value)};
+      control.dispatchEvent(new Event('input', {bubbles:true})); control.dispatchEvent(new Event('change', {bubbles:true}));
+      })()`);
+    };
+    const click = async (selector: string) => {
+      await wait(selector);
+      const point = await browser.evaluate<{ x: number; y: number; hit: boolean }>(`(() => {
+        const target = document.querySelector(${JSON.stringify(selector)});
+        target.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+        const { x, y, width, height } = target.getBoundingClientRect(), cx = x + width / 2, cy = y + height / 2;
+        return { x: cx, y: cy, hit: target.contains(document.elementFromPoint(cx,cy)) };
+      })()`);
+      if (!point.hit) throw new Error(`Covered at ${width}px: ${selector}`);
+      const { x, y } = point;
+      await browser.cdp("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+      await browser.cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+    };
+    const capture = async (name: string) => {
+      await browser.evaluate("document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))");
+      expect(await browser.evaluate(`(() => { const scroller = document.querySelector('#details-scroll');
+        return innerWidth === ${width} && document.documentElement.scrollWidth === innerWidth && scroller.scrollWidth === scroller.clientWidth; })()`)).toBe(true);
+      const frames = process.env.ACP_NATIVE_CAPTURE;
+      if (frames) await Bun.write(join(frames, `workbench-${name}-${width}-${theme}.png`), await browser.screenshot());
+    };
+
+    await browser.navigate(server.url.href);
+    if (width < 760) await click("#open-navigation");
+    await click(`.session-link[data-session="${id}"]`);
+    await wait("#messages article");
+    const draft = "Conversation draft must survive ACP.";
+    await set("#prompt", draft);
+    if (width < 760) await click("#details-button");
+    await click("#runtime-open-subagents");
+    await click('[aria-label="Run audit (Role)"]');
+    await wait(`#acp-agent-model:has(option[value="${roleModel}"])`);
+    await set("#acp-agent-model", roleModel);
+    await set("#acp-agent-prompt", "Review the role.");
+    await click("#acp-agent-run button[type=submit]");
+    await capture("agent");
+    expect(requests.filter(webAcpWrites)).toEqual([]);
+    await click("#acp-agent-run .acp-confirm .button--primary");
+    await wait("#acp-agent-run .acp-success:not([hidden])");
+
+    await click("#subagent-route-settings");
+    await click("#subagent-route-panel .acp-routes__body > .button--primary");
+    await set(".acp-routes__editor select", "agents");
+    await set(".acp-routes__editor input[required]", "new-role");
+    await set(".acp-routes__editor textarea", "A local role.");
+    expect(saved.size).toBe(0);
+    await click(".acp-routes__editor button[type=submit]");
+    await wait("#subagent-route-panel .acp-routes__success:not([hidden])");
+    expect(saved.get("agents:new-role")).toBe("A local role.");
+
+    await click("#runtime-open-dag");
+    await click("#dag-acp-models");
+    await set("#acp-dag-name", "Category dispatch");
+    await set("#acp-dag-role-1", "categories:audit");
+    await wait(`#acp-dag-model-1:has(option[value="${categoryModel}"])`);
+    await set("#acp-dag-model-1", categoryModel);
+    await set("#acp-dag-prompt-1", "Review the category.");
+    await click("#dag-acp-panel button[type=submit]");
+    expect(requests.filter(request => request.surface === "dag")).toEqual([]);
+    await capture("dag-confirm");
+    await click("#dag-acp-panel .acp-confirm .button--primary");
+    await wait("#dag-acp-panel .acp-success:not([hidden])");
+    expect(requests.filter(webAcpWrites)).toEqual([
+      { surface: "agent", input: { kind: "agent", role: "audit", model: roleModel, prompt: "Review the role.", requestId: expect.any(String) } },
+      { surface: "routes", input: { action: "create", kind: "native", section: "agents", name: "new-role", description: "A local role.", confirm: true } },
+      { surface: "dag", input: { name: "Category dispatch", requestId: expect.any(String), nodes: [
+        { id: "node-1", kind: "category", role: "audit", model: categoryModel, prompt: "Review the category.", dependsOn: [] },
+      ] } },
+    ]);
+    await click("#runtime-dag-current .dag-run > summary");
+    await click(".dag-canvas-open");
+    await wait("#dag-canvas-back");
+    expect(await browser.evaluate("[...document.querySelectorAll('#dag-acp-actions,#dag-acp-panel')].map(n => n.getClientRects().length)")).toEqual([0, 0]);
+    await capture("read-only-dag");
+    await click("#dag-canvas-back");
+    await wait("#dag-acp-panel:not([hidden])");
+    expect(writes).toEqual([]);
+    expect(await browser.evaluate("document.querySelector('#prompt').value")).toBe(draft);
+
+    await browser.navigate(server.url.href);
+    await wait("#messages article");
+    expect(await browser.evaluate("[document.querySelector('#prompt').value, document.querySelector('#messages').innerText]")).toEqual([
+      draft, expect.stringContaining("The previous reply stays in this conversation."),
+    ]);
+    expect(writes).toEqual([]);
+    expect(requests.filter(webAcpWrites)).toHaveLength(3);
+  }, 25_000);
+}

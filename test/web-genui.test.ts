@@ -44,7 +44,7 @@ test("normalizes all four GenUI blocks to detached immutable data", async () => 
 });
 
 const invalidInputs: Record<string, unknown> = {
-  version: { ...surface, version: 2 },
+  version: { ...surface, version: 3 },
   blank: { ...surface, summary: "  " },
   title: { ...surface, title: "x".repeat(121) },
   extra: { ...surface, action: "send" },

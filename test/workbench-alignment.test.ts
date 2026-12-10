@@ -940,8 +940,9 @@ browserTest("slash DAG opens a read-only wave view and never sends a model promp
     expect(await browser.evaluate<string[]>(`[...document.querySelectorAll(".dag-wave li")].map(node => node.textContent)`))
       .toEqual([expect.stringContaining("节点 1"), expect.stringContaining("节点 2")]);
     expect(await browser.evaluate(`document.querySelectorAll("#runtime-dag [data-selected-node]").length`)).toBe(0);
-    expect(await browser.evaluate(`document.querySelectorAll(
-       "#runtime-dag button:not(.dag-graph-node, .dag-node-choice, .dag-canvas-open, .dag-detail-open:disabled), #runtime-dag input").length`)).toBe(0);
+    expect(await browser.evaluate(`[...document.querySelectorAll(
+       "#runtime-dag button:not(.dag-graph-node, .dag-node-choice, .dag-canvas-open, .dag-detail-open:disabled), #runtime-dag input")]
+       .filter(node => node.getClientRects().length > 0).length`)).toBe(0);
     expect(await browser.evaluate(`document.querySelectorAll("#runtime-dag .dag-detail-open:disabled").length`)).toBe(1);
     await browser.click("#runtime-dag .dag-canvas-open");
     await visible(browser, "#details-dialog[data-dag-wide] #dag-canvas-back");

@@ -9,8 +9,8 @@ import type { ModelTarget } from "./model-options.ts";
 import { applyBackgroundAction, readBackground } from "./native-background.ts";
 import type { BackgroundAction } from "./native-background.ts";
 import { handoffCommand } from "./session-handoff-command.ts";
-import { bindNativeRuntime, navigateSessionTree, readBranchRuntime, readCurrentTodo, readNativeChildTranscript, readNativeDag, readNativeDagHistory,
-  readNativeRuntime, readNativeTaskOutput, readSessionTree, readTodoHistory, readWorkbenchStatus, unavailableNativeRuntime } from "./native-runtime.ts";
+import { bindNativeRuntime, boundNativeState, navigateSessionTree, readBranchRuntime, readCurrentTodo, readNativeChildTranscript, readNativeDag, readNativeDagHistory,
+  readNativeRuntime, readNativeTaskOutput, readSessionTree, readTodoHistory, readWorkbenchStatus, sameBinding, unavailableNativeRuntime } from "./native-runtime.ts";
 import type { NativeRuntimeBinding, RuntimeInactiveReason, RuntimeReadScope } from "./native-runtime.ts";
 import type { DagScope } from "./native-runtime-projection.ts";
 import { readNativeSurfaces } from "./native-surfaces.ts";
@@ -29,6 +29,9 @@ import { StreamSpeed } from "./stream-speed.ts";
 import { jsonBytes, snapshotStateTooLarge, TranscriptCache, TRANSCRIPT_PAGE_BYTES } from "./transcript-pages.ts";
 import { WorkspaceAccess } from "./workspace-access.ts";
 import { sameDirectoryIdentity } from "./cli-history-identity.ts";
+import { projectWebAcpReply, WEB_ACP_RPC, webAcpWrites } from "./web-acp.ts";
+import type { WebAcpRequest } from "./web-acp.ts";
+import { projectWebExtraReply, WEB_EXTRA_RPC, webExtraWrites, type WebExtraRequest } from "./web-extra-management.ts";
 
 const savedSession = z.strictObject({
   id: sessionKey,
@@ -135,7 +138,7 @@ export class Sessions {
   constructor(dataDir: string, readonly workspaces: readonly string[] | WorkspaceAccess, readonly engine: Engine,
     readonly fanout: (value: WireObject) => void,
     readonly resolveCli?: (nativeSessionId: string, cwd: string) => Promise<{ sourcePath: string }>,
-    readonly hostGuard?: { sameProfile: boolean; profileDir?: string; extraCommandPaths?: ReadonlySet<string> }) {
+    readonly hostGuard?: { sameProfile: boolean; profileDir?: string; extraCommandPaths?: ReadonlySet<string>; acpCustody?: string }) {
     this.#directory = resolve(dataDir, "sessions");
     this.#transcripts = new TranscriptCache();
     this.#branches = new SessionBranches(engine, route => [...this.#live.values()].some(live => live.route === route));
@@ -374,6 +377,7 @@ export class Sessions {
       cwd: row.cwd,
       ...(sessionPath === undefined ? {} : { sessionPath }),
       kind: "interactive",
+      ...(this.hostGuard?.acpCustody === undefined ? {} : { context: { omo_web_acp: this.hostGuard.acpCustody } }),
       retain_on_disconnect: true,
       auto_title: row.autoTitle === true,
     };
@@ -939,6 +943,55 @@ export class Sessions {
   async nativeRuntime(id: SessionKey) {
     const scope = this.#runtimeRead(id);
     return typeof scope === "string" ? unavailableNativeRuntime(scope) : readNativeRuntime(scope);
+  }
+
+  acp(id: SessionKey, request: WebAcpRequest, signal: AbortSignal) {
+    return this.#webNativeControl(id, { name: WEB_ACP_RPC, data: request, write: webAcpWrites(request),
+      project: response => projectWebAcpReply(response, request) }, signal);
+  }
+
+  extra(id: SessionKey, request: WebExtraRequest, signal: AbortSignal) {
+    return this.#webNativeControl(id, { name: WEB_EXTRA_RPC, data: request, write: webExtraWrites(request),
+      project: response => projectWebExtraReply(response, request) }, signal);
+  }
+
+  async #webNativeControl<T>(id: SessionKey, operation: { readonly name: string; readonly data: WireObject;
+    readonly write: boolean; readonly project: (response: WireObject) => T }, signal: AbortSignal) {
+    const scope = this.#historyRead(id);
+    if (typeof scope === "string") return { ok: false, code: scope } as const;
+    const live = this.#binding(id);
+    const { name, data, write, project } = operation;
+    const busy = () => new WebError(409, "session_busy", "等当前操作结束后再试。");
+    if (this.#extensionCommands.has(id) || (write && (live.running || this.#actionWrites.has(live) ||
+        this.#modelWrites.has(id) || this.#uncertainInput.has(live)))) throw busy();
+    if (write) this.#extensionCommands.set(id, { live });
+    try {
+      const before = await boundNativeState(scope);
+      if ("status" in before || !scope.isCurrent()) throw sessionChanged();
+      if (write) {
+        const current = before.state;
+        const readiness = closeState.partial({ pendingMessageCount: true }).safeParse(current);
+        if (live.running || !readiness.success || hasActiveTurn({ pendingMessageCount: 0, ...readiness.data }) ||
+            (readiness.data.pendingMessageCount ?? 0) > 0 || array(current.pendingDialogs).length ||
+            array(current.pendingQuestions).length) throw busy();
+      }
+      if (signal.aborted) throw new WebError(408, "request_aborted", "本次操作已取消。");
+      let response: WireObject;
+      try {
+        response = await this.engine.requestExisting("extension_request", { sessionId: live.route, name, data }, 30_000);
+      } catch (error) {
+        if (!(error instanceof WebError)) throw error;
+        if (!scope.isCurrent()) throw sessionChanged();
+        if (["unknown_command", "unsupported"].includes(error.code) || error.message === `Unknown extension RPC request: ${name}`) {
+          return { ok: false, code: "unsupported" } as const;
+        }
+        throw new WebError(502, "native_result_unconfirmed", write ? "未确认操作结果，请先查看状态，不要重复提交。" : "暂时无法读取状态。");
+      }
+      if (await sameBinding(scope) || !scope.isCurrent()) throw sessionChanged();
+      return project(response);
+    } finally {
+      if (write) this.#extensionCommands.delete(id);
+    }
   }
 
   async instructions(id: SessionKey): Promise<InstructionsResult> {

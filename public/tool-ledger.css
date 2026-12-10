@@ -140,6 +140,192 @@
   .genui-card { padding: var(--s3); }
 }
 
+.genui-card--rich {
+  --genui-series-a: var(--accent);
+  --genui-series-b: var(--success);
+  --genui-series-c: var(--warning);
+  --genui-series-d: var(--error);
+  --genui-metric-min: calc(5 * var(--s6));
+  --genui-field-min: calc(6 * var(--s6));
+  gap: var(--s5);
+  border-block-start-color: var(--accent);
+  box-shadow: inset 0 var(--stroke) var(--accent), 0 var(--s1) var(--s4) var(--material-depth);
+  color: var(--ink);
+  container-type: inline-size;
+}
+.genui-card--rich [hidden] { display: none; }
+.genui-card--rich .genui-title { font-size: var(--h2); }
+.genui-card--rich .genui-heading > p { font-size: var(--small); }
+.genui-card--rich :is(button, input, select, summary) { min-block-size: var(--touch); }
+.genui-card--rich :is(button, input, select, summary, [tabindex]):focus-visible {
+  outline: var(--focus) solid var(--accent);
+  outline-offset: calc(-1 * var(--focus));
+}
+.genui-card--rich :is(h4, .genui-chart-title) { font-size: var(--h4); font-weight: 700; }
+.genui-card--rich .genui-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--genui-metric-min)), 1fr));
+  gap: var(--s2);
+}
+.genui-card--rich .genui-metric {
+  min-inline-size: 0;
+  padding: var(--s3);
+  border: var(--stroke) solid var(--material-line);
+  border-radius: var(--r1);
+  background: linear-gradient(140deg, var(--accent-tint), var(--surface));
+}
+.genui-card--rich .genui-metric > dt { font-size: var(--small); font-weight: 650; color: var(--muted); }
+.genui-card--rich .genui-metric > dd:not(.genui-metric-detail) {
+  margin-block: var(--s1);
+  color: var(--accent);
+  font: 700 var(--h1)/1 var(--mono);
+  letter-spacing: -.06em;
+}
+.genui-card--rich .genui-metric-detail { color: var(--muted); font-size: var(--caption); }
+.genui-card--rich .genui-tab-list {
+  align-items: stretch;
+  gap: var(--s1);
+  border-block-end: var(--stroke) solid var(--line);
+}
+.genui-card--rich .genui-tab {
+  padding-inline: var(--s3);
+  border-color: transparent;
+  border-radius: var(--r1) var(--r1) 0 0;
+  font-size: var(--small);
+  text-align: start;
+}
+.genui-card--rich .genui-tab[aria-selected="true"] {
+  border-block-end-color: var(--accent);
+  box-shadow: inset 0 calc(-1 * var(--focus)) var(--accent);
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+.genui-card--rich .genui-tab-panel { gap: var(--s3); }
+.genui-card--rich .genui-table-scroll { overscroll-behavior-inline: contain; }
+.genui-card--rich .genui-table-scroll :is(th, td) { padding-block: var(--s1); }
+.genui-card--rich .genui-table-scroll th[scope="row"] {
+  background: transparent;
+  color: var(--ink);
+}
+.genui-card--rich .genui-table-scroll details p { min-inline-size: calc(6 * var(--s6)); }
+.genui-card--rich .genui-sort { display: flex; padding-inline: var(--s1); color: inherit; border-radius: var(--r1); text-align: start; }
+.genui-card--rich .genui-sort-icon::after { content: "↕"; }
+.genui-card--rich [aria-sort="ascending"] .genui-sort-icon::after { content: "↑"; }
+.genui-card--rich [aria-sort="descending"] .genui-sort-icon::after { content: "↓"; }
+.genui-card--rich .genui-figure {
+  margin: 0;
+  padding: var(--s3);
+  border: var(--stroke) solid var(--material-line);
+  border-radius: var(--r2);
+  background: var(--surface);
+}
+.genui-card--rich .genui-plot {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
+  overflow: visible;
+  font: var(--caption) var(--mono);
+  fill: var(--muted);
+}
+.genui-card--rich .genui-gridline { stroke: var(--line); vector-effect: non-scaling-stroke; }
+.genui-card--rich .genui-zero { stroke: var(--edge); }
+.genui-card--rich .genui-series-0 { --genui-series: var(--genui-series-a); }
+.genui-card--rich .genui-series-1 { --genui-series: var(--genui-series-b); }
+.genui-card--rich .genui-series-2 { --genui-series: var(--genui-series-c); }
+.genui-card--rich .genui-series-3 { --genui-series: var(--genui-series-d); }
+.genui-card--rich .genui-series :is(rect, circle) { fill: var(--genui-series); }
+.genui-card--rich .genui-series polyline {
+  fill: none;
+  stroke: var(--genui-series);
+  stroke-width: var(--focus);
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.genui-card--rich .genui-legend { list-style: none; padding: 0; gap: var(--s2) var(--s4); font-size: var(--small); }
+.genui-card--rich .genui-legend-mark {
+  display: inline-block;
+  inline-size: var(--s3);
+  block-size: var(--s2);
+  border: var(--stroke) solid var(--genui-series);
+  border-radius: var(--pill);
+  background: var(--genui-series);
+}
+.genui-card--rich .genui-form {
+  padding: var(--s4);
+  border: var(--stroke) solid var(--material-line);
+  border-radius: var(--r2);
+  background: var(--surface);
+}
+.genui-card--rich .genui-field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--genui-field-min)), 1fr));
+  gap: var(--s3);
+  align-items: start;
+}
+.genui-card--rich .genui-field-grid :is(input:not([type="checkbox"]), select) {
+  min-inline-size: 0;
+  inline-size: 100%;
+  accent-color: var(--accent-bg);
+  background: var(--field-surface);
+}
+.genui-card--rich .genui-field-grid input[type="range"] { padding-inline: var(--s2); }
+.genui-card--rich .genui-slider-value { justify-self: end; }
+.genui-card--rich .genui-checklist {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s4);
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0 var(--s2);
+}
+.genui-card--rich .genui-checklist > legend { padding-inline: var(--s1); font-size: var(--small); font-weight: 650; }
+.genui-card--rich .genui-check {
+  display: flex;
+  align-items: center;
+  align-self: end;
+  gap: var(--s2);
+  min-block-size: var(--touch);
+  font-size: var(--small);
+  cursor: pointer;
+}
+.genui-card--rich .genui-check input { min-block-size: 0; }
+.genui-card--rich .genui-check:has(:focus-visible) { outline: var(--focus) solid var(--accent); border-radius: var(--r1); }
+.genui-card--rich .genui-form-status:empty { display: none; }
+.genui-card--rich .genui-preview { padding: var(--s2) var(--s3); border-radius: var(--r1); background: var(--accent-tint); }
+.genui-card--rich .genui-preview > dd { font-weight: 650; }
+.genui-card--rich .genui-group { border-inline-start: var(--focus) solid var(--material-line); padding-inline-start: var(--s3); }
+.genui-card--rich .genui-timeline { list-style: none; padding: 0; }
+.genui-card--rich .genui-step { padding: var(--s2) var(--s3); border-block-end: var(--stroke) solid var(--line); }
+.genui-card--rich .genui-step-status {
+  padding-inline: var(--s2);
+  border-radius: var(--pill);
+  color: var(--muted);
+  background: var(--inset);
+  font-size: var(--caption);
+}
+.genui-card--rich [data-status="done"] .genui-step-status { color: var(--success); background: var(--success-tint); }
+.genui-card--rich [data-status="active"] .genui-step-status { color: var(--accent); background: var(--accent-tint); }
+.genui-card--rich [data-status="error"] .genui-step-status { color: var(--error); background: var(--error-tint); }
+.genui-card--rich .genui-code code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.genui-card--rich .genui-diff-add { color: var(--success); }
+.genui-card--rich .genui-diff-remove { color: var(--error); }
+@container (min-width: 30rem) {
+  .genui-card--rich .genui-table-scroll :is(th, td) { padding-inline: var(--s2); }
+}
+@container (max-width: 25rem) {
+  .genui-card--rich .genui-metrics { grid-template-columns: minmax(0, 1fr); }
+  .genui-card--rich .genui-metric { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); gap: 0 var(--s2); align-items: center; }
+  .genui-card--rich .genui-metric > dd:not(.genui-metric-detail) { grid-row: span 2; font-size: var(--h2); }
+  .genui-card--rich :is(.genui-form, .genui-figure) { padding: var(--s2); }
+  .genui-card--rich .genui-plot { font-size: var(--h2); }
+  .genui-card--rich .genui-tab { padding-inline: var(--s2); }
+}
+@media (forced-colors: active) {
+  .genui-card--rich .genui-series { --genui-series: CanvasText; }
+  .genui-card--rich .genui-legend-mark { forced-color-adjust: none; }
+}
+
 .message--tool:not(.tool-group *):has(> .tool-card-preview) {
   --tool-card-tint: var(--material-tint);
   position: relative;

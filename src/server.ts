@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z, ZodError } from "zod";
@@ -31,12 +31,16 @@ import { MAX_WORKSPACE_UPLOAD_BYTES, WorkspaceAccess, workspacePlatform } from "
 import { sameDirectoryIdentity } from "./cli-history-identity.ts";
 import { downloadWorkspaceFile } from "./workspace-download.ts";
 import { WorkbenchState, workbenchMutation } from "./workbench-state.ts";
+import { WEB_ACP_BYTES, webAcpRequest } from "./web-acp.ts";
+import { WEB_EXTRA_BYTES, webExtraRequest } from "./web-extra-management.ts";
+import type { PreparedExtra } from "./extra-startup.ts";
 
 export type AppSettings = {
   readonly dataDir: string;
   readonly workspaces: readonly string[];
   readonly engineCommand: readonly [string, ...string[]];
-  readonly prepareEngine?: (cwd: string) => Promise<{ readonly paths: readonly string[] }>;
+  readonly prepareEngine?: (cwd: string) => Promise<PreparedExtra>;
+  readonly nativeEnv?: Readonly<NodeJS.ProcessEnv>;
   readonly port: number;
   readonly cliAgentDir?: string;
   readonly webEnv?: Readonly<NodeJS.ProcessEnv>;
@@ -238,7 +242,10 @@ export async function startApp(settings: AppSettings) {
   // are not offered: a discoverable endpoint lets another stock TUI attach to
   // the Web host instead of being refused by the native holder guard.
   const cliProfileDir = profile === undefined ? undefined : resolve(profile);
-  const { OMO_WEB_PASSWORD_FILE: _passwordFile, ...engineEnv } = process.env;
+  const { OMO_WEB_PASSWORD_FILE: _passwordFile, OMO_WEB_ACP_AGENTS_MODULE: _agentsModule,
+    OMO_WEB_ACP_ROUTES_MODULE: _routesModule, OMO_WEB_ACP_CUSTODY: _custody,
+    OMO_WEB_EXTRA_PROMPTS_MODULE: _promptsModule, OMO_WEB_EXTRA_PLANNING_MODULE: _planningModule,
+    OMO_WEB_EXTRA_COMPACT_MODULE: _compactModule, ...engineEnv } = settings.nativeEnv ?? process.env;
   let extensionPath: string | undefined;
   let attachmentQuota: number | undefined;
   if (settings.sendFile) {
@@ -265,14 +272,40 @@ export async function startApp(settings: AppSettings) {
   if (observerPath) extensions.push("--extension", observerPath);
   if (settings.renderGenui) {
     const extension = new URL("../native/web-genui.mjs", import.meta.url);
-    const schema = new URL("../native/web-genui-schema.mjs", import.meta.url);
-    if (!(await Bun.file(extension).exists()) || !(await Bun.file(schema).exists())) {
+    const files = [extension, ...["web-genui-schema", "web-genui-v2", "web-genui-v2-schema", "web-genui-v2-fallback"]
+      .map(name => new URL(`../native/${name}.mjs`, import.meta.url))];
+    if (!(await Promise.all(files.map(path => Bun.file(path).exists()))).every(Boolean)) {
       throw new WebError(500, "missing_extension", "缺少 GenUI 扩展。");
     }
     extensions.push("--extension", fileURLToPath(extension));
   }
   const prepared = await settings.prepareEngine?.(root);
-  for (const path of prepared?.paths ?? []) extensions.push("--extension", path);
+  const webAcp = cliProfileDir ? prepared?.acp : undefined;
+  const webExtra = cliProfileDir ? prepared?.management : undefined;
+  const explicitExtraPaths = (prepared?.paths ?? []).filter(path => path !== webExtra?.planning);
+  for (const path of explicitExtraPaths) extensions.push("--extension", path);
+  // Used only by the private Native child and sessions opened by this host.
+  const acpCustody = webAcp || webExtra ? randomBytes(32).toString("hex") : undefined;
+  if (webAcp) {
+    const extension = new URL("../native/web-acp.mjs", import.meta.url);
+    if (!(await Bun.file(extension).exists())) throw new WebError(500, "missing_extension", "缺少 Web ACP 扩展。");
+    extensions.push("--extension", fileURLToPath(extension));
+  }
+  if (webExtra) {
+    // Preserve Extra's Native resource identity so this explicit entry wins over
+    // both the installed package and the same-identity profile extension.
+    const extension = new URL("../native/extra-planning-overlay/extensions/planning-guide/index.js", import.meta.url);
+    const required = [extension, new URL("../native/extra-planning-overlay/package.json", import.meta.url),
+      new URL("../native/web-extra-management.mjs", import.meta.url)];
+    if (!(await Promise.all(required.map(file => Bun.file(file).exists()))).every(Boolean)) {
+      throw new WebError(500, "missing_extension", "缺少 Web Extra 扩展。");
+    }
+    extensions.push("--extension", fileURLToPath(extension));
+  }
+  const managementEnv = { OMO_WEB_ACP_CUSTODY: acpCustody,
+    ...(webAcp && { OMO_WEB_ACP_AGENTS_MODULE: webAcp.agents, OMO_WEB_ACP_ROUTES_MODULE: webAcp.routes }),
+    ...(webExtra && { OMO_WEB_EXTRA_PROMPTS_MODULE: webExtra.prompts, OMO_WEB_EXTRA_PLANNING_MODULE: webExtra.planning,
+      OMO_WEB_EXTRA_COMPACT_MODULE: webExtra.compaction }) };
   const sendFile = extensionPath
     ? await startSendFile(settings.dataDir, input => sessions.attachmentBinding(input), attachmentQuota) : undefined;
   const command: readonly [string, ...string[]] = extensions.length
@@ -282,7 +315,7 @@ export async function startApp(settings: AppSettings) {
   const engine: Engine = new Engine(command, root, event => sessions.event(event), status => {
     if (!status.online) sessions.disconnected();
     if (clients.size) fanout({ type: "engine", engine: browserEngineStatus(status) });
-  }, undefined, cliProfileDir === undefined ? { env: { ...engineEnv, ...sendFileEnv } } : { privateHost: true, env: { ...engineEnv, ...sendFileEnv,
+  }, undefined, cliProfileDir === undefined ? { env: { ...engineEnv, ...sendFileEnv } } : { privateHost: true, env: { ...engineEnv, ...sendFileEnv, ...managementEnv,
     OMO_CODING_AGENT_DIR: cliProfileDir, SENPI_CODING_AGENT_DIR: cliProfileDir, PI_CODING_AGENT_DIR: cliProfileDir,
     // Controlled client capability, not user config: private in-process stdio
     // ignores `question` from set_client_info, so native ask_user_question
@@ -294,7 +327,7 @@ export async function startApp(settings: AppSettings) {
     async (nativeSessionId, cwd) => history.branchSource(nativeSessionId, cwd),
     { sameProfile: cliProfileDir !== undefined,
       ...(cliProfileDir === undefined ? {} : { profileDir: cliProfileDir }),
-      ...(prepared?.paths.length ? { extraCommandPaths: new Set(prepared.paths) } : {}) });
+      ...(prepared?.paths.length ? { extraCommandPaths: new Set(prepared.paths) } : {}), acpCustody });
   try { await sessions.load(); } catch (error) { await sendFile?.stop(); throw error; }
   const workbenchState = new WorkbenchState(settings.dataDir);
   // Folders persist like opened sessions: every workspace root is stored
@@ -451,6 +484,7 @@ export async function startApp(settings: AppSettings) {
           }
           return json({ token: secret, engine: browserEngineStatus(engine.status), workspaces: await workspaces.paths(), sessions: await sessions.scopedList(),
             workbenchState: true,
+            ...(webExtra && { extraManagement: true }),
             handoff: sessions.handoffSupport(), fileBrowser: { platform: workspacePlatform }, unprotected: access.unprotected,
             ...(auth ? { cookieSignIn: true } : {}) });
         }
@@ -757,9 +791,20 @@ export async function startApp(settings: AppSettings) {
         }
         return await downloadWorkspaceFile(workspace, path, request.headers);
       }
-      const route = /^\/api\/sessions\/([a-z0-9-]+)(?:\/(options|model-preview|details|queue|tree|branch-runtime|instructions|capabilities|activity|native-runtime(?:\/dag-history)?|todo-history|workbench-status|actions|branch-options|branches|handoff|last-assistant|transcript(?:\/content)?))?$/i.exec(pathname);
+      const route = /^\/api\/sessions\/([a-z0-9-]+)(?:\/(options|model-preview|details|queue|tree|branch-runtime|instructions|capabilities|activity|native-runtime(?:\/dag-history)?|todo-history|workbench-status|actions|acp|extra|branch-options|branches|handoff|last-assistant|transcript(?:\/content)?))?$/i.exec(pathname);
       if (route) {
         const id = sessionKey.parse(route[1]);
+        if (route[2] === "acp" || route[2] === "extra") {
+          if (request.method !== "POST") throw new WebError(405, "method_refused", "该 HTTP 方法不可用。");
+          if (searchParams.size) throw new WebError(400, "invalid_request", "请求参数不正确。");
+          const acp = route[2] === "acp";
+          const input = await payload(request, acp ? WEB_ACP_BYTES : WEB_EXTRA_BYTES);
+          // Catalogue reads and changes are explicitly requested through this
+          // Web control surface, never through the model or command relay.
+          listener?.timeout(request, 45);
+          return json(acp ? await sessions.acp(id, webAcpRequest.parse(input), request.signal)
+            : await sessions.extra(id, webExtraRequest.parse(input), request.signal));
+        }
         if (request.method === "POST" && route[2] === "actions") {
           const action = actions.parse(await payload(request));
           if (action.action === "navigate" && searchParams.size > 0) {

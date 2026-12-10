@@ -16,6 +16,12 @@ type Startup = {
   readonly profile: string;
   readonly env: Readonly<NodeJS.ProcessEnv>;
 };
+export type PreparedExtra = {
+  readonly paths: readonly string[];
+  readonly acp?: { readonly agents: string; readonly routes: string };
+  readonly management?: { readonly prompts: string; readonly planning: string; readonly compaction: string };
+  readonly unavailable?: true;
+};
 
 async function installedRoot(profile: string): Promise<string | undefined> {
   let path = join(profile, "git");
@@ -33,7 +39,7 @@ async function installedRoot(profile: string): Promise<string | undefined> {
   return path;
 }
 
-async function verifiedPaths(root: string, env: Readonly<NodeJS.ProcessEnv>, pinned: boolean): Promise<readonly string[]> {
+async function verifiedExtra(root: string, env: Readonly<NodeJS.ProcessEnv>, pinned: boolean): Promise<PreparedExtra> {
   if (!(await lstat(join(root, ".git"))).isDirectory()) throw new Error("Not a Native-managed Git checkout");
   // Git environment overrides must not redirect these reads to another checkout.
   const gitEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/^GIT_/iu.test(key)));
@@ -52,13 +58,23 @@ async function verifiedPaths(root: string, env: Readonly<NodeJS.ProcessEnv>, pin
   if (manifest?.name !== "omo-native-extensions" || !Array.isArray(manifest.pi?.extensions)) {
     throw new Error("Invalid Extra package manifest");
   }
-  return Promise.all(webModules.map(async name => {
+  const paths = await Promise.all(webModules.map(async name => {
     const entry = `extensions/${name}/index.js`;
     if (!manifest.pi.extensions.some((value: unknown) => value === `./${entry}` || value === entry)) throw new Error("Incomplete Extra manifest");
     const path = join(root, entry);
     if (await realpath(path) !== path || !(await stat(path)).isFile()) throw new Error("Invalid Extra module path");
     return path;
   }));
+  const [agents, routes, prompts, planning, compaction] = await Promise.all([
+    "extensions/acpagent/agents.js", "extensions/subagent-model/management.js",
+    "extensions/prompts/store.js", "extensions/planning-guide/index.js", "extensions/auto-compact/machine.js"]
+    .map(async entry => {
+      const path = join(root, entry);
+      try { if (await realpath(path) === path && (await stat(path)).isFile()) return path; }
+      catch (error) { if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") throw error; }
+    }));
+  return { paths, ...(agents && routes ? { acp: { agents, routes } } : {}),
+    ...(prompts && planning && compaction ? { management: { prompts, planning, compaction } } : {}) };
 }
 
 function killInstall(child: ChildProcess, env: Readonly<NodeJS.ProcessEnv>): void {
@@ -98,10 +114,7 @@ function installExtra({ native: [program, ...prefix], cwd, profile, env }: Start
   });
 }
 
-export async function prepareExtraStartup(startup: Startup, budgetMs = startBudgetMs): Promise<{
-  readonly paths: readonly string[];
-  readonly unavailable?: true;
-}> {
+export async function prepareExtraStartup(startup: Startup, budgetMs = startBudgetMs): Promise<PreparedExtra> {
   const unavailable = { paths: [], unavailable: true } as const;
   try {
     const profile = await realpath(startup.profile).catch((error: NodeJS.ErrnoException) => {
@@ -122,7 +135,7 @@ export async function prepareExtraStartup(startup: Startup, budgetMs = startBudg
         if (error.code === "ENOENT") return false;
         throw error;
       })) return unavailable;
-      return { paths: await verifiedPaths(existing, startup.env, false) };
+      return await verifiedExtra(existing, startup.env, false);
     }
     const offline = [startup.env.OMO_OFFLINE, startup.env.SENPI_OFFLINE, startup.env.PI_OFFLINE];
     if (offline.some(value => value !== undefined && /^(?:1|true|yes)$/iu.test(value))) return unavailable;
@@ -130,10 +143,10 @@ export async function prepareExtraStartup(startup: Startup, budgetMs = startBudg
     await mkdir(lock);
     try {
       const raced = await installedRoot(profile);
-      if (raced) return { paths: await verifiedPaths(raced, startup.env, false) };
+      if (raced) return await verifiedExtra(raced, startup.env, false);
       if (!await installExtra(startup, budgetMs)) return unavailable;
       const installed = await installedRoot(profile);
-      return installed ? { paths: await verifiedPaths(installed, startup.env, true) } : unavailable;
+      return installed ? await verifiedExtra(installed, startup.env, true) : unavailable;
     } finally {
       await rmdir(lock);
     }

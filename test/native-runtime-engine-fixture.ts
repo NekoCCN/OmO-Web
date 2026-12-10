@@ -71,7 +71,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         durable = `native-private-durable-${openings}`;
       }
       state = { sessionId: mode === "legacy-route" ? route : durable, sessionFile: cmd.sessionPath, cwd: cmd.cwd,
-        sessionName: cmd.name, ...(mode === "tree-busy" ? { pendingQuestions: [{ id: "pending" }] } : {}) };
+        sessionName: cmd.name, ...(mode === "tree-busy" ? { pendingQuestions: [{ id: "pending" }] } : {}),
+        ...(mode?.startsWith("acp-") ? { isStreaming: mode === "acp-busy", pendingMessageCount: 0 } : {}) };
       reply({ sessionId: route, state, permissionPreset: "ask", permissionPresetStatus: "applied" });
       break;
     case "get_state":
@@ -273,6 +274,16 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "extension_request": {
       const data = record(cmd.data);
       if (cmd.sessionId !== route) { reply({}, "unknown_session"); break; }
+      if (cmd.name === "omo.web.extra") {
+        reply({ ok: true, result: { mode: "omo", changed: false, sessionFile: `/home/${secret}` } });
+        break;
+      }
+      if (cmd.name === "omo.web.acp") {
+        if (mode === "acp-unsupported") { reply({}, "unknown_command"); break; }
+        reply({ ok: true, result: { manifestConfigured: true, agents: [{ role: "external-fixture", enabled: true }],
+          manifest: `/home/${secret}`, stderr: secret } });
+        break;
+      }
       if (mode === "legacy-no-plugin") {
         reply({}, "engine_refused", `Unknown extension RPC request: ${cmd.name}`);
         break;

@@ -25,7 +25,7 @@ async function mount() {
     await browser.navigate(server.url.href);
     await browser.evaluate(`(async () => {
       const { createAcpBackends } = await import('/fixture.js');
-      window.calls = []; window.inserted = [];
+      window.calls = [];
       window.available = 'ready'; window.listMode = 'normal';
       window.agents = [
         { role:'external-codex', backend:'codex', registered:true, enabled:true, managed:true, managedModel:'model-a', boundRoles:['delivery-worker'], boundCategories:[] },
@@ -45,9 +45,8 @@ async function mount() {
       window.host = document.querySelector('#host');
       window.acp = createAcpBackends(host, {
         availability: () => available,
-        insertRef: ref => { inserted.push(ref); return true; },
-        async send(invocation, input, signal) {
-          calls.push({ invocation, input, signal });
+        async request(surface, input, signal) {
+          calls.push({ surface, input, signal });
           const a = agents.find(a => a.role === input.role);
           switch (input.action) {
             case 'list':
@@ -105,7 +104,7 @@ browserTest("opens only the manifest, filters rows, and searches exact model ref
   const run = (source: string) => browser.evaluate(`eval(${JSON.stringify(source)})`);
   expect(await run("calls.length")).toBe(0);
   await run("acp.open()");
-  expect(await run("calls.map(c => [c.invocation, c.input, !!c.signal])")).toEqual([["/acp-model", { action: "list" }, true]]);
+  expect(await run("calls.map(c => [c.surface, c.input, !!c.signal])")).toEqual([["backends", { action: "list" }, true]]);
   expect(await run("row('external-claude').textContent")).toContain("Disabled");
   expect(await run("row('external-codex').textContent")).toContain("model-a");
   await capture(browser, "list");
@@ -123,8 +122,8 @@ browserTest("opens only the manifest, filters rows, and searches exact model ref
   expect(await run("[host.textContent.includes('Nonportable Example'), !!control('Insert into draft')]")).toEqual([true, false]);
   await run("query('vendor/model-b')");
   await capture(browser, "catalogue");
-  await run("control('Insert into draft').click()");
-  expect(await run("[inserted, calls.length]")).toEqual([["acp:external-codex/vendor/model-b"], 2]);
+  expect(await run("[host.querySelector('code').textContent, !!control('Insert into draft'), calls.length]"))
+    .toEqual(["acp:external-codex/vendor/model-b", false, 2]);
 });
 
 browserTest("applies only confirmed actions and keeps the selection and focused control through availability changes", async () => {

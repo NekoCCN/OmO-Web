@@ -143,6 +143,8 @@ omo-web serve
 
 ## 会话、执行与模型
 
+扩展操作见 [Extra OmO Extension](extra-omo-extension.md)；聊天里的图表、筛选和表单见 [Web 互动卡片（GenUI）](genui.md)。
+
 | 领域 | Web 支持 |
 | --- | --- |
 | 会话 | 新建、搜索、重命名、归档/取消归档、完成标记、保存及恢复 Web 会话 |

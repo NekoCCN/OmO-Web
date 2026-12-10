@@ -1,15 +1,9 @@
 // allow: SIZE_OK — one in-place navigation and transaction lifecycle for native ACP routes.
-import { button, el, errorText, field, notice, object, str } from "./dom.ts";
+import { button, el, errorText, field, notice, object, option, str } from "./dom.ts";
 import type { Wire } from "./dom.ts";
 import { tr } from "./locale.ts";
+import type { AcpEditorOptions } from "./acp-backends.ts";
 
-type Invocation = "/acp-model" | "/subagent-model";
-type Availability = "ready" | "connecting" | "offline" | "busy" | "unavailable";
-type Options = {
-  readonly send: (invocation: Invocation, input: Wire, signal?: AbortSignal) => Promise<Wire>;
-  readonly availability: () => Availability;
-  readonly insertRef: (ref: string) => boolean;
-};
 type Target = { readonly kind: "native"; readonly section: "agents" | "categories"; readonly name: string };
 type Binding = { readonly backend: string; readonly model: string | null; readonly reasoning?: string };
 type Route = Target & {
@@ -20,6 +14,7 @@ type Route = Target & {
   readonly reasoning: string;
   readonly description: string;
   readonly status: string;
+  readonly missing: boolean;
   readonly problem: string;
 };
 type Page = {
@@ -33,10 +28,13 @@ type Page = {
 type Choice = { readonly id: string; readonly label: string };
 type Action = "bind" | "thinking" | "clear-thinking" | "clear-binding";
 type Edit = { readonly route: Route; readonly action: Action; readonly value: Binding | null };
+type NativeField = "model" | "reasoning" | "description";
+type NativeEdit = { readonly action: "create"; readonly description?: string; readonly model?: string } |
+  { readonly action: "set"; readonly field: NativeField; readonly value: string | null };
 
 const availabilityText = {
   ready: "", connecting: tr("正在连接 OmO…", "Connecting to OmO…"), offline: tr("OmO 已断开", "OmO is offline"),
-  busy: tr("OmO 正忙", "OmO is busy"), unavailable: tr("原生路由命令不可用", "Native route commands unavailable"),
+  busy: tr("OmO 正忙", "OmO is busy"), unavailable: tr("路由不可用", "Routes unavailable"),
 } as const;
 const actionText = {
   bind: tr("保存 ACP 绑定", "Save ACP binding"), thinking: tr("保存 Thinking", "Save Thinking"),
@@ -48,13 +46,14 @@ const notBound = tr("未绑定", "Not bound");
 const nextRuntime = tr("下次启动 OmO 后生效。", "Applies when OmO next starts.");
 const readDeadline = 35_000;
 const portableModel = (id: string) => id.length > 0 && id.length <= 160 && id !== "[redacted]" &&
-  !/[\s\p{Cs}\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(id);
+  !/[\s\p{Cc}\p{Cf}\p{Cs}]/u.test(id);
+const routeName = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/u;
 const reasoningId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 const disabledRoute = () => tr("原生路由已停用或不存在。", "This native route is disabled or missing.");
-const groupName = ({ section }: Target) => section === "agents" ? tr("角色", "Role") : tr("分类", "Category");
+export const groupName = ({ section }: Pick<Target, "section">) => section === "agents" ? tr("角色", "Role") : tr("分类", "Category");
 const nativeModel = (route: Route) => route.followsParent ? tr("跟随父会话", "Follows parent") : route.primary || unreported;
 const bindingModel = (binding: Binding) => binding.model ?? adapterDefault;
-const routeKey = ({ section, name }: Target) => `${section}:${name}`;
+export const routeKey = ({ section, name }: Pick<Target, "section" | "name">) => `${section}:${name}`;
 const targetOf = ({ kind, section, name }: Target): Target => ({ kind, section, name });
 const sameTarget = (wire: Wire, target: Target) => wire.kind === target.kind && wire.section === target.section && wire.name === target.name;
 const sameBinding = (left: Binding | null, right: Binding | null) =>
@@ -72,7 +71,7 @@ function bindingFrom(value: unknown): Binding | null {
   return { backend, model, ...(typeof reasoning === "string" ? { reasoning } : {}) };
 }
 
-function routeFrom(value: unknown): Route {
+export function routeFrom(value: unknown): Route {
   const row = object(value);
   if (row.kind !== "native" || (row.section !== "agents" && row.section !== "categories") ||
     typeof row.name !== "string" || !row.name) return invalidReceipt();
@@ -80,7 +79,7 @@ function routeFrom(value: unknown): Route {
     kind: row.kind, section: row.section, name: row.name, binding: bindingFrom(row.acpBinding),
     backendEnabled: typeof row.acpBackendEnabled === "boolean" ? row.acpBackendEnabled : undefined,
     primary: str(row.primary), followsParent: row.nativeFollowsParent === true || row.followsParent === true,
-    reasoning: str(row.reasoning), description: str(row.description), status: str(row.status),
+    reasoning: str(row.reasoning), description: str(row.description), status: str(row.status), missing: row.missing === true,
     problem: row.status === "disabled" || row.missing === true ? disabledRoute() : str(row.acpIncompatibility),
   };
 }
@@ -136,7 +135,7 @@ function facts(...entries: readonly (readonly [string, string])[]) {
   return grid;
 }
 
-export function createAcpRoutes(host: HTMLElement, options: Options) {
+export function createAcpRoutes(host: HTMLElement, options: AcpEditorOptions & { readonly onBindingChanged?: (route: Target) => void }) {
   const root = el("section", "subpanel stack acp-routes");
   const availability = el("p", "notice small");
   availability.setAttribute("role", "status");
@@ -168,7 +167,7 @@ export function createAcpRoutes(host: HTMLElement, options: Options) {
   }
 
   function remote(label: string, run: () => void, variant = "") {
-    const control = button(label, () => { if (available()) run(); }, variant);
+    const control = button(label, () => { if (current()?.node.contains(control) && available()) run(); }, variant);
     control.dataset.acpRequest = "";
     return control;
   }
@@ -222,7 +221,7 @@ export function createAcpRoutes(host: HTMLElement, options: Options) {
     return page;
   }
 
-  function read(page: Page, spec: { readonly input: Wire; readonly invocation?: Invocation; readonly progress: string },
+  function read(page: Page, spec: { readonly input: Wire; readonly surface?: "backends"; readonly progress: string },
     apply: (result: Wire) => void) {
     const start = () => {
       if (current() !== page || !available()) return;
@@ -243,7 +242,7 @@ export function createAcpRoutes(host: HTMLElement, options: Options) {
       signal.addEventListener("abort", () => fail(signal.reason), { once: true });
       void (async () => {
         try {
-          const result = await options.send(spec.invocation ?? "/subagent-model", spec.input, signal);
+          const result = await options.request(spec.surface ?? "routes", spec.input, signal);
           if (!live()) return;
           report(page);
           apply(result);
@@ -297,6 +296,8 @@ export function createAcpRoutes(host: HTMLElement, options: Options) {
     read(page, { input: { action: "list", kind: "native" }, progress: tr("正在读取路由…", "Loading routes…") }, wire => {
       if (!Array.isArray(wire.routes)) return invalidReceipt();
       for (const route of wire.routes.map(routeFrom)) routes.set(routeKey(route), route);
+      const create = remote(tr("新建路由", "New route"), () => nativeEditor(create), "button--primary acp-routes__back");
+      page.body.append(create);
       updateList = searchable(page, tr("搜索原生路由", "Search native routes"), tr("未报告原生角色或分类。", "No native routes reported."), () =>
         [...routes.values()].filter(route => route.status !== "disabled" || route.binding).map(route => ({
           title: route.name, badge: groupName(route), key: routeKey(route), search: nativeModel(route),
@@ -333,6 +334,19 @@ export function createAcpRoutes(host: HTMLElement, options: Options) {
       page.body.append(el("p", "notice warning small", tr("已绑定后端已停用；不会回退到原生模型。", "Saved backend is disabled; it will not fall back to the native model.")));
     }
 
+    if (!route.missing && route.status !== "disabled") {
+      const fields = el("div", "row");
+      function edit(label: string, field: NativeField) {
+        const action = remote(label, () => nativeEditor(action, { route, field }), "small");
+        fields.append(action);
+      }
+      if (!route.followsParent) {
+        edit(tr("编辑原生模型", "Edit native model"), "model");
+        edit(tr("编辑原生 Thinking", "Edit native Thinking"), "reasoning");
+      }
+      edit(tr("编辑描述", "Edit description"), "description");
+      page.body.append(fields);
+    }
     const actions = el("div", "row");
     if (!route.problem) {
       const choose = remote(tr("选择 ACP 后端", "Choose ACP backend"), () => pickBackend(route, choose), "button--primary");
@@ -340,13 +354,6 @@ export function createAcpRoutes(host: HTMLElement, options: Options) {
       if (binding?.model && route.backendEnabled === true) {
         const thinking = remote(tr("更改 Thinking", "Change Thinking"), () => pickThinking({ route, value: binding, action: "thinking" }, thinking));
         actions.append(thinking);
-        if (/^external-[a-z0-9][a-z0-9-]*$/u.test(binding.backend) && portableModel(binding.model)) {
-          const ref = `acp:${binding.backend}/${binding.model}`;
-          actions.append(button(tr("插入模型引用", "Insert model reference"), () => {
-            const inserted = options.insertRef(ref);
-            report(page, inserted ? tr("已插入草稿", "Inserted into draft") : tr("草稿不可用", "Draft unavailable"), inserted ? "success" : "error");
-          }, "button--quiet"));
-        }
       }
     }
     if (binding?.reasoning) {
@@ -361,9 +368,103 @@ export function createAcpRoutes(host: HTMLElement, options: Options) {
     sync();
   }
 
+  function nativeEditor(opener: HTMLElement, edit?: { readonly route: Route; readonly field: NativeField }) {
+    const modelLabel = tr("原生模型 ID", "Native model ID"), thinkingLabel = tr("原生 Thinking", "Native Thinking");
+    const descriptionLabel = tr("描述", "Description");
+    const page = enter(edit ? opener.textContent || tr("编辑路由", "Edit route") : tr("新建路由", "New route"),
+      { opener, context: edit ? `${groupName(edit.route)} · ${edit.route.name}` : "" });
+    const form = el("form", "stack stack--tight acp-routes__editor");
+    const section = el("select"), name = el("input"), model = el("input"), reasoning = el("input"), description = el("textarea");
+    section.append(option(tr("角色", "Role"), "agents"), option(tr("分类", "Category"), "categories"));
+    name.maxLength = 80; name.required = true; name.pattern = "[A-Za-z0-9][A-Za-z0-9_.\\-]{0,79}";
+    model.maxLength = 160; model.dir = "ltr"; model.spellcheck = false;
+    reasoning.maxLength = 64; reasoning.dir = "ltr"; reasoning.spellcheck = false;
+    description.maxLength = 4096; description.rows = 3;
+    if (!edit) {
+      form.append(field(tr("类型", "Type"), section), field(tr("名称", "Name"), name), field(descriptionLabel, description),
+        field(modelLabel, model));
+      form.append(el("p", "small muted", nextRuntime));
+    } else {
+      const { route, field: key } = edit;
+      switch (key) {
+        case "model": model.value = route.primary; model.required = true; form.append(field(modelLabel, model)); break;
+        case "reasoning": reasoning.value = route.reasoning; reasoning.required = true; form.append(field(thinkingLabel, reasoning)); break;
+        case "description": description.value = route.description; form.append(field(descriptionLabel, description)); break;
+      }
+    }
+    const submit = el("button", "button button--primary", edit ? tr("保存修改", "Save changes") : tr("创建路由", "Create route"));
+    submit.type = "submit";
+    submit.dataset.acpRequest = "";
+    const actions = el("div", "row");
+    actions.append(submit);
+    form.append(actions);
+    const fieldValue = (key: NativeField) => key === "model" ? model.value.trim() : key === "reasoning" ? reasoning.value.trim() : description.value.trim();
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      if (current() !== page || !available()) return;
+      const nativeModel = model.value.trim(), nativeDescription = description.value.trim();
+      if ((nativeModel && !portableModel(nativeModel)) || (edit?.field === "model" && !nativeModel)) {
+        report(page, tr("输入有效的原生模型 ID。", "Enter a valid native model ID."), "error"); model.focus(); return;
+      }
+      if (edit?.field === "reasoning" && !reasoningId.test(reasoning.value.trim())) {
+        report(page, tr("输入有效的 Thinking 档位。", "Enter a valid Thinking level."), "error"); reasoning.focus(); return;
+      }
+      if (nativeDescription.includes("\0")) {
+        report(page, tr("输入有效的描述。", "Enter a valid description."), "error"); description.focus(); return;
+      }
+      if (edit) void saveNative(page, targetOf(edit.route), { action: "set", field: edit.field, value: fieldValue(edit.field) || null });
+      else if ((section.value === "agents" || section.value === "categories") && routeName.test(name.value)) {
+        void saveNative(page, { kind: "native", section: section.value, name: name.value }, { action: "create",
+          ...(nativeDescription ? { description: nativeDescription } : {}), ...(nativeModel ? { model: nativeModel } : {}) });
+      }
+    });
+    page.body.append(form);
+    sync();
+  }
+
+  async function saveNative(page: Page, target: Target, change: NativeEdit) {
+    writing = page;
+    const controls = page.body.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("input, select, textarea");
+    for (const input of controls) input.disabled = true;
+    report(page, tr("正在保存…", "Saving…"));
+    sync();
+    try {
+      const receipt = await options.request("routes", { ...target, ...change, confirm: true });
+      if (current() !== page) return;
+      if (!sameTarget(receipt, target) || receipt.scope !== "user_config" || typeof receipt.changed !== "boolean") return invalidReceipt();
+      if (change.action === "create") {
+        if (receipt.changed !== true || receipt.restartRequired !== true) return invalidReceipt();
+        page.body.replaceChildren(facts([groupName(target), target.name]));
+        report(page, tr("已创建 · 下次启动 OmO 生效", "Created · next OmO runtime"), "success");
+        page.heading.focus({ preventScroll: true });
+        return;
+      }
+      if (receipt.field !== change.field || (change.field === "description" ? receipt.value !== null && typeof receipt.value !== "string"
+        : receipt.value !== change.value)) return invalidReceipt();
+      const route = routes.get(routeKey(target)), previous = pages.at(-2);
+      if (!route || !previous) return invalidReceipt();
+      const updated = change.field === "model" ? { ...route, primary: str(receipt.value) }
+        : { ...route, [change.field]: str(receipt.value) };
+      routes.set(routeKey(target), updated);
+      updateList?.();
+      pages.pop();
+      page.node.remove();
+      previous.node.hidden = false;
+      detail(previous, updated);
+      report(previous, receipt.changed ? tr("已保存", "Saved") : tr("已保存设置未变更", "Saved configuration unchanged"), "success");
+      previous.heading.focus({ preventScroll: true });
+      previous.heading.scrollIntoView({ block: "nearest" });
+    } catch (error) {
+      if (current() === page) report(page, tr(`未确认保存：${errorText(error)}`, `Save not confirmed: ${errorText(error)}`), "error");
+    } finally {
+      for (const input of controls) input.disabled = false;
+      writing = undefined; sync();
+    }
+  }
+
   function pickBackend(route: Route, opener: HTMLElement) {
     const page = enter(tr("选择 ACP 后端", "Choose ACP backend"), { context: route.name, opener });
-    read(page, { invocation: "/acp-model", input: { action: "list" }, progress: tr("正在读取后端…", "Loading backends…") }, wire => {
+    read(page, { surface: "backends", input: { action: "list" }, progress: tr("正在读取后端…", "Loading backends…") }, wire => {
       const backends = enabledBackends(wire);
       searchable(page, tr("搜索后端", "Search backends"), tr("没有已启用的 ACP 后端。", "No enabled ACP backends."), () =>
         backends.map(backend => rowFor(backend, button => pickModel(route, backend.id, button),
@@ -463,11 +564,12 @@ export function createAcpRoutes(host: HTMLElement, options: Options) {
     report(page, tr("正在保存…", "Saving…"));
     sync();
     try {
-      const receipt = await options.send("/subagent-model", { action: "set", ...targetOf(route), field: "acpBinding", value, confirm: true });
+      const receipt = await options.request("routes", { action: "set", ...targetOf(route), field: "acpBinding", value, confirm: true });
       if (current() !== page) return;
       if (!sameTarget(receipt, route) || typeof receipt.changed !== "boolean" || !Object.hasOwn(receipt, "acpBinding")) return invalidReceipt();
       const binding = bindingFrom(receipt.acpBinding);
       if (!sameBinding(binding, value)) return invalidReceipt();
+      if (receipt.changed) options.onBindingChanged?.(route);
       const updated = { ...route, binding, backendEnabled: binding === null ? undefined
         : binding.backend === route.binding?.backend ? route.backendEnabled : true };
       routes.set(routeKey(route), updated);

@@ -3,15 +3,14 @@ import { button, el, field, list, notice, object, str } from "./dom.ts";
 import type { Wire } from "./dom.ts";
 import { tr } from "./locale.ts";
 
-type Availability = "ready" | "connecting" | "offline" | "busy" | "unavailable";
-type Options = {
-  readonly send: (invocation: "/acp-model" | "/subagent-model", input: Wire, signal?: AbortSignal) => Promise<Wire>;
-  readonly availability: () => Availability;
-  readonly insertRef: (ref: string) => boolean;
-  readonly selectionOnly?: boolean;
+export type AcpAvailability = "ready" | "connecting" | "offline" | "busy" | "unavailable";
+export type AcpEditorOptions = {
+  readonly availability: () => AcpAvailability;
+  readonly request: (surface: "backends" | "routes", input: Wire, signal?: AbortSignal) => Promise<Wire>;
 };
 type Saved = { readonly enabled: boolean; readonly managed: boolean; readonly managedModel: string | null };
-type Backend = Saved & { readonly role: string; readonly boundRoles: readonly string[]; readonly boundCategories: readonly string[] };
+export type AcpBackend = Saved & { readonly role: string; readonly registered: boolean | undefined;
+  readonly boundRoles: readonly string[]; readonly boundCategories: readonly string[] };
 type Report = { readonly status: string; readonly selected: string; readonly verification?: string; readonly count: number };
 type Model = { readonly id: string; readonly label: string; readonly ref: string; readonly dispatchable: boolean; readonly reason: string };
 type Catalogue = {
@@ -25,7 +24,7 @@ const portableModel = (id: string) => id !== "[redacted]" && id.length > 0 && id
 const adapterDefault = tr("适配器默认", "Adapter default");
 const setupManifest = tr("用 ACP 清单启动 Native：OMO_EXTERNAL_SUBAGENTS_MANIFEST。",
   "Start Native with an ACP manifest: OMO_EXTERNAL_SUBAGENTS_MANIFEST.");
-const waiting: Record<Exclude<Availability, "ready">, string> = {
+const waiting: Record<Exclude<AcpAvailability, "ready">, string> = {
   connecting: tr("正在连接 Native…", "Connecting to Native…"), offline: tr("Native 已断开。", "Native is offline."),
   busy: tr("本轮结束后可操作。", "Available after the current turn."), unavailable: tr("当前会话不可用。", "Current session unavailable."),
 };
@@ -39,6 +38,8 @@ const modelReasons = new Map([
 ]);
 const failures = new Map([
   ["manifest_unavailable", tr("ACP 清单无法读取或无效。", "The ACP manifest could not be read or is invalid.")],
+  ["unsupported", tr("当前 Native 不支持 ACP。", "This runtime does not support ACP.")],
+  ["not_found", tr("此 Web 服务不支持 ACP。", "This Web server does not support ACP.")],
   ["config_changed", tr("清单已变化，未保存。请重新打开后端列表。", "Manifest changed; nothing was saved. Reopen the backend list.")],
   ["config_busy", tr("另有设置正在保存。", "Another change is being saved.")],
   ["unknown_role", tr("清单中已无此后端。", "This backend is no longer in the manifest.")],
@@ -53,19 +54,20 @@ function saved({ enabled, managed, managedModel }: Wire): Saved | undefined {
   }
 }
 
-function manifestRows(data: Wire) {
+export function manifestRows(data: Wire) {
   if (!Array.isArray(data.agents)) return;
-  const rows = new Map<string, Backend>();
+  const rows = new Map<string, AcpBackend>();
   for (const value of list(data.agents)) {
     const row = object(value), role = str(row.role), state = saved(row);
     if (!rolePattern.test(role) || !state || rows.has(role)) return;
-    rows.set(role, { role, ...state, boundRoles: list(row.boundRoles).map(str).filter(Boolean),
+    rows.set(role, { role, ...state, registered: typeof row.registered === "boolean" ? row.registered : undefined,
+      boundRoles: list(row.boundRoles).map(str).filter(Boolean),
       boundCategories: list(row.boundCategories).map(str).filter(Boolean) });
   }
   return rows;
 }
 
-function catalogue(row: Wire): Catalogue | undefined {
+export function catalogue(row: Wire): Catalogue | undefined {
   const role = str(row.role), status = str(row.status), selected = str(row.selected);
   if (!rolePattern.test(role) || !status || typeof row.enabled !== "boolean" || !Array.isArray(row.models)) return;
   const models = list(row.models).map(value => {
@@ -96,15 +98,15 @@ function facts(...entries: ReadonlyArray<readonly [string, string]>) {
 
 const onOff = (enabled: boolean) => enabled ? tr("已启用", "Enabled") : tr("已停用", "Disabled");
 const reportStatus = (report: Report) => statuses.get(report.status) ?? tr("未报告", "Unreported");
-const savedDefault = (backend: Backend) => backend.managedModel ?? adapterDefault;
+const savedDefault = (backend: AcpBackend) => backend.managedModel ?? adapterDefault;
 
-export function createAcpBackends(host: HTMLElement, options: Options) {
+export function createAcpBackends(host: HTMLElement, options: AcpEditorOptions) {
   let session: { readonly root: HTMLElement; readonly availability: HTMLElement; readonly view: HTMLElement } | undefined;
   let pending: { readonly read?: AbortController } | undefined;
   let confirmation: HTMLElement | undefined;
   let needsList = false;
   let backendQuery = "";
-  let backends = new Map<string, Backend>();
+  let backends = new Map<string, AcpBackend>();
   const reports = new Map<string, Report>();
 
   function sync() {
@@ -156,7 +158,7 @@ export function createAcpBackends(host: HTMLElement, options: Options) {
     sync();
     let error: unknown;
     try {
-      const result = await options.send("/acp-model", input, token.read?.signal);
+      const result = await options.request("backends", input, token.read?.signal);
       if (!current()) return;
       // Accept may navigate; keep the lock until after the receipt is decoded.
       if (accept(result)) return;
@@ -179,6 +181,10 @@ export function createAcpBackends(host: HTMLElement, options: Options) {
     const feedback = liveStatus("notice small");
     show(feedback);
     void request({ action: "list" }, feedback, true, data => {
+      if (data.manifestConfigured === false) {
+        show(el("p", "small muted", tr("Native 未载入 ACP 清单。", "No ACP manifest loaded by Native.")), el("p", "small muted", setupManifest));
+        return true;
+      }
       const rows = manifestRows(data);
       if (!rows) return false;
       backends = rows;
@@ -246,11 +252,6 @@ export function createAcpBackends(host: HTMLElement, options: Options) {
     const summary = el("div", "acp-report"), feedback = liveStatus("notice small");
     const toolbar = el("div", "row"), settings = el("div", "row acp-settings");
     const browse = control(tr("查看模型", "Browse models"), () => showModels(role), "button--primary");
-    if (options.selectionOnly) {
-      show(back, identity, browse);
-      if (focus) (focus === "models" ? browse : back).focus();
-      return;
-    }
     const preflight = control(tr("运行预检", "Run preflight"), () => runHealth());
     const verify = control(tr("验证（可能计费）", "Verify (may cost)"),
       () => ask(role, { action: "health", run: () => runHealth(true) }, verify, feedback));
@@ -321,23 +322,14 @@ export function createAcpBackends(host: HTMLElement, options: Options) {
             !model.dispatchable ? modelReasons.get(model.reason) ?? reportStatus(group.report) : ""].filter(Boolean);
           row.append(el("strong", "", model.label || tr("未命名模型", "Unnamed model")));
           if (tags.length) row.append(el("span", "small muted", tags.join(" · ")));
-          const actions = el("div", "row"), update = liveStatus("notice small");
-          if (model.dispatchable) {
-            row.append(el("code", "small", model.ref));
-            const insert = control(tr("插入草稿", "Insert into draft"), () => {
-              const inserted = options.insertRef(model.ref);
-              notice(update, inserted ? tr("已插入草稿，未发送。", "Inserted into draft. Not sent.")
-                : tr("无法插入当前草稿。", "Could not insert into the current draft."));
-            });
-            insert.setAttribute("aria-label", tr(`插入草稿：${model.label}`, `Insert into draft: ${model.label}`));
-            actions.append(insert);
-          }
-          if (!options.selectionOnly && backend?.managed && group.writable && model.ref && model.id !== backend.managedModel) {
+          if (model.dispatchable) row.append(el("code", "small", model.ref));
+          if (backend?.managed && group.writable && model.ref && model.id !== backend.managedModel) {
+            const actions = el("div", "row"), update = liveStatus("notice small");
             const set = control(tr(`设为默认：${model.label}`, `Set as default: ${model.label}`),
               () => ask(backend.role, { action: "set", model: model.id }, set, update));
             actions.append(set);
+            row.append(actions, update);
           }
-          if (actions.childElementCount) row.append(actions, update);
           return row;
         }));
       if (backend) {

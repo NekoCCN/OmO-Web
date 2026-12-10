@@ -1,3 +1,6 @@
+import { genuiV2Block, genuiV2Limits, genuiV2Parameters } from "./web-genui-v2-schema.mjs";
+import { parseGenuiV2Surface } from "./web-genui-v2.mjs";
+
 const limits = Object.freeze({
   bytes: 16 * 1024, title: 120, summary: 1000, blocks: 12, text: 2000,
   columns: 8, rows: 24, cell: 256, options: 8, option: 120, progress: 1e12,
@@ -10,7 +13,7 @@ const list = (items, maxItems, minItems = 1) => ({ type: "array", items, minItem
 const object = properties => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
 const block = (type, properties) => object({ type: { type: "string", const: type }, ...properties });
 
-export const genuiParameters = object({
+const genuiV1Parameters = object({
   version: { type: "integer", const: 1 },
   title: string(limits.title),
   summary: string(limits.summary),
@@ -28,6 +31,17 @@ export const genuiParameters = object({
     block("choices", { label: string(limits.title), options: list(string(limits.option), limits.options) }),
   ] }, limits.blocks),
 });
+
+export const genuiParameters = {
+  ...genuiV1Parameters,
+  properties: {
+    ...genuiV1Parameters.properties,
+    version: { type: "integer", enum: [1, 2] },
+    blocks: list({ $ref: "#/definitions/genuiBlock" }, genuiV2Limits.siblings),
+  },
+  anyOf: [genuiV1Parameters, genuiV2Parameters],
+  definitions: { genuiBlock: genuiV2Block },
+};
 
 function record(value) {
   if (!value || typeof value !== "object") return false;
@@ -94,7 +108,10 @@ function parseBlock(input) {
 }
 
 export function parseGenuiSurface(value) {
-  if (!record(value) || Reflect.ownKeys(value).length !== 4 || field(value, "version") !== 1) return undefined;
+  if (!record(value) || Reflect.ownKeys(value).length !== 4) return undefined;
+  const version = field(value, "version");
+  if (version === 2) return parseGenuiV2Surface(value);
+  if (version !== 1) return undefined;
   const title = text(field(value, "title"), limits.title);
   const summary = text(field(value, "summary"), limits.summary);
   const blocks = array(field(value, "blocks"), 1, limits.blocks, parseBlock);

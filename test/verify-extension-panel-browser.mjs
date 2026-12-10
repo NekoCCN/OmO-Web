@@ -41,10 +41,13 @@ try {
   await cdp("Fetch.enable", { patterns: [{ urlPattern: `${app.url.origin}/app.js` }] });
   await initialize(`(${() => {
     const original = window.fetch.bind(window);
-      window.extensionFixture = { calls: [], acpReads: [], aborts: 0, options: [], legacyOptions: [] };
+    window.extensionFixture = { calls: [], extraCalls: [], acpCalls: [], runtimeReads: [], aborts: 0, options: [], legacyOptions: [] };
     const fixture = window.extensionFixture;
     window.fetch = (url, init) => {
       const path = String(url);
+      if (path.endsWith("/api/bootstrap")) return original(url, init).then(async response =>
+        Response.json({ ...await response.json(), extraManagement: true }));
+      if (path.endsWith("/native-runtime")) fixture.runtimeReads.push(path);
       if (path.endsWith("/options")) {
         fixture.options.push(path);
         if (fixture.legacy || path === fixture.legacyPath) return original(url, init).then(async response => {
@@ -54,21 +57,33 @@ try {
           return Response.json(data);
         });
       }
-      if (!path.endsWith("/actions") || init?.method !== "POST") return original(url, init);
-      const body = JSON.parse(init.body);
-      if (fixture.scopedAcp && body.input) {
-        fixture.acpReads.push({ path, body });
-        const result = body.invocation === "/subagent-model" && body.input.action === "list"
-          ? { routes: [{ kind: "native", section: "agents", name: "web-fixture", status: "available", primary: "test/model" }] }
-          : body.invocation === "/acp-model" && body.input.action === "list"
-            ? { agents: [{ role: "external-fixture", backend: "fixture", enabled: true, managed: true, managedModel: null }] }
-            : body.invocation === "/acp-model" && body.input.action === "models"
-              ? { roles: [{ role: "external-fixture", enabled: true, status: "ready", models: [
-                { label: "Precise Fixture", id: "precise", ref: "acp:external-fixture/precise", selectable: true },
-              ] }] }
-              : undefined;
-        if (result) return Promise.resolve(Response.json({ result: { extension: { version: 1, command: body.invocation.slice(1), ok: true, result } } }));
+      if (init?.method !== "POST") return original(url, init);
+      if (path.endsWith("/extra")) {
+        const body = JSON.parse(init.body);
+        fixture.extraCalls.push({ path, body });
+        const { surface, input } = body;
+        const result = surface === "prompts" && input.action === "list" ? { prompts: [] }
+          : surface === "mode" && !input.value ? { mode: "omo", changed: false }
+          : surface === "auto-compact" && input.action === "show" ? { model: "fixture/model", thresholdPercent: 85 } : undefined;
+        return Response.json(result ? { ok: true, result } : { ok: false, code: "invalid_arguments" });
       }
+      if (path.endsWith("/acp")) {
+        const body = JSON.parse(init.body);
+        if (!fixture.scopedAcp) return Response.json({ ok: false, code: "unsupported" });
+        fixture.acpCalls.push({ path, body });
+        const result = body.surface === "routes" && body.input.action === "list"
+          ? { routes: [{ kind: "native", section: "agents", name: "web-fixture", status: "available", primary: "test/model" }] }
+          : body.surface === "backends" && body.input.action === "list"
+            ? { manifestConfigured: true, agents: [{ role: "external-fixture", backend: "fixture", registered: true, enabled: true, managed: true, managedModel: null }] }
+            : body.surface === "backends" && body.input.action === "models" && body.input.role === "external-fixture"
+              ? { role: "external-fixture", enabled: true, supportsModelOverride: true, status: "ready", models: [
+                { id: "provider/Precise:Exact@2", label: "Exact model", ref: "acp:external-fixture/provider/Precise:Exact@2", selectable: true },
+              ] }
+              : body.surface === "dag" ? { accepted: true } : undefined;
+        return Response.json(result ? { ok: true, result } : { ok: false, code: "invalid_arguments" });
+      }
+      if (!path.endsWith("/actions")) return original(url, init);
+      const body = JSON.parse(init.body);
       fixture.calls.push({ path, body });
       if (!body.input) return original(url, init);
       return new Promise(resolve => {
@@ -79,23 +94,7 @@ try {
   }})()`);
   await omowright.emulate(page, "desktop-1440");
   await page.goto(app.url.origin);
-  if (process.argv.includes("--acp-dag-draft")) {
-    await page.locator(`.session-link[data-session="${ids[0]}"]`).click();
-    await page.waitForFunction(() => !document.querySelector("#acp-settings").hidden, undefined, { timeout: 8000 });
-    await page.evaluate(() => { window.extensionFixture.scopedAcp = true; });
-    await page.locator("#prompt").fill("Existing DAG draft");
-    if (!await page.evaluate(() => document.querySelector("#details-dialog").open)) await page.locator("#details-button").click();
-    await page.locator("#runtime-open-dag").click();
-    await page.locator("#dag-acp-models").click();
-    await page.locator('#dag-acp-panel [data-role="external-fixture"]').waitFor();
-    const clickText = value => page.evaluate(value => [...document.querySelectorAll("#dag-acp-panel button")]
-      .find(node => node.textContent === value)?.click(), value);
-    await clickText("搜索全部模型");
-    await page.locator('#dag-acp-panel [aria-label="插入草稿：Precise Fixture"]').click();
-    assert.match(await page.evaluate(() => document.querySelector("#prompt").value), /^Existing DAG draft\n\n.*DAG.*acp:external-fixture\/precise/u);
-    assert.deepEqual(await page.evaluate(() => window.extensionFixture.calls), []);
-    console.log("EXTENSION_ACP_DAG_DRAFT_GREEN");
-  } else if (process.argv.includes("--acp-placement-only")) {
+  if (process.argv.includes("--acp-placement-only")) {
     const id = ids[0];
     await page.locator(`.session-link[data-session="${id}"]`).waitFor();
     await page.locator(`.session-link[data-session="${id}"]`).click();
@@ -125,11 +124,12 @@ async function verify(page, cdp, ids) {
     check();
   }), selector);
   const click = async selector => { await wait(selector); await locate(selector).click(); };
-  const escape = async () => {
-    const key = { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 };
-    await cdp("Input.dispatchKeyEvent", { ...key, type: "rawKeyDown" });
+  const press = async (name, windowsVirtualKeyCode) => {
+    const key = { key: name, code: name, windowsVirtualKeyCode };
+    await cdp("Input.dispatchKeyEvent", name === "Enter" ? { ...key, type: "keyDown", text: "\r" } : { ...key, type: "rawKeyDown" });
     await cdp("Input.dispatchKeyEvent", { ...key, type: "keyUp" });
   };
+  const escape = () => press("Escape", 27);
   const text = selector => page.evaluate(selector => document.querySelector(selector)?.textContent, selector);
   const value = selector => page.evaluate(selector => document.querySelector(selector)?.value, selector);
   const calls = () => page.evaluate(() => window.extensionFixture.calls);
@@ -143,6 +143,16 @@ async function verify(page, cdp, ids) {
     await locate("#command-search").fill(invocation);
     await click(`#command-list [data-invocation="${invocation}"]`);
   };
+  const openAcpCompatibilityPanel = async () => {
+    const row = '#command-list [data-invocation="/acp-model"]';
+    await locate("#command-search").fill("/acp-model");
+    await wait(row);
+    assert.equal(await page.evaluate(() => document.querySelector("#command-management").hidden), true);
+    await press("ArrowDown", 40);
+    await wait(`${row}:focus`);
+    await press("Enter", 13);
+    await wait("#extension-operation:focus");
+  };
   const reply = value => page.evaluate(value => window.extensionFixture.reply(value), value);
   const receipt = (command, fields) => reply({ result: { extension: { version: 1, command, ...fields } } });
   const state = state => wait(`#extension-status[data-state="${state}"]`);
@@ -154,16 +164,15 @@ async function verify(page, cdp, ids) {
   if (process.argv.includes("--surfaces-only")) return;
   await prompt.fill("Untouched message draft");
   await picker();
-  await wait('#command-management [data-invocation="/acp-model"]');
+  await wait('#command-management [data-invocation="/actions"]');
   assert.equal(await page.evaluate(() => document.querySelector("#command-mode").getAttribute("aria-pressed")), "false");
   assert.deepEqual(await page.evaluate(() => Array.from(document.querySelectorAll("#command-management [data-invocation]"), node => node.dataset.invocation).sort()),
-    ["/acp-model", "/actions", "/agent-detail", "/auto-compact", "/background", "/mode", "/prompts", "/subagent-model"]);
-  assert.match(await text('#command-management [data-invocation="/acp-model"]'), /ACP 模型与后端|ACP models and backends/);
-  await click('#command-management [data-invocation="/acp-model"]');
-  await wait("#extension-panel");
+    ["/actions", "/agent-detail", "/background"]);
+  assert.equal(await page.evaluate(() => document.querySelectorAll('#command-list :is([data-invocation="/acp-model"],[data-invocation="/subagent-model"])').length), 0);
+  await openAcpCompatibilityPanel();
   assert.deepEqual(await calls(), []);
   await click("#extension-back");
-  assert.equal(await page.evaluate(() => document.activeElement.closest("#command-management") && document.activeElement.dataset.invocation), "/acp-model");
+  await wait('#command-list [data-invocation="/acp-model"]:focus');
   await escape();
   await wait("#command-picker:focus");
   assert.equal(await value("#prompt"), "Untouched message draft");
@@ -185,7 +194,7 @@ async function verify(page, cdp, ids) {
         assert.deepEqual(controls, [width, true, true]);
         await page.screenshot({ path: join(frames, `command-entry-${width}-${theme}.png`) });
         await picker();
-        await wait('#command-management [data-invocation="/acp-model"]');
+        await wait('#command-management [data-invocation="/actions"]');
         const layout = await page.evaluate(async () => {
           const modal = document.querySelector("#command-dialog");
           await Promise.allSettled(modal.getAnimations().map(animation => animation.finished));
@@ -206,8 +215,7 @@ async function verify(page, cdp, ids) {
   await click("#command-mode:not(:disabled)");
   await prompt.fill("/echo untouched draft");
   await picker();
-  await choose("/acp-model");
-  await wait("#extension-panel");
+  await openAcpCompatibilityPanel();
   assert.deepEqual(await calls(), []);
   await select("models");
   await click("#extension-run");
@@ -386,9 +394,19 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
       commandDialogOpen: document.querySelector("#command-dialog").open,
       focus: document.activeElement.id,
     })), { forms: 1, commandDialogOpen: false, focus: "extension-operation" }, invocation);
-    assert.equal(await text(`${scope} #extension-invocation`), invocation);
+    assert(await page.evaluate(scope => document.querySelector(`${scope} #extension-invocation`).hidden &&
+      document.querySelector(`${scope} #extension-raw`).hidden, scope));
     assert.equal(await value(`${scope} #extension-operation`), operation);
     await reachable(`${scope} ${run}`, owner === details ? "#details-scroll" : owner);
+    const before = await page.evaluate(() => window.extensionFixture.extraCalls.length);
+    await click(`${scope} ${run}`);
+    await wait(`${scope} #extension-status[data-state="success"]`);
+    const actual = await page.evaluate(() => window.extensionFixture.extraCalls.slice(-1)[0]);
+    assert.equal(await page.evaluate(() => window.extensionFixture.extraCalls.length), before + 1);
+    assert.deepEqual(actual, { path: `/api/sessions/${ids[0]}/extra`, body: {
+      surface: invocation.slice(1), input: operation === "list" ? { action: "list" }
+        : invocation === "/auto-compact" ? { action: "show" } : {},
+    } });
   };
   const collapse = async (owner, origin) => {
     await click(`${owner} #extension-back`);
@@ -410,6 +428,72 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
     await openAgents();
     await click(routesEntry);
     await wait('#subagent-route-panel [data-acp-choice="agents:web-fixture"]');
+  };
+  const dagWrites = () => page.evaluate(() => window.extensionFixture.acpCalls.filter(({ body }) => body.surface === "dag"));
+  const startDag = async () => {
+    const panel = "#dag-acp-panel";
+    const rawModel = "provider/Precise:Exact@2";
+    const set = (selector, value) => page.evaluate(({ selector, value }) => {
+      const control = document.querySelector(selector);
+      control.value = value;
+      control.dispatchEvent(new Event("change", { bubbles: true }));
+    }, { selector, value });
+    const clickLabel = async label => {
+      const selector = await page.evaluate(({ panel, label }) => {
+        const button = [...document.querySelectorAll(`${panel} button`)].find(node => node.textContent.trim() === label);
+        if (!button) return null;
+        button.dataset.fixtureChoice = label;
+        return `${panel} [data-fixture-choice="${label}"]`;
+      }, { panel, label });
+      assert(selector, label);
+      await reachable(selector, "#details-scroll");
+      await click(selector);
+    };
+    await click("#runtime-open-dag");
+    await click("#dag-acp-models");
+    await wait("#acp-dag-name");
+    assert.equal(await value("#prompt"), commandDraft);
+    await locate("#acp-dag-name").fill("ACP fixture DAG");
+    await clickLabel("添加节点");
+    await set("#acp-dag-role-1", "external-fixture");
+    await set("#acp-dag-role-2", "external-fixture");
+    await page.waitForFunction(model => [...document.querySelectorAll('#acp-dag-model-2 option')].some(option => option.value === model), rawModel, { timeout: 5500 });
+    await set("#acp-dag-model-2", rawModel);
+    await locate("#acp-dag-prompt-1").fill("Analyze the fixture");
+    await locate("#acp-dag-prompt-2").fill("Summarize the finding");
+    await click('label:has(#acp-dag-dep-2-1)');
+    const review = `${panel} button[type="submit"]`;
+    await reachable(review, "#details-scroll");
+    await click(review);
+    const confirm = `${panel} .acp-confirm:not([hidden]) .button--primary`;
+    await wait(confirm);
+    assert.deepEqual(await dagWrites(), [], "Review alone does not submit a DAG");
+    await escape();
+    await wait(`${review}:focus`);
+    assert.equal(await value("#acp-dag-model-2"), rawModel);
+    assert.deepEqual(await dagWrites(), [], "Cancel does not submit a DAG");
+    await click(review);
+    await reachable(confirm, "#details-scroll");
+    const runtimeReads = () => page.evaluate(() => window.extensionFixture.runtimeReads.length);
+    const before = await runtimeReads();
+    await click(confirm);
+    await wait(`${panel} .acp-success:not([hidden])`);
+    assert.match(await text(`${panel} .acp-success`), /Native 已接受/);
+    const calls = await dagWrites();
+    assert.equal(calls.length, 1);
+    const [{ path, body: { surface, input: { requestId, ...input } } }] = calls;
+    assert.equal(path, `/api/sessions/${ids[0]}/acp`);
+    assert.equal(surface, "dag");
+    assert.match(requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu);
+    assert.deepEqual(input, { name: "ACP fixture DAG", nodes: [
+      { id: "node-1", role: "external-fixture", prompt: "Analyze the fixture", dependsOn: [] },
+      { id: "node-2", role: "external-fixture", model: rawModel, prompt: "Summarize the finding", dependsOn: ["node-1"] },
+    ] });
+    assert.equal(await runtimeReads(), before + 1, "Accepted DAG refreshes the current run list");
+    assert.equal(await value("#prompt"), commandDraft);
+    await noActions();
+    if (frames) await page.screenshot({ path: join(frames, "native-acp-dag-accepted-320.png") });
+    console.log("EXTENSION_ACP_DAG_GREEN · review/cancel/confirm · exact model ID · no command relay · activity refreshed");
   };
   const noActions = async () => assert.deepEqual(await calls(), []);
   const normalDraft = "Normal draft survives first-class features";
@@ -471,6 +555,7 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
     assert.equal(await page.evaluate(() => Boolean(document.querySelector("#details-dialog #extension-form") ||
       document.querySelector("#command-dialog[open]"))), false);
     if (frames && width !== 390) await page.screenshot({ path: join(frames, `native-acp-${width}.png`) });
+    if (width === 320) await startDag();
     await click(`${details} [data-close]`);
     await wait("#details-button:focus");
     assert.equal(await value("#prompt"), commandDraft);
@@ -492,11 +577,12 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
   await page.waitForFunction(path => window.extensionFixture.legacyOptions.includes(path), legacyPath, { timeout: 5500 });
   assert.equal(await value("#prompt"), "");
   await open("#manage-button", manager);
-  assert(await page.evaluate(() => document.querySelector("#session-extra").hidden));
+  assert(await page.evaluate(() => !document.querySelector("#session-extra").hidden));
   await click(`${manager} [data-close]`);
   await openAgents();
   assert.deepEqual(await page.evaluate(selectors => selectors.filter(selector => !document.querySelector(selector).hidden),
-    [libraryEntry, modeEntry, compactEntry, routesEntry, "#acp-capability", "#subagent-extra"]), []);
+    [libraryEntry, modeEntry, compactEntry, "#acp-capability"]), [libraryEntry, modeEntry, compactEntry]);
+  await wait('#acp-agent-directory [aria-label="运行 external-fixture"]');
   await click(link(0));
   await wait(`${link(0)}[aria-current="true"]`);
   await wait(`${libraryEntry}:not([hidden])`);
@@ -507,9 +593,10 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
   await prompt.fill("");
   await click(commandMode);
   await noActions();
-  const acpReads = await page.evaluate(() => window.extensionFixture.acpReads.map(({ body }) => [body.invocation, body.input]));
-  assert.deepEqual(acpReads, [...Array.from({ length: 3 }, () => [["/subagent-model", { action: "list", kind: "native" }],
-    ["/acp-model", { action: "list" }]]).flat(), ["/subagent-model", { action: "list", kind: "native" }]]);
+  const acpReads = await page.evaluate(() => window.extensionFixture.acpCalls.filter(({ body }) => body.surface !== "dag"));
+  for (const id of ids) assert(acpReads.some(({ path, body }) => path === `/api/sessions/${id}/acp` && body.surface === "backends"));
+  assert.equal(acpReads.filter(({ body }) => body.surface === "routes" && body.input.kind === "native" && body.input.action === "list").length, 4);
+  assert(acpReads.every(({ body }) => !Object.hasOwn(body, "invocation") && ["list", "models"].includes(body.input.action)));
   await page.evaluate(() => { window.extensionFixture.scopedAcp = false; });
-  console.log("EXTENSION_SURFACES_GREEN · session switch clears inline form · legacy /options hides native entries · drafts restored");
+  console.log("EXTENSION_SURFACES_GREEN · Extra and ACP independent of /options · drafts restored");
 }

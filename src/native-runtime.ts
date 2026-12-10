@@ -126,7 +126,7 @@ export type RuntimeReadScope = {
   readonly childJournal?: { readonly agentDir: string };
 };
 
-async function bindingState({ engine, target, isCurrent, verifyWorkspace }: RuntimeReadScope): Promise<{ state: WireObject } | Failure> {
+export async function boundNativeState({ engine, target, isCurrent, verifyWorkspace }: RuntimeReadScope): Promise<{ state: WireObject } | Failure> {
   if (!isCurrent()) return ownershipChanged;
   await verifyWorkspace();
   if (!isCurrent()) return ownershipChanged;
@@ -146,7 +146,7 @@ async function bindingState({ engine, target, isCurrent, verifyWorkspace }: Runt
 }
 
 export async function sameBinding(scope: RuntimeReadScope): Promise<Failure | undefined> {
-  const bound = await bindingState(scope);
+  const bound = await boundNativeState(scope);
   return "status" in bound ? bound : undefined;
 }
 
@@ -335,7 +335,7 @@ export async function navigateSessionTree(scope: RuntimeReadScope | RuntimeInact
   if (typeof scope === "string") throw treeFailure(unavailable(scope));
   const busy = () => new WebError(409, "session_busy", "请等会话空闲且队列清空后再切换分支。");
   const checkReady = async () => {
-    const bound = await bindingState(scope);
+    const bound = await boundNativeState(scope);
     if ("status" in bound) throw treeFailure(bound);
     const { state } = bound;
     if (!scope.isCurrent()) throw staleTree();

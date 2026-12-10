@@ -15,8 +15,7 @@ function fixture(create: typeof createAcpRoutes, otherModel: string) {
   const disabled = { kind: "native", section: "agents", name: "Legacy reviewer", status: "disabled", missing: true,
     acpBackendEnabled: false, acpIncompatibility: "This native route is disabled or missing.",
     acpBinding: { backend: "external-disabled", model: "old/model", reasoning: "high" } };
-  const calls: { invocation: string; input: Wire; signal?: AbortSignal }[] = [];
-  const inserted: string[] = [];
+  const calls: { surface: string; input: Wire; signal?: AbortSignal }[] = [];
   const saved = new Map<string, unknown>([[disabled.name, disabled.acpBinding]]);
   let availability: "ready" | "busy" = "ready";
   let holdList: (() => void) | undefined;
@@ -25,14 +24,13 @@ function fixture(create: typeof createAcpRoutes, otherModel: string) {
   let wrongModel = false;
   const panel = create(host, {
     availability: () => availability,
-    insertRef: ref => { inserted.push(ref); return true; },
-    async send(invocation, input, signal) {
-      calls.push({ invocation, input, signal });
-      if (invocation === "/acp-model" && input.action === "list") return { agents: [
+    async request(surface, input, signal) {
+      calls.push({ surface, input, signal });
+      if (surface === "backends" && input.action === "list") return { agents: [
         { role: "external-codex", backend: "codex", enabled: true, managedModel: "not-for-route-picker" },
         { role: "external-disabled", backend: "disabled", enabled: false },
       ] };
-      if (invocation !== "/subagent-model") throw new Error("Unexpected command");
+      if (surface !== "routes") throw new Error("Unexpected surface");
       if (input.action === "list") {
         if (failList) throw new Error("Manifest unavailable");
         if (holdList) await new Promise<void>(resolve => { holdList = resolve; });
@@ -55,7 +53,7 @@ function fixture(create: typeof createAcpRoutes, otherModel: string) {
       return { kind: "native", section: route.section, name: route.name, acpBinding: input.value, changed: true, scope: "next_staged_runtime" };
     },
   });
-  return { ...panel, calls, inserted,
+  return { ...panel, calls,
     busy(on: boolean) { availability = on ? "busy" : "ready"; panel.sync(); },
     hold() { holdList = () => {}; }, release() { const release = holdList; holdList = undefined; release?.(); },
     fail(on: boolean) { failList = on; }, reject(on: boolean) { rejectWrite = on; }, mismatch() { wrongModel = true; },
@@ -94,7 +92,7 @@ const quoted = JSON.stringify;
 const buttons = `Array.from(document.querySelectorAll('#routes button')).filter(b => !b.closest('[hidden]'))`;
 const match = (text: string) => `${buttons}.find(b => b.textContent.trim().startsWith(${quoted(text)}))`;
 const text = (value: string) => `document.querySelector('#routes').textContent.includes(${quoted(value)})`;
-const calls = (browser: Bun.WebView) => browser.evaluate<readonly { invocation: string; input: Wire }[]>("panel.calls.map(({invocation,input}) => ({invocation,input}))");
+const calls = (browser: Bun.WebView) => browser.evaluate<readonly { surface: string; input: Wire }[]>("panel.calls.map(({surface,input}) => ({surface,input}))");
 const writes = async (browser: Bun.WebView) => (await calls(browser)).filter(call => call.input.action === "set").map(call => call.input);
 const target = { kind: "native", section: "categories", name: "Research and review" };
 const change = (forRoute: Wire, value: unknown) => ({ action: "set", ...forRoute, field: "acpBinding", value, confirm: true });
@@ -130,7 +128,7 @@ browserTest("searches native categories, probes only the chosen backend and exac
     expect(await calls(browser)).toEqual([]);
     await browser.evaluate("panel.open()");
     await wait(browser, match("Research and review"));
-    expect(await calls(browser)).toEqual([{ invocation: "/subagent-model", input: { action: "list", kind: "native" } }]);
+    expect(await calls(browser)).toEqual([{ surface: "routes", input: { action: "list", kind: "native" } }]);
     await capture(browser, "mobile-list");
     await filter(browser, "category openai");
     expect(await browser.evaluate(`${buttons}.map(b=>b.textContent.trim()).filter(s=>s.startsWith('Research') || s.startsWith('Legacy')).length`)).toBe(1);
@@ -139,7 +137,7 @@ browserTest("searches native categories, probes only the chosen backend and exac
     expect((await calls(browser)).at(-1)?.input).toEqual({ action: "show", ...target });
     await click(browser, "Choose ACP backend");
     expect(await wait(browser, match("external-codex"))).toBe(true);
-    expect((await calls(browser)).at(-1)).toEqual({ invocation: "/acp-model", input: { action: "list" } });
+    expect((await calls(browser)).at(-1)).toEqual({ surface: "backends", input: { action: "list" } });
     expect(await browser.evaluate(`!${match("external-disabled")}`)).toBe(true);
     await click(browser, "external-codex");
     await wait(browser, match("Adapter default"));
@@ -165,8 +163,7 @@ browserTest("searches native categories, probes only the chosen backend and exac
     await click(browser, "Confirm");
     await wait(browser, text("Saved · next OmO runtime"));
     expect(await writes(browser)).toEqual([change(target, { backend: "external-codex", model: "provider/precise-model", reasoning: "high" })]);
-    await click(browser, "Insert model reference");
-    expect(await browser.evaluate("panel.inserted")).toEqual(["acp:external-codex/provider/precise-model"]);
+    expect(await browser.evaluate(`!${match("Insert model reference")}`)).toBe(true);
     await browser.press("Escape");
     expect(await browser.evaluate(`document.activeElement === ${match("Research and review")} && document.querySelector('#routes input').value === 'category openai'`)).toBe(true);
     await capture(browser, "mobile-saved-list");

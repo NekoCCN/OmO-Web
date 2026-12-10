@@ -1,0 +1,5 @@
+{
+  "name": "omo-native-extensions",
+  "private": true,
+  "type": "module"
+}

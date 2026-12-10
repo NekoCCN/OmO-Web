@@ -6,6 +6,9 @@ import { version } from "../package.json";
 import { webAsset, webAssetPaths } from "../src/web-assets.ts";
 
 test("release and npm packages ship the same private Native extensions", async () => {
+  const genuiFiles = ["web-genui.mjs", "web-genui-schema.mjs", "web-genui-v2.mjs", "web-genui-v2-schema.mjs",
+    "web-genui-v2-fallback.mjs"];
+  const extraOverlay = ["extra-planning-overlay/package.json", "extra-planning-overlay/extensions/planning-guide/index.js"];
   const root = await mkdtemp(join(tmpdir(), "omo-web-send-file-pack-"));
   try {
     await Promise.all(["scripts", "src", "native", "packaging", "dist", "node_modules/zod", "public/licenses"]
@@ -14,8 +17,10 @@ test("release and npm packages ship the same private Native extensions", async (
       cp("scripts/pack-release.ts", join(root, "scripts/pack-release.ts")),
       cp("scripts/pack-npm.ts", join(root, "scripts/pack-npm.ts")),
       cp("src/web-assets.ts", join(root, "src/web-assets.ts")),
-      cp("native/web-genui.mjs", join(root, "native/web-genui.mjs")),
-      cp("native/web-genui-schema.mjs", join(root, "native/web-genui-schema.mjs")),
+      cp("native/web-acp.mjs", join(root, "native/web-acp.mjs")),
+      cp("native/web-extra-management.mjs", join(root, "native/web-extra-management.mjs")),
+      cp("native/extra-planning-overlay", join(root, "native/extra-planning-overlay"), { recursive: true }),
+      ...genuiFiles.map(file => cp(`native/${file}`, join(root, "native", file))),
       cp("native/web-send-file.mjs", join(root, "native/web-send-file.mjs")),
       cp("native/web-terminal-observer.mjs", join(root, "native/web-terminal-observer.mjs")),
       cp("packaging/npm", join(root, "packaging/npm"), { recursive: true }),
@@ -73,13 +78,13 @@ test("release and npm packages ship the same private Native extensions", async (
     expect(await Bun.file(join(npm, "public/native/web-send-file.mjs")).exists()).toBe(false);
     expect(webAsset("/native/web-send-file.mjs")).toBeUndefined();
     expect(webAsset("/public/native/web-send-file.mjs")).toBeUndefined();
-    for (const filename of ["web-genui.mjs", "web-genui-schema.mjs"]) {
+    for (const filename of ["web-acp.mjs", "web-extra-management.mjs", ...extraOverlay, ...genuiFiles]) {
       const path = `native/${filename}`;
       expect(await Bun.file(join(release, path)).exists(), `release: ${path}`).toBe(true);
       expect(await Bun.file(join(npm, path)).exists(), `npm: ${path}`).toBe(true);
-      const genuiSource = await readFile(path);
-      expect(await readFile(join(release, path))).toEqual(genuiSource);
-      expect(await readFile(join(npm, path))).toEqual(genuiSource);
+      const nativeSource = await readFile(path);
+      expect(await readFile(join(release, path))).toEqual(nativeSource);
+      expect(await readFile(join(npm, path))).toEqual(nativeSource);
       expect(await Bun.file(join(release, "public", path)).exists()).toBe(false);
       expect(await Bun.file(join(npm, "public", path)).exists()).toBe(false);
       expect(webAsset(`/${path}`)).toBeUndefined();

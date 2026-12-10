@@ -1,17 +1,26 @@
-// Keep in step with the private runtime's native/web-genui-schema.mjs.
-// This validator has no DOM or runtime imports: use it at both Web boundaries.
+import { parseGenuiV2Surface } from "../../native/web-genui-v2.mjs";
+import type { GenuiV2Surface } from "../../native/web-genui-v2.mjs";
+
+export { genuiV2Limits } from "../../native/web-genui-v2-schema.mjs";
+export { genuiV2InitialFormState, matchesGenuiV2Condition, parseGenuiV2FormState } from "../../native/web-genui-v2.mjs";
+export type {
+  GenuiV2Block, GenuiV2Condition, GenuiV2Field, GenuiV2FieldValue, GenuiV2FormState, GenuiV2Scalar, GenuiV2Surface,
+} from "../../native/web-genui-v2.mjs";
+
+// Keep the v1 behavior in step with the private runtime's native/web-genui-schema.mjs.
 type GenuiBlock =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "table"; readonly columns: readonly string[]; readonly rows: readonly (readonly string[])[] }
   | { readonly type: "progress"; readonly label: string; readonly value: number; readonly max: number }
   | { readonly type: "choices"; readonly label: string; readonly options: readonly string[] };
 
-export type GenuiSurface = {
+export type GenuiV1Surface = {
   readonly version: 1;
   readonly title: string;
   readonly summary: string;
   readonly blocks: readonly GenuiBlock[];
 };
+export type GenuiSurface = GenuiV1Surface | GenuiV2Surface;
 
 const limits = {
   bytes: 16 * 1024, title: 120, summary: 1000, blocks: 12, text: 2000,
@@ -85,7 +94,10 @@ function parseBlock(input: unknown): GenuiBlock | undefined {
 }
 
 export function parseGenuiSurface(value: unknown): GenuiSurface | undefined {
-  if (!plainRecord(value) || Reflect.ownKeys(value).length !== 4 || field(value, "version") !== 1) return;
+  if (!plainRecord(value) || Reflect.ownKeys(value).length !== 4) return;
+  const version = field(value, "version");
+  if (version === 2) return parseGenuiV2Surface(value);
+  if (version !== 1) return;
   const title = text(field(value, "title"), limits.title);
   const summary = text(field(value, "summary"), limits.summary);
   const blocks = array(field(value, "blocks"), 1, limits.blocks, parseBlock);

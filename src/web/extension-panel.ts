@@ -18,10 +18,11 @@ type Entry = {
   origin: HTMLButtonElement;
   owner: HTMLDialogElement;
   slot?: HTMLElement;
-  raw: () => void;
+  raw?: () => void;
   isCurrent: () => boolean;
   availability: () => Availability;
   send: (action: ExtensionRun, signal?: AbortSignal) => Promise<Wire>;
+  native?: true;
 };
 
 function createField(definition: ExtraExtensionField) {
@@ -171,15 +172,19 @@ export function createExtensionPanel(dialog: HTMLDialogElement) {
       const response = await active.send({ action: "command", invocation: active.invocation, input: built.input,
         clientMessageId: newClientMessageId() }, request.reads?.signal);
       if (!current()) return;
-      const receipt = object(object(response.result).extension);
-      if (receipt.version !== 1 || receipt.command !== active.invocation.slice(1) || typeof receipt.ok !== "boolean" ||
+      const receipt = active.native ? response : object(object(response.result).extension);
+      if ((!active.native && (receipt.version !== 1 || receipt.command !== active.invocation.slice(1))) || typeof receipt.ok !== "boolean" ||
           (receipt.ok && !Object.hasOwn(receipt, "result"))) {
         throw new Error(tr("Native 未确认命令结果。请先检查状态，不要直接重复提交。",
           "Native did not confirm the result. Check the current state before resubmitting."));
       }
       if (!receipt.ok) {
-        const { code, message } = object(receipt.error);
-        status = { state: "failure", text: [str(code), str(message)].filter(Boolean).join(" · ") || tr("命令失败。", "Command failed.") };
+        const { code, message } = active.native ? receipt : object(receipt.error);
+        const unavailable = code === "unsupported" || code === "unavailable" || code === "inactive";
+        status = { state: "failure", text: unavailable && active.native
+          ? tr("当前 Native 不提供此功能。", "This action is unavailable in the current Native runtime.")
+          : (active.native ? [str(message), str(code)] : [str(code), str(message)]).filter(Boolean).join(" · ") ||
+            tr("操作未完成。", "Action did not complete.") };
         return;
       }
       const restart = object(receipt.result).restartRequired === true && (action.effect === "write" ||
@@ -227,7 +232,7 @@ export function createExtensionPanel(dialog: HTMLDialogElement) {
   form.addEventListener("submit", event => { event.preventDefault(); void submit(false); });
   confirm.addEventListener("click", () => { void submit(true); });
   btn("extension-cancel").addEventListener("click", cancelConfirmation);
-  raw.addEventListener("click", () => entry?.raw());
+  raw.addEventListener("click", () => entry?.raw?.());
   back.addEventListener("click", collapse);
 
   function bind(owner: HTMLDialogElement) {
@@ -268,7 +273,10 @@ export function createExtensionPanel(dialog: HTMLDialogElement) {
     if (inline) target.origin.setAttribute("aria-expanded", "true");
     back.hidden = !fromPicker && !inline;
     back.textContent = fromPicker ? tr("返回命令", "Back to commands") : tr("收起", "Collapse");
-    box("extension-invocation").textContent = target.invocation;
+    const invocation = box("extension-invocation");
+    invocation.hidden = target.native === true;
+    invocation.textContent = target.native ? "" : target.invocation;
+    raw.hidden = !target.raw;
     select.replaceChildren(...target.command.operations.map(action => option(tr(...action.label), action.id)));
     select.value = target.command.initialOperation;
     renderOperation();

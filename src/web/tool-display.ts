@@ -151,15 +151,17 @@ export class ToolDisplay {
   }
 
   private updateGenui(raw: unknown, sessionId: string | undefined, callId: string | undefined): void {
-    const surface = sessionId && parseGenuiSurface(raw);
-    const key = surface ? JSON.stringify([sessionId, callId, surface]) : undefined;
+    const surface = sessionId && callId && parseGenuiSurface(raw);
+    const payload = surface ? JSON.stringify(surface) : undefined;
+    const key = payload ? JSON.stringify([sessionId, callId, payload]) : undefined;
     if (this.genuiKey === key) return;
     this.genuiKey = key;
     this.genui?.remove();
     this.genui = undefined;
-    if (!surface || !sessionId) return;
+    if (!surface || !sessionId || !callId || !payload) return;
     const select = this.selectGenui;
-    this.genui = renderGenui(surface, select && (selection => select(sessionId, selection)));
+    this.genui = renderGenui(surface, { sessionId, callId, payload }, select && (selection => surface.version === 2
+      ? select(sessionId, selection, "form") : select(sessionId, selection)));
     this.node.append(this.genui);
   }
 

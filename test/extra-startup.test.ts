@@ -108,6 +108,31 @@ test("never installs over a lookalike directory", () => fixture(async setup => {
   expect((await readFile(setup.log, "utf8")).trim().split("\n")).toHaveLength(1);
 }));
 
+test("separately discovers the two headless ACP modules without using the TUI entry", () => fixture(async setup => {
+  await prepareExtraStartup(setup);
+  const agents = join(setup.repo, "extensions/acpagent/agents.js");
+  const routes = join(setup.repo, "extensions/subagent-model/management.js");
+  await writeFile(agents, "export const listAgents = () => [];");
+  await writeFile(routes, "export const manageRoutes = () => [];");
+  expect(await prepareExtraStartup(setup)).toEqual({ paths: expectedPaths(setup.repo), acp: { agents, routes } });
+  await rm(routes);
+  await symlink(agents, routes);
+  expect(await prepareExtraStartup(setup)).toEqual({ paths: expectedPaths(setup.repo) });
+}));
+
+test("Web Extra management uses verified headless modules beside the existing extensions", () => fixture(async setup => {
+  await prepareExtraStartup(setup);
+  const prompts = join(setup.repo, "extensions/prompts/store.js");
+  const compaction = join(setup.repo, "extensions/auto-compact/machine.js");
+  const planning = join(setup.repo, "extensions/planning-guide/index.js");
+  await writeFile(prompts, "export const managePrompts = () => [];");
+  await writeFile(compaction, "export const machineAction = () => [];");
+  expect(await prepareExtraStartup(setup)).toEqual({ paths: expectedPaths(setup.repo), management: { prompts, planning, compaction } });
+  await rm(compaction);
+  await symlink(prompts, compaction);
+  expect(await prepareExtraStartup(setup)).toEqual({ paths: expectedPaths(setup.repo) });
+}));
+
 test("concurrent Web starts never run two Native installs for one profile", () => fixture(async setup => {
   const env = { ...setup.env, FIXTURE_RESULT: "delay" };
   const both = await Promise.all([prepareExtraStartup({ ...setup, env }), prepareExtraStartup({ ...setup, env })]);

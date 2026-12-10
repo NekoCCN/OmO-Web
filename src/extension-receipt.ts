@@ -44,11 +44,11 @@ function redactText(value: string): string {
     .replace(/(^|[\s(=:\["'`])(?:~?\/(?!\s|$)|[a-z]:[\\/]|\\\\|\.\.?\/)[^\s<>"'`()\[\],;]+/gimu, "$1[redacted]");
 }
 
-function projectResult(value: unknown, depth = 0, parent?: string): unknown {
+export function projectExtensionResult(value: unknown, depth = 0, parent?: string): unknown {
   if (depth > MAX_DEPTH) throw invalid();
   if (typeof value === "string") return redactText(value);
   if (typeof value === "number" && !Number.isFinite(value)) throw invalid();
-  if (Array.isArray(value)) return value.map(item => projectResult(item, depth + 1));
+  if (Array.isArray(value)) return value.map(item => projectExtensionResult(item, depth + 1));
   if (!objectValue(value)) return value;
   return Object.fromEntries(Object.entries(value).flatMap(([key, child]) => {
     if (hostField.test(key.replace(/[-_]/gu, "")) || pathField.test(key) || key === "__proto__" || redactText(key) !== key) return [];
@@ -57,7 +57,7 @@ function projectResult(value: unknown, depth = 0, parent?: string): unknown {
     }
     // This is user-authored content, not a diagnostic. Retain exact bytes.
     if (depth === 1 && parent === "prompt" && key === "text" && typeof child === "string") return [[key, child]];
-    return [[key, projectResult(child, depth + 1, key)]];
+    return [[key, projectExtensionResult(child, depth + 1, key)]];
   }));
 }
 
@@ -75,7 +75,7 @@ function parseReceipt(frame: WireObject & { message: string }, command: string):
   const envelope = { version: 1, command } as const;
   let receipt: ExtensionReceipt;
   if (value.ok === true && Object.hasOwn(value, "result") && !Object.hasOwn(value, "error")) {
-    const projected = projectResult(value.result);
+    const projected = projectExtensionResult(value.result);
     const result = command === "acp-model" && objectValue(value.result) && Array.isArray(value.result.agents) && objectValue(projected)
       ? { ...projected, manifestConfigured: typeof value.result.manifest === "string" && value.result.manifest.length > 0 }
       : projected;
