@@ -1,4 +1,4 @@
-import { genuiV2Block, genuiV2Limits, genuiV2Parameters } from "./web-genui-v2-schema.mjs";
+import { genuiV2Block, genuiV2Limits } from "./web-genui-v2-schema.mjs";
 import { parseGenuiV2Surface } from "./web-genui-v2.mjs";
 
 const limits = Object.freeze({
@@ -11,37 +11,16 @@ const controls = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u;
 const string = (maxLength, minLength = 1) => ({ type: "string", minLength, maxLength });
 const list = (items, maxItems, minItems = 1) => ({ type: "array", items, minItems, maxItems });
 const object = properties => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
-const block = (type, properties) => object({ type: { type: "string", const: type }, ...properties });
-
-const genuiV1Parameters = object({
-  version: { type: "integer", const: 1 },
+// Gateways may reject recursive declarations. The parser still checks every nested field.
+export const genuiParameters = object({
+  version: { type: "integer", enum: [1, 2] },
   title: string(limits.title),
   summary: string(limits.summary),
-  blocks: list({ anyOf: [
-    block("text", { text: string(limits.text) }),
-    block("table", {
-      columns: list(string(limits.title), limits.columns),
-      rows: list(list(string(limits.cell, 0), limits.columns), limits.rows, 0),
-    }),
-    block("progress", {
-      label: string(limits.title),
-      value: { type: "number", minimum: 0, maximum: limits.progress },
-      max: { type: "number", exclusiveMinimum: 0, maximum: limits.progress },
-    }),
-    block("choices", { label: string(limits.title), options: list(string(limits.option), limits.options) }),
-  ] }, limits.blocks),
+  blocks: list({
+    ...object({ type: { type: "string", enum: [...new Set(genuiV2Block.anyOf.map(block => block.properties.type.const))] } }),
+    additionalProperties: true,
+  }, genuiV2Limits.siblings),
 });
-
-export const genuiParameters = {
-  ...genuiV1Parameters,
-  properties: {
-    ...genuiV1Parameters.properties,
-    version: { type: "integer", enum: [1, 2] },
-    blocks: list({ $ref: "#/definitions/genuiBlock" }, genuiV2Limits.siblings),
-  },
-  anyOf: [genuiV1Parameters, genuiV2Parameters],
-  definitions: { genuiBlock: genuiV2Block },
-};
 
 function record(value) {
   if (!value || typeof value !== "object") return false;

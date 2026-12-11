@@ -5,7 +5,13 @@ export default function (pi) {
   pi.registerTool({
     name: "render_genui",
     label: "Render GenUI",
-    description: "Render a responsive, interactive result directly in the current Web conversation. Prefer version 2 for data and comparisons, teaching, workflows, diagrams, and editable previews; use the declared schemas and plain text except in explicit math fields. Use a declared field ID for visibility, previews and table filters. Legacy choices and explicit draft form submission may fill the draft, never send. Maximum full JSON input: 16 KiB (UTF-8).",
+    description: [
+      "Render a responsive, interactive result in the current Web conversation. Prefer version 2; version 1 only supports text, table, progress and choices. Every block needs type and its own fields. Use plain text except in explicit math fields.",
+      'For text use text; for table use columns and rows; for progress use label, value and max; for choices use label and options. Bar chart example: {"type":"chart","chart":"bar","title":"Counts","categories":["A","B"],"series":[{"label":"Count","values":[2,3]}]}. Use the required key "chart" (not "chartType") with value "bar", "line" or "area" for these charts.',
+      "A group uses title and blocks; a section also requires id. Columns use columns:[{blocks}]; tabs use id and tabs:[{id,label,blocks}]. Maximum four block levels including the root blocks.",
+      "For a preview-only form use id, title, previewOnly:true and fields:[{type,id,label}]; a draft form uses submitLabel instead of previewOnly. Use a declared field ID for visibility, previews and table filters. Choices and draft forms may fill the draft, never send.",
+      "Maximum full JSON input: 16 KiB (UTF-8). Invalid block fields are rejected by the renderer.",
+    ].join(" "),
     promptSnippet: "Prefer for visual explanations, comparisons, workflow updates, and interactive choices in Web replies",
     promptGuidelines: [
       "Prefer render_genui early in a Web reply when a structured view would help the user learn, compare, inspect, or decide. Offer it proactively for data, comparisons, progress, review checklists, and draft parameters instead of waiting for an explicit GenUI request.",

@@ -83,11 +83,30 @@ test("rejects unsupported, active, malformed and oversized GenUI inputs", async 
 
 type GenuiTool = {
   readonly name: string;
+  readonly parameters: { readonly properties: { readonly blocks: { readonly items: unknown } } };
   readonly execute: (id: string, input: unknown) => Promise<{
     readonly content: readonly { readonly type: string; readonly text: string }[];
     readonly details?: { readonly genui?: unknown };
   }>;
 };
+
+test("render_genui declares portable block objects without recursive schemas", async () => {
+  const { default: register } = await nativeModule("web-genui");
+  const tools: GenuiTool[] = [];
+  register({ registerTool: (tool: GenuiTool) => tools.push(tool) });
+  const { parameters } = tools[0];
+  expect(JSON.stringify(parameters).includes('"$ref"')).toBe(false);
+  expect(JSON.stringify(parameters).length).toBeLessThan(4096);
+  expect(parameters.properties.blocks.items).toEqual({
+    type: "object",
+    properties: { type: { type: "string", enum: expect.arrayContaining(["text", "columns", "tabs", "chart", "form", "flowchart"]) } },
+    required: ["type"],
+    additionalProperties: true,
+  });
+  await expect(tools[0].execute("invalid-v2", {
+    ...surface, version: 2, blocks: [{ type: "text", text: "status", onClick: "send" }],
+  })).rejects.toThrow(/Invalid GenUI surface/);
+});
 
 test("render_genui emits the normalized receipt with readable text and rejects invalid calls", async () => {
   const { default: register } = await nativeModule("web-genui");
