@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { appendFile, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sessionDirName } from "../src/cli-history.ts";
@@ -635,7 +635,7 @@ class HandoffEngine extends Engine {
 
 async function setupSessions(privateTransport = true, caps?: readonly string[],
   guard?: { sameProfile: boolean; profileDir?: string }) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "omo-handoff-unit-")));
+  const root = await realpath(await mkdtemp(join(process.platform === "win32" ? homedir() : tmpdir(), "omo-handoff-unit-")));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   const agent = join(root, "agent");
   const cwd = join(root, "work space");
@@ -699,7 +699,7 @@ async function sharedJournal(context: SetupContext, nativeId: string): Promise<s
 
 async function seedCliThread(agent: string, cwd: string, id: string, title: string,
   turns: readonly (readonly [string, string])[]): Promise<string> {
-  const dir = join(agent, "sessions", `--${cwd.slice(1).replace(/[/\\:]/g, "-")}--`);
+  const dir = join(agent, "sessions", sessionDirName(cwd));
   await mkdir(dir, { recursive: true });
   const path = join(dir, `thread-${id.slice(0, 8)}.jsonl`);
   let parent: string | null = null;
@@ -788,8 +788,11 @@ describe("sequential handoff engine wiring", () => {
     const { session, command } = await context.sessions.handoff(id);
     expect(session).toMatchObject({ id: created.id, active: false });
     const profile = `'${context.agent}'`;
-    expect(command).toBe(`cd '${context.cwd}' && OMO_CODING_AGENT_DIR=${profile} ` +
-      `SENPI_CODING_AGENT_DIR=${profile} PI_CODING_AGENT_DIR=${profile} omo --session '${source}'`);
+    expect(command).toBe(process.platform === "win32"
+      ? `& { Set-Location -LiteralPath '${context.cwd}' -ErrorAction Stop; $env:OMO_CODING_AGENT_DIR = ${profile}; ` +
+        `$env:SENPI_CODING_AGENT_DIR = ${profile}; $env:PI_CODING_AGENT_DIR = ${profile}; & omo --session '${source}' }`
+      : `cd '${context.cwd}' && OMO_CODING_AGENT_DIR=${profile} ` +
+        `SENPI_CODING_AGENT_DIR=${profile} PI_CODING_AGENT_DIR=${profile} omo --session '${source}'`);
     expect(command).not.toContain("token");
     expect(command).not.toContain("sock");
     const text = await readFile(source, "utf8");
@@ -1044,7 +1047,8 @@ describe("sequential handoff engine wiring", () => {
     const webStore = await sharedJournal(context, durable);
     const opens = context.engine.opened.length;
     await rm(webStore);
-    await symlink("/dev/null", webStore);
+    if (process.platform === "win32") await symlink(context.cwd, webStore, "junction");
+    else await symlink("/dev/null", webStore);
     await expect(context.sessions.action(id, { action: "resume" }))
       .rejects.toMatchObject({ code: "resume_source_changed" });
     expect(context.engine.opened.length).toBe(opens);

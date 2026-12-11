@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { record } from "../src/protocol.ts";
 import type { WireObject } from "../src/protocol.ts";
+import { createWindowsPrivateFile } from "../packaging/npm/windows-password.js";
 
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 const privateDir = { recursive: true, mode: 0o700 } as const;
@@ -39,7 +40,8 @@ export async function addRpcHostRegistration(agentDir: string) {
   const instance = randomUUID();
   const file = `p-${randomBytes(8).toString("hex")}.sock`;
   const socket = join(agentDir, "rpc", "shards", file);
-  const registryDir = join(agentDir, "rpc-host-daemon", sha(socket).slice(0, 16));
+  const logical = process.platform === "win32" ? win32.normalize(socket).toLowerCase() : socket;
+  const registryDir = join(agentDir, "rpc-host-daemon", sha(logical).slice(0, 16));
   const generationDir = join(registryDir, "generations", instance);
   const manifest = join(registryDir, "endpoint.json");
   const pointer = join(registryDir, "host.pid");
@@ -61,15 +63,16 @@ export async function addRpcHostRegistration(agentDir: string) {
 }
 
 export async function terminalFixture(options: { readonly fallback?: boolean } = {}) {
-  const root = await mkdtemp(join(tmpdir(), "ow-t-"));
-  const agentDir = options.fallback ? join(root, "p".repeat(85)) : join(root, "profile");
+  const windows = process.platform === "win32";
+  // Use a per-user parent rather than an optionally shared or redirected TEMP.
+  const root = await mkdtemp(join(windows ? process.env.LOCALAPPDATA ?? tmpdir() : tmpdir(), "ow-t-"));
+  const agentDir = options.fallback ? join(root, "p".repeat(85)) : join(root, windows ? "profile-测试" : "profile");
   const cwd = join(root, "workspace");
   const instance = randomUUID();
   const file = `t-${sha(instance).slice(0, 16)}.sock`;
   const fallback = join(tmpdir(), `senpi-rpc-${sha(agentDir).slice(0, 8)}`);
   const socketRoot = options.fallback ? join(fallback, "tui") : join(agentDir, "rpc", "tui");
   const socket = join(socketRoot, file);
-  const windows = process.platform === "win32";
   const logical = windows ? win32.normalize(socket).toLowerCase() : socket;
   const registry = join(agentDir, "rpc-host-daemon");
   const endpoint = join(registry, sha(logical).slice(0, 16));
@@ -249,7 +252,7 @@ export async function terminalFixture(options: { readonly fallback?: boolean } =
     });
     await Promise.all([
       ...(windows ? [] : [chmod(socket, 0o600)]),
-      writeFile(`${socket}.secret`, secret, { mode: 0o600 }),
+      windows ? createWindowsPrivateFile(`${socket}.secret`, secret) : writeFile(`${socket}.secret`, secret, { mode: 0o600 }),
       secured(manifest, registration),
       secured(pointer, { layout: 2, instance_id: instance, generation_dir: `generations/${instance}`, writer }),
       secured(join(generation, "host.pid"), {

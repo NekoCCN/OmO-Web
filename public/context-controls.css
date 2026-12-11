@@ -1,66 +1,76 @@
-.context-controls { gap: var(--s4); }
+.context-controls { gap: 0; }
 .context-controls h3 { font-size: var(--h4); }
-
-.context-usage {
-  padding: var(--s3);
-  border-radius: var(--r1);
-  background: var(--material-tint);
-}
-.context-percent {
-  color: var(--accent);
-  font-size: var(--h2);
-  font-weight: 700;
-}
-.context-usage:has(meter[hidden]) .context-percent {
-  color: var(--muted);
-  font-size: var(--small);
-  font-weight: 600;
-}
-.context-usage .context-gauge {
+.context-usage { gap: var(--s1); padding-block: var(--s1) var(--s2); --usage-tone: var(--accent); }
+.context-usage[data-tone="threshold"] { --usage-tone: var(--warning); }
+.context-usage[data-tone="full"] { --usage-tone: var(--error); }
+.context-usage-state, .context-percent { color: var(--usage-tone); font-weight: 650; }
+.context-usage[data-tone="unknown"] .context-percent { color: var(--muted); }
+.context-usage-readings { flex-wrap: wrap; gap: var(--s1) var(--s2); }
+.context-gauge, .context-composition-bar {
   display: block;
   inline-size: 100%;
   block-size: var(--s2);
   border: var(--stroke) solid var(--edge);
-  background: var(--surface);
+  background: var(--inset);
   border-radius: var(--pill);
   overflow: hidden;
 }
-.context-usage .context-gauge rect { fill: var(--accent); }
-.context-usage:has(meter[hidden]) .context-gauge { visibility: hidden; }
-.context-readings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s1) var(--s3); }
-.context-readings > div { min-inline-size: 0; }
-.context-readings dd { font-weight: 650; overflow-wrap: anywhere; }
-.context-composition { gap: var(--s1); border-block-start: var(--stroke) solid var(--line); padding-block-start: var(--s2); }
-.context-composition .context-readings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(8rem, 100%), 1fr)); }
-.context-composition .context-readings:empty { display: none; }
-.context-composition .context-readings > div { padding-block: var(--s1); border-block-end: var(--stroke) solid var(--line); }
-.context-composition dt { overflow-wrap: anywhere; }
-.context-compaction {
-  border-block-start: var(--stroke) solid var(--line);
-  padding-block-start: var(--s3);
+.context-gauge rect { fill: var(--usage-tone); }
+.context-gauge line { stroke: var(--ink); stroke-width: 2px; }
+.context-gauge line[hidden], .context-usage[data-tone="unknown"] .context-gauge,
+.context-composition-bar:empty, .context-readings:empty { display: none; }
+.context-compaction, .context-composition { border-block-start: var(--stroke) solid var(--line); }
+.context-controls summary {
+  min-block-size: var(--touch);
+  align-content: center;
+  cursor: pointer;
+  font-weight: 650;
 }
+.context-compaction-state { float: inline-end; margin-inline-start: var(--s2); }
+.context-controls .fold-body { padding: 0 0 var(--s2); }
+.context-readings { display: grid; gap: var(--s1); }
+.context-readings > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--s1) var(--s2);
+  align-items: baseline;
+}
+.context-readings dt, .context-readings dd { overflow-wrap: anywhere; }
+.context-readings dd { font-size: var(--small); font-weight: 650; }
+.context-readings [data-context-tone] dt::before {
+  content: "";
+  display: inline-block;
+  inline-size: var(--s2);
+  block-size: var(--s2);
+  margin-inline-end: var(--s2);
+  border-radius: var(--pill);
+  background: var(--context-tone);
+}
+.context-composition-bar rect { fill: var(--context-tone); }
+.context-composition [data-context-tone="system"] { --context-tone: var(--muted); }
+.context-composition [data-context-tone="user"] { --context-tone: var(--accent); }
+.context-composition [data-context-tone="assistant"] { --context-tone: var(--success); }
+.context-composition [data-context-tone="tool"] { --context-tone: var(--warning); }
+.context-composition [data-context-tone="summary"] { --context-tone: var(--error); }
+.context-composition [data-context-tone="other"] { --context-tone: var(--edge); }
 .context-candidate {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 6rem);
   align-items: end;
   gap: var(--s2);
 }
-.context-candidate input {
-  inline-size: 100%;
-  min-inline-size: 0;
-  background: var(--field-surface);
-}
-.context-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s2);
-}
+.context-candidate input { inline-size: 100%; min-inline-size: 0; }
+.context-candidate input[type="number"] { background: var(--field-surface); }
+.context-candidate .context-slider { accent-color: var(--accent-bg); padding: 0; margin: 0; }
+.context-slider-limits { min-inline-size: 0; }
+.context-actions { display: flex; flex-wrap: wrap; gap: var(--s1); }
 .context-controls .button { min-inline-size: var(--touch); padding-inline: var(--s2); overflow-wrap: anywhere; }
 .context-status:empty { display: none; }
-.context-compaction > button { justify-self: start; }
+.context-compaction form > button { justify-self: start; }
 .context-controls :is(input, button) { min-block-size: var(--touch); }
 
 @media (forced-colors: active) {
-  .context-usage { border: var(--stroke) solid CanvasText; }
-  .context-usage .context-gauge rect { fill: Highlight; }
+  .context-gauge rect, .context-composition-bar rect { fill: Highlight; }
+  .context-gauge line { stroke: CanvasText; }
 }

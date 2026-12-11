@@ -163,6 +163,8 @@ for (const width of [1440, 390]) {
     const f = await fixture();
     try {
       using view = new Bun.WebView({ backend: { type: "chrome", url: false, path: chromium }, width, height: 900 });
+      await view.navigate("about:blank");
+      await view.cdp("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
       const p = page(view, width);
       await seedOpenedSessions(view, f.url, [otherId]);
       await view.navigate(f.url);

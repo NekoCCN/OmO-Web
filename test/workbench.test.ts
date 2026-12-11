@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startApp } from "../src/server.ts";
+import { sessionDirName } from "../src/cli-history-identity.ts";
 
 const fixture = fileURLToPath(new URL("./command-engine-fixture.ts", import.meta.url));
 const cliId = "aaaaaaaa-1111-4111-8111-111111111111";
@@ -15,7 +16,7 @@ afterEach(async () => {
 });
 
 async function journal(agent: string, cwd: string, id: string, title: string): Promise<void> {
-  const dir = join(agent, "sessions", `--${cwd.slice(1).replace(/[/\\:]/g, "-")}--`);
+  const dir = join(agent, "sessions", sessionDirName(cwd));
   await mkdir(dir, { recursive: true });
   const timestamp = new Date(updatedAt).toISOString();
   const entries = [
@@ -140,7 +141,7 @@ test("omitting the profile disables CLI history", async () => {
 test("oversized CLI journals stay discoverable with capped preview and gated resume", async () => {
   const { agent, cwd, get, post } = await launch();
   const bigId = "cccccccc-3333-4333-8333-333333333333";
-  const dir = join(agent, "sessions", `--${cwd.slice(1).replace(/[/\\:]/g, "-")}--`);
+  const dir = join(agent, "sessions", sessionDirName(cwd));
   const timestamp = new Date(updatedAt).toISOString();
   const entries = [
     { type: "session", version: 3, id: bigId, timestamp, cwd },

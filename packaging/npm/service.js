@@ -17,8 +17,9 @@ const windows = process.platform === "win32";
 const actions = new Set(["register", "start", "stop", "restart", "status", "unregister"]);
 const envNames = ["PATH", "OMO_WEB_DATA", "OMO_WEB_HOST", "OMO_WEB_PORT", "OMO_WEB_ORIGIN", "OMO_WEB_PROXY_ORIGIN",
   "OMO_WEB_PASSWORD_FILE", "OMO_WEB_TLS_CERT", "OMO_WEB_TLS_KEY", "OMO_WEB_ALLOW_UNAUTHENTICATED", "OMO_WEB_WORKSPACES",
-  "OMO_WEB_BIN", "OMO_WEB_CLI_AGENT_DIR", "OMO_WEB_ATTACHMENT_QUOTA_BYTES", "OMO_CODING_AGENT_DIR", "SENPI_CODING_AGENT_DIR",
-  "PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "BUN_INSTALL", "OMO_EXTERNAL_SUBAGENTS_MANIFEST"];
+  "OMO_WEB_BIN", "OMO_WEB_NATIVE_SCRIPT", "OMO_WEB_CLI_AGENT_DIR", "OMO_WEB_ATTACHMENT_QUOTA_BYTES", "OMO_CODING_AGENT_DIR", "SENPI_CODING_AGENT_DIR",
+  "PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "BUN_INSTALL", "OMO_EXTERNAL_SUBAGENTS_MANIFEST",
+  "OMO_OFFLINE", "SENPI_OFFLINE", "PI_OFFLINE"];
 const serviceHelp = `omo-web service <register | start | stop | restart | status | unregister>
 ${cliTr("注册当前用户的后台服务，使用 TUI 全局设置。", "Register a background service for the current user, using the TUI settings.")}
 ${cliTr("同一位置更新后可运行 omo-web service restart。", "After updating in place, run omo-web service restart.")}`;
@@ -50,7 +51,7 @@ export async function snapshotService() {
   env.PATH = (env.PATH ?? "").split(delimiter).filter(Boolean).map(dir => resolve(dir.replace(/^"(.*)"$/u, "$1"))).join(delimiter);
   for (const key of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "BUN_INSTALL", "OMO_WEB_CLI_AGENT_DIR",
     "OMO_CODING_AGENT_DIR", "SENPI_CODING_AGENT_DIR", "PI_CODING_AGENT_DIR", "OMO_WEB_PASSWORD_FILE", "OMO_WEB_TLS_CERT", "OMO_WEB_TLS_KEY",
-    "OMO_EXTERNAL_SUBAGENTS_MANIFEST"]) {
+    "OMO_EXTERNAL_SUBAGENTS_MANIFEST", "OMO_WEB_NATIVE_SCRIPT"]) {
     if (env[key]) env[key] = resolve(env[key]);
   }
   if (env.OMO_WEB_BIN && (env.OMO_WEB_BIN.includes(sep) || (windows && env.OMO_WEB_BIN.includes("/")))) {
@@ -78,7 +79,7 @@ function loadSnapshot(payload) {
 async function runManaged(payload, entry, fromScheduler = windows) {
   const { cwd, bun, env } = loadSnapshot(payload);
   const { name, control } = serviceIdentity(env.OMO_WEB_DATA);
-  const settings = await loadLauncherSettings({ ...process.env, ...env, OMO_WEB_NATIVE_SCRIPT: undefined });
+  const settings = await loadLauncherSettings({ ...process.env, ...env, OMO_WEB_NATIVE_SCRIPT: env.OMO_WEB_NATIVE_SCRIPT });
   if (settings.warning) throw new Error(settings.warning);
   const secret = fromScheduler ? await readWindowsPasswordFile(control) : undefined;
   let listener;
@@ -86,7 +87,9 @@ async function runManaged(payload, entry, fromScheduler = windows) {
   let stopping = false;
   let deadline;
   const sockets = new Set();
-  const childEnv = nativeLaunchEnv(settings.effectiveEnv());
+  const effective = settings.effectiveEnv();
+  if (effective.OMO_WEB_BIN !== (env.OMO_WEB_BIN ?? process.env.OMO_WEB_BIN)) delete effective.OMO_WEB_NATIVE_SCRIPT;
+  const childEnv = nativeLaunchEnv(effective);
   const stop = () => {
     if (stopping || !child) return;
     stopping = true;

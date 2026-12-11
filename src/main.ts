@@ -1,6 +1,8 @@
 import { homedir } from "node:os";
+import { mkdir, realpath } from "node:fs/promises";
 import { delimiter, join, resolve } from "node:path";
 import { cliTr } from "../packaging/npm/locale.js";
+import { hasFsCode } from "./cli-history-identity.ts";
 import { startApp } from "./server.ts";
 import { WebError } from "./protocol.ts";
 import { WebAccessConfigError } from "./web-access.ts";
@@ -41,6 +43,19 @@ const app = await startApp({
   ...(cliProfile === undefined ? {} : {
     cliAgentDir: cliProfile,
     async prepareEngine(cwd) {
+      if (process.platform === "win32") {
+        // Native 5.1.99 fsyncs the profile directory on the first retirement
+        // store creation. Windows cannot fsync a directory through Node.
+        // Prepare the empty store before Native opens its first session.
+        try {
+          await mkdir(cliProfile, { recursive: true });
+          const profile = await realpath(cliProfile);
+          if (profile.toLowerCase() === cliProfile.toLowerCase()) await mkdir(join(profile, "retired-sessions"));
+        } catch (error) {
+          // A read-only or already initialized profile remains Native's responsibility.
+          if (!hasFsCode(error) || !["EEXIST", "EACCES", "EPERM", "ENOENT", "ENOTDIR", "EROFS"].includes(error.code)) throw error;
+        }
+      }
       const extra = await prepareExtraStartup({ native, cwd, profile: cliProfile, env: process.env });
       if (extra.unavailable) console.warn(cliTr(
         "OmO Web：Extra 暂不可用，继续启动。",

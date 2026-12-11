@@ -32,6 +32,7 @@ import { sameDirectoryIdentity } from "./cli-history-identity.ts";
 import { projectWebAcpReply, WEB_ACP_RPC, webAcpWrites } from "./web-acp.ts";
 import type { WebAcpRequest } from "./web-acp.ts";
 import { projectWebExtraReply, WEB_EXTRA_RPC, webExtraWrites, type WebExtraRequest } from "./web-extra-management.ts";
+import { verifyWindowsTerminalAcl } from "./windows-terminal-acl.ts";
 
 const savedSession = z.strictObject({
   id: sessionKey,
@@ -1383,9 +1384,19 @@ export class Sessions {
 
   async #authorizeBranchSource(cwd: string, expectedKey?: string) {
     const key = await this.#requireWorkspace(cwd, expectedKey);
-    const store = await lstat(this.#directory);
-    if (!store.isDirectory() || (store.mode & 0o077) !== 0 || (process.getuid && store.uid !== process.getuid()) ||
-      await realpath(this.#directory) !== this.#directory) {
+    const store = await lstat(this.#directory, { bigint: true });
+    const valid = store.isDirectory() && store.ino !== 0n && await realpath(this.#directory) === this.#directory;
+    let privateStore = false;
+    if (valid && process.platform === "win32") {
+      if (await verifyWindowsTerminalAcl([{ path: this.#directory, kind: "private-directory" }], AbortSignal.timeout(5000))) {
+        const current = await lstat(this.#directory, { bigint: true });
+        privateStore = current.isDirectory() && store.dev === current.dev && store.ino === current.ino &&
+          store.birthtimeNs === current.birthtimeNs && store.ctimeNs === current.ctimeNs && await realpath(this.#directory) === this.#directory;
+      }
+    } else if (valid) {
+      privateStore = (store.mode & 0o077n) === 0n && (process.getuid === undefined || store.uid === BigInt(process.getuid()));
+    }
+    if (!privateStore) {
       throw new WebError(500, "invalid_store", "分支需要独立的 Web 会话目录。");
     }
     return key;

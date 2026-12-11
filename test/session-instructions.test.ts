@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createWindowsPasswordFile } from "../packaging/npm/windows-password.js";
 import { startApp } from "../src/server.ts";
 
 async function usingSession(mode: string, run: (instructions: URL, authorization: string) => Promise<void>) {
@@ -12,7 +13,8 @@ async function usingSession(mode: string, run: (instructions: URL, authorization
     const cwd = join(root, "workspace"), passwordFile = join(root, "password");
     const password = "fixture-only-password-123";
     await mkdir(cwd);
-    await writeFile(passwordFile, password, { mode: 0o600 });
+    if (process.platform === "win32") await createWindowsPasswordFile(passwordFile, password);
+    else await writeFile(passwordFile, password, { mode: 0o600 });
     const authorization = `Basic ${Buffer.from(`omo:${password}`).toString("base64")}`;
     app = await startApp({ dataDir: join(root, "data"), workspaces: [cwd], port: 0,
       webEnv: { OMO_WEB_PASSWORD_FILE: passwordFile },

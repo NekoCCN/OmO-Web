@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startApp } from "../src/server.ts";
 import { WorkbenchState } from "../src/workbench-state.ts";
+import { createWindowsPasswordFile } from "../packaging/npm/windows-password.js";
 
 test("workbench changes survive restart without resurrecting migrated membership", async () => {
   const root = await mkdtemp(join(tmpdir(), "ow-state-"));
@@ -81,7 +82,8 @@ test("refuses a malformed database claiming the current schema", async () => {
 test("requires authentication for reads and the write token for mutations", async () => {
   const root = await mkdtemp(join(tmpdir(), "ow-auth-"));
   const password = join(root, "password");
-  await writeFile(password, "synthetic-password", { mode: 0o600 });
+  if (process.platform === "win32") await createWindowsPasswordFile(password, "synthetic-password");
+  else await writeFile(password, "synthetic-password", { mode: 0o600 });
   await mkdir(join(root, "data"));
   const app = await startApp({
     dataDir: join(root, "data"), workspaces: [root], port: 0,

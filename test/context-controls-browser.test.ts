@@ -3,9 +3,9 @@ import { webExtraRequest } from "../src/web-extra-management.ts";
 
 const chrome = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable");
 const host = "#runtime-context-controls";
-const field = `${host} input`;
+const field = `${host} input[type=number]`;
 
-test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "function")(
+test.skipIf(!chrome || typeof Bun.WebView !== "function")(
   "Overview reads, previews, saves and resets scoped thresholds without losing the edit at 320px", async () => {
     const module = await Bun.build({ entrypoints: ["src/web/context-controls.ts", "src/web/details.ts"], target: "browser" });
     const assets = new Map(module.outputs.map(output => [new URL(output.path, "http://localhost/").pathname, output]));
@@ -108,6 +108,8 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
     try {
       await browser.navigate(app.url.href);
       await wait(`${q(host)}?.querySelector("meter")?.value === 25`);
+      expect(await browser.evaluate(`${q(`${host} .context-compaction`)}?.open`)).toBe(false);
+      await click(`${host} .context-compaction summary`);
       expect(await browser.evaluate(`[${q(host)} === window.overviewHost, ${q(host)}.hidden, ${input}.readOnly,
         ${q("#context-status")}.textContent]`)).toEqual([true, false, true, "Threshold settings unavailable."]);
       expect(calls).toEqual([]);
@@ -139,6 +141,11 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
         return readings.length === 1 && ${q(host)}.contains(readings[0]) && overview.innerText.split("25%").length === 2;
       })()`)).toBe(true);
       await browser.evaluate(`showOverview("alpha")`);
+      const slider = q(`${host} input[type=range]`);
+      expect(await browser.evaluate(`${slider}?.value`)).toBe("60");
+      await browser.evaluate(`${slider}.focus()`);
+      await browser.press("ArrowLeft");
+      expect(await browser.evaluate(`${input}.value`)).toBe("59");
       if (evidence) {
         for (const width of [320, 390, 1440]) {
           await browser.resize(width, 820);
@@ -161,6 +168,7 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
       await edit("61");
       expect(await browser.evaluate(`${q(save)}.disabled`)).toBe(true);
       await edit("55");
+      expect(await browser.evaluate(`${slider}.value`)).toBe("55");
       await browser.evaluate(`(() => {
         window.savedInput = ${input};
         window.overviewHost.after(window.overviewQueue);
@@ -194,6 +202,14 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
       expect(overrides.size).toBe(0);
       expect(await browser.evaluate(`${input}.value`)).toBe("60");
       expect(await browser.evaluate(`${q("#context-current")}.textContent`)).toBe("Default 60% · Trigger at 76,800 tokens");
+      await browser.evaluate(`showOverview("alpha", "ready", 60)`);
+      expect(await browser.evaluate(`[${q(".context-usage")}.dataset.tone,
+        ${q(".context-usage-state")}.textContent, ${q(".context-gauge line")}.getAttribute("x1")]`))
+        .toEqual(["threshold", "At threshold", "60"]);
+      await browser.evaluate(`showOverview("alpha", "ready", 102)`);
+      expect(await browser.evaluate(`[${q(".context-usage")}.dataset.tone,
+        ${q(".context-usage-state")}.textContent, ${q(".context-gauge rect")}.getAttribute("width")]`))
+        .toEqual(["full", "Window full", "100"]);
 
       await edit("57");
       await click(`${host} [data-context-preview]`);
@@ -216,8 +232,13 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
       expect(calls).toEqual([["alpha", "show"], ["alpha", "preview"], ["alpha", "set"], ["alpha", "show"],
         ["alpha", "reset"], ["alpha", "show"], ["alpha", "preview"], ["beta", "show"]]);
       await browser.evaluate(`showOverview("alpha", "busy", 25, false, 800, true)`);
+      await click(`${host} .context-composition summary`);
       await wait(`${q(host)}.innerText.includes("2 KiB")`);
       expect(await browser.evaluate(`${q(host)}.innerText`)).toMatch(/Context composition[\s\S]*System prompt\s*1 KiB[\s\S]*Tool results\s*4 · 2 KiB/);
+      expect(await browser.evaluate(`document.querySelectorAll(".context-composition-bar rect").length`)).toBe(2);
+      expect(await browser.evaluate(`[...document.querySelectorAll(".context-composition-bar rect")]
+        .map(segment => Math.round(Number(segment.getAttribute("width"))))`)).toEqual([33, 67]);
+      if (evidence) await Bun.write(`${evidence}/320-composition.png`, await browser.screenshot());
       expect(await browser.evaluate(`${q(host)}.innerText`)).not.toContain("800");
       await browser.evaluate(`showOverview("beta", "busy", 25, false, 900, true)`);
       await wait(`${q(host)}.innerText.includes("No context recorded for this branch yet.")`);

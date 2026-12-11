@@ -24,11 +24,11 @@ const percent = (value: number) => `${number.format(value)}%`;
 const tokens = (value: number) => `${number.format(value)} ${tr("token", "tokens")}`;
 const bytes = (value: number) => value < 1024 ? `${number.format(value)} B` : `${number.format(value / 1024)} KiB`;
 const contextRoles = [
-  ["user", tr("用户消息", "User messages")], ["assistant", tr("助手消息", "Assistant messages")],
-  ["toolResult", tr("工具结果", "Tool results")], ["compactionSummary", tr("压缩摘要", "Compaction summaries")],
-  ["branchSummary", tr("分支摘要", "Branch summaries")], ["custom", tr("扩展消息", "Extension messages")],
-  ["bashExecution", tr("终端输出", "Terminal output")],
-] as const satisfies readonly [keyof WebContextSnapshot["messages"], string][];
+  ["user", tr("用户消息", "User messages"), "user"], ["assistant", tr("助手消息", "Assistant messages"), "assistant"],
+  ["toolResult", tr("工具结果", "Tool results"), "tool"], ["compactionSummary", tr("压缩摘要", "Compaction summaries"), "summary"],
+  ["branchSummary", tr("分支摘要", "Branch summaries"), "summary"], ["custom", tr("扩展消息", "Extension messages"), "other"],
+  ["bashExecution", tr("终端输出", "Terminal output"), "other"],
+] as const satisfies readonly [keyof WebContextSnapshot["messages"], string, string][];
 
 function readSettings(value: unknown): Settings | undefined {
   const raw = object(value);
@@ -54,44 +54,57 @@ function reading(label: string): [HTMLElement, HTMLElement] {
   return [item, value];
 }
 
+function bar(className: string) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.classList.add(className);
+  svg.setAttribute("viewBox", "0 0 100 1");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("aria-hidden", "true");
+  return svg;
+}
+
 export function mountContextControls(host: HTMLElement, { request }: {
   readonly request: (path: string, body: WebExtraRequest, signal: AbortSignal) => Promise<Wire>;
 }): { sync: (context?: ContextControlsContext) => void; refreshComposition: () => void } {
-  const usage = el("section", "context-usage stack stack--tight");
+  const usagePanel = el("section", "context-usage stack stack--tight");
   const usageHead = el("header", "row row--between");
   const usagePercent = el("span", "context-percent numerical");
-  usageHead.append(el("h3", "", tr("上下文", "Context")), usagePercent);
+  const usageState = el("span", "context-usage-state small");
+  usageHead.append(el("h3", "", tr("上下文", "Context")), usageState);
   const meter = el("meter", "sr-only");
   meter.max = 100;
   meter.setAttribute("aria-label", tr("原生上下文使用率", "Native context usage"));
-  const gauge = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  gauge.classList.add("context-gauge");
-  gauge.setAttribute("viewBox", "0 0 100 1");
-  gauge.setAttribute("preserveAspectRatio", "none");
-  gauge.setAttribute("aria-hidden", "true");
+  const gauge = bar("context-gauge");
   const fill = document.createElementNS("http://www.w3.org/2000/svg", "rect");
   fill.setAttribute("height", "1");
-  gauge.append(fill);
-  const readings = el("dl", "context-readings");
-  const [used, usedValue] = reading(tr("已用 token", "Tokens used"));
-  const [windowSize, windowValue] = reading(tr("窗口 token", "Window tokens"));
-  readings.append(used, windowSize);
-  usage.append(usageHead, meter, gauge, readings);
+  const marker = document.createElementNS("http://www.w3.org/2000/svg", "line");
+  marker.setAttribute("y2", "1");
+  marker.setAttribute("vector-effect", "non-scaling-stroke");
+  gauge.append(fill, marker);
+  const tokenCount = el("span", "small muted numerical");
+  const readings = el("div", "row row--between context-usage-readings");
+  readings.append(usagePercent, tokenCount);
+  usagePanel.append(usageHead, meter, gauge, readings);
 
-  const composition = el("div", "context-composition stack stack--tight");
-  const compositionHead = el("header", "row row--between");
+  const composition = el("details", "context-composition");
+  const compositionBody = el("div", "fold-body stack stack--tight");
+  const compositionHead = el("div", "row row--between");
   const compositionRefresh = button(tr("刷新", "Refresh"), () => void loadComposition(), "button--quiet small");
   compositionRefresh.setAttribute("aria-label", tr("刷新上下文组成", "Refresh context composition"));
   const compositionStatus = el("p", "small muted");
   compositionStatus.setAttribute("role", "status");
   const compositionRows = el("dl", "context-readings");
-  compositionHead.append(el("h3", "", tr("上下文组成", "Context composition")), compositionRefresh);
-  composition.append(compositionHead, compositionStatus, compositionRows);
+  const compositionBar = bar("context-composition-bar");
+  compositionHead.append(compositionStatus, compositionRefresh);
+  compositionBody.append(compositionHead, compositionBar, compositionRows);
+  composition.append(el("summary", "", tr("上下文组成", "Context composition")), compositionBody);
 
-  const form = el("form", "context-compaction stack stack--tight");
-  const active = el("span", "small muted");
-  const formHead = el("header", "row row--between");
-  formHead.append(el("h3", "", tr("自动压缩", "Auto-compaction")), active);
+  const editor = el("details", "context-compaction");
+  const form = el("form", "fold-body stack stack--tight");
+  const active = el("span", "context-compaction-state small muted numerical");
+  const formHead = el("summary");
+  formHead.append(tr("自动压缩", "Auto-compaction"), active);
+  editor.append(formHead, form);
   const model = el("p", "small muted break");
   const input = el("input", "numerical");
   input.type = "number";
@@ -99,25 +112,37 @@ export function mountContextControls(host: HTMLElement, { request }: {
   input.step = "1";
   input.inputMode = "numeric";
   input.setAttribute("aria-describedby", "context-current context-status");
+  const slider = el("input", "context-slider");
+  slider.type = "range";
+  slider.min = input.min;
+  slider.step = input.step;
+  slider.setAttribute("aria-label", tr("压缩阈值 (%)", "Threshold (%)"));
+  slider.setAttribute("aria-describedby", "context-current context-status");
+  const limits = el("div", "row row--between small muted numerical context-slider-limits");
+  const upperLimit = el("span");
+  limits.append(el("span", "", percent(MIN_PERCENT)), upperLimit);
+  const scale = el("div", "context-scale");
+  scale.append(slider, limits);
   const current = el("p", "context-current small muted numerical");
   current.id = "context-current";
   const candidate = el("div", "context-candidate");
   const preview = button(tr("预览", "Preview"), () => submit("preview"), "button--quiet small");
   preview.dataset.contextPreview = "";
-  candidate.append(field(tr("压缩阈值 (%)", "Threshold (%)"), input), preview);
+  candidate.append(scale, field(tr("阈值 (%)", "Threshold (%)"), input));
   const save = el("button", "button button--primary small", tr("保存阈值", "Save threshold"));
   save.type = "submit";
-  const reset = button(tr("恢复默认", "Reset to default"), () => submit("reset"), "button--quiet small");
+  const reset = button(tr("恢复默认", "Reset"), () => submit("reset"), "button--quiet small");
+  reset.setAttribute("aria-label", tr("恢复默认", "Reset to default"));
   reset.dataset.contextReset = "";
   const actions = el("div", "context-actions");
-  actions.append(save, reset);
+  actions.append(save, preview, reset);
   const status = el("p", "context-status small muted");
   status.id = "context-status";
   status.setAttribute("role", "status");
   const retry = button(tr("重新读取", "Read again"), () => { input.focus(); void run({ action: "show" }); }, "button--quiet small");
-  form.append(formHead, model, current, candidate, actions, status, retry);
+  form.append(model, current, candidate, actions, status, retry);
   host.classList.add("subpanel", "stack", "context-controls");
-  host.replaceChildren(usage, composition, form);
+  host.replaceChildren(usagePanel, editor, composition);
 
   let context: ContextControlsContext | undefined;
   let settings: Settings | undefined;
@@ -140,7 +165,11 @@ export function mountContextControls(host: HTMLElement, { request }: {
     compositionAttempted = true;
     compositionRefresh.disabled = true;
     compositionStatus.textContent = tr("正在读取…", "Reading…");
-    const note = (text: string) => { compositionRows.replaceChildren(); compositionStatus.textContent = text; };
+    const note = (text: string) => {
+      compositionRows.replaceChildren();
+      compositionBar.replaceChildren();
+      compositionStatus.textContent = text;
+    };
     try {
       const reply = await request(`${sessionPath(owner.sessionId)}/extra`, { surface: "context", input: { action: "show" } },
         AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]));
@@ -157,18 +186,35 @@ export function mountContextControls(host: HTMLElement, { request }: {
         return note(tr("等待当前模型的上下文。", "Waiting for this model’s context."));
       }
       const rows: HTMLElement[] = [];
-      const add = (label: string, value: string) => {
+      const segments: { readonly size: number; readonly color: string }[] = [];
+      const add = (label: string, value: string, color?: string, size = 0) => {
         const [row, cell] = reading(label);
         cell.textContent = value;
+        if (color) {
+          row.dataset.contextTone = color;
+          if (size > 0) segments.push({ size, color });
+        }
         rows.push(row);
       };
-      add(tr("系统提示", "System prompt"), bytes(snapshot.systemPrompt.textBytes));
-      for (const [role, label] of contextRoles) {
+      add(tr("系统提示", "System prompt"), bytes(snapshot.systemPrompt.textBytes), "system", snapshot.systemPrompt.textBytes);
+      for (const [role, label, color] of contextRoles) {
         const value = snapshot.messages[role];
-        if (value && (value.entries || value.textBytes)) add(label, `${count(value.entries)} · ${bytes(value.textBytes)}`);
+        if (value && (value.entries || value.textBytes)) add(label, `${count(value.entries)} · ${bytes(value.textBytes)}`, color, value.textBytes);
       }
       if (snapshot.activeTools !== null) add(tr("可用工具", "Active tools"), count(snapshot.activeTools));
       compositionRows.replaceChildren(...rows);
+      const total = segments.reduce((sum, segment) => sum + segment.size, 0);
+      let offset = 0;
+      compositionBar.replaceChildren(...segments.map(({ size, color }) => {
+        const segment = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        const width = 100 * size / total;
+        segment.setAttribute("x", String(offset));
+        segment.setAttribute("width", String(width));
+        segment.setAttribute("height", "1");
+        segment.dataset.contextTone = color;
+        offset += width;
+        return segment;
+      }));
       const time = new Date(snapshot.capturedAt).toLocaleTimeString(uiLocale, { hour12: false });
       compositionStatus.textContent = tr(`最近采样 ${time} · 文本体积，不是 token`, `Last sampled ${time} · Text size, not tokens`);
     } catch {
@@ -185,16 +231,27 @@ export function mountContextControls(host: HTMLElement, { request }: {
     composition.hidden = context?.composition !== true;
     compositionRefresh.disabled = !canReadComposition() || Boolean(compositionRequest);
     const reportedPercent = usage?.status === "ok" ? usage.percent : undefined;
+    const trigger = settings ? 100 * settings.trigger / settings.window : undefined;
     usagePercent.textContent = reportedPercent === undefined ? notReported : percent(reportedPercent);
     meter.hidden = reportedPercent === undefined;
+    const tone = reportedPercent === undefined ? "unknown" : reportedPercent >= 100 ? "full"
+      : trigger !== undefined && context?.autoCompactionEnabled === true && reportedPercent >= trigger ? "threshold" : "used";
+    usagePanel.dataset.tone = tone;
+    usageState.textContent = tone === "full" ? tr("窗口已满", "Window full")
+      : tone === "threshold" ? tr("达到阈值", "At threshold") : "";
     if (reportedPercent !== undefined) {
       meter.value = Math.min(reportedPercent, 100);
       fill.setAttribute("width", String(meter.value));
     }
-    usedValue.textContent = count(usage?.status === "ok" ? usage.tokens : undefined);
-    windowValue.textContent = count(usage?.status === "ok" ? usage.window : undefined);
-    active.textContent = context?.autoCompactionEnabled === undefined ? "" : context.autoCompactionEnabled
-      ? tr("已开启", "On") : tr("已关闭", "Off");
+    if (trigger !== undefined) {
+      marker.setAttribute("x1", String(trigger));
+      marker.setAttribute("x2", String(trigger));
+    }
+    marker.toggleAttribute("hidden", trigger === undefined || context?.autoCompactionEnabled !== true);
+    tokenCount.textContent = usage?.status === "ok" ? `${count(usage.tokens)} / ${count(usage.window)} ${tr("token", "tokens")}` : "";
+    const enabled = context?.autoCompactionEnabled;
+    const switchState = enabled === undefined ? "" : enabled ? tr("已开启", "On") : tr("已关闭", "Off");
+    active.textContent = [switchState, settings ? percent(savedPercent(settings)) : ""].filter(Boolean).join(" · ");
     model.textContent = settings ? tr(`${settings.model} · 用户配置`, `${settings.model} · User settings`) : "—";
     current.textContent = settings ? tr(`${settings.override === null ? "默认" : "自定义"} ${percent(savedPercent(settings))} · 触发 ${tokens(settings.trigger)}`,
       `${settings.override === null ? "Default" : "Override"} ${percent(savedPercent(settings))} · Trigger at ${tokens(settings.trigger)}`) : "—";
@@ -203,6 +260,11 @@ export function mountContextControls(host: HTMLElement, { request }: {
     input.max = settings ? String(settings.baseline) : "";
     const candidate = input.valueAsNumber;
     const valid = Boolean(settings && Number.isInteger(candidate) && input.validity.valid);
+    slider.disabled = input.readOnly || !settings || settings.baseline === MIN_PERCENT;
+    slider.max = String(settings?.baseline ?? 100);
+    slider.value = String(valid ? candidate : settings ? Math.round(savedPercent(settings)) : MIN_PERCENT);
+    upperLimit.textContent = settings ? percent(settings.baseline) : "";
+    scale.hidden = !settings;
     preview.disabled = input.readOnly || !valid;
     save.disabled = input.readOnly || !valid || Boolean(settings && setsSameThreshold(settings, candidate));
     reset.disabled = input.readOnly || settings?.override == null;
@@ -277,6 +339,10 @@ export function mountContextControls(host: HTMLElement, { request }: {
   }
 
   input.addEventListener("input", () => { if (!retryRead) { message = ""; error = false; } render(); });
+  slider.addEventListener("input", () => {
+    input.value = slider.value;
+    input.dispatchEvent(new Event("input"));
+  });
   form.addEventListener("submit", event => { event.preventDefault(); submit("set"); });
   return { refreshComposition: () => { void loadComposition(); }, sync(next) {
     const changed = context?.sessionId !== next?.sessionId || context?.viewKey !== next?.viewKey || context?.modelKey !== next?.modelKey;
@@ -286,6 +352,7 @@ export function mountContextControls(host: HTMLElement, { request }: {
       compositionRequest = undefined;
       compositionAttempted = false;
       compositionRows.replaceChildren();
+      compositionBar.replaceChildren();
       compositionStatus.textContent = "";
     }
     if (changed ||

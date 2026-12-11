@@ -133,7 +133,7 @@ linux("deletes only matching scoped selections, reports partial results, and pre
 });
 
 const chromium = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable");
-test.skipIf(process.platform !== "linux" || !chromium || typeof Bun.WebView !== "function")(
+test.skipIf(!["linux", "win32"].includes(process.platform) || !chromium || typeof Bun.WebView !== "function")(
   "CLI history tree requires an explicit destructive action after rectangle or touch selection", async () => {
     const f = await fixture();
     const [source, busy, other] = await Promise.all([f.seed("First"), f.seed("In use"), f.seed("Keep", f.other)]);
@@ -663,6 +663,7 @@ windows("Windows deletes idle scoped CLI history selections and rejects replaced
 windows("live Windows Named Pipe protects its journal without blocking an unrelated idle journal", async () => {
   const terminal = await terminalFixture();
   const f = await fixture(terminal, true);
+  await addRpcHostRegistration(f.profile);
   terminal.state.beforeProtocolReply = () => mkdir(join(dirname(terminal.agentDir), "unrelated-child"), { recursive: true }).then(() => {});
   const retiredSocket = join(f.profile, "rpc", "shards", "p-0123456789abcdef.sock");
   const retiredName = createHash("sha256").update(win32.normalize(retiredSocket).toLowerCase()).digest("hex").slice(0, 16);
@@ -674,16 +675,23 @@ windows("live Windows Named Pipe protects its journal without blocking an unrela
   }));
   const busy = await f.seed("named-pipe-owner", f.cwd, terminal.state.durable);
   const parked = await f.seed("named-pipe-parked");
+  const leased = await f.seed("rpc-host-lease");
+  const lease = join(f.bucket(), "session-holders", encodeURIComponent(leased.nativeId));
+  await mkdir(lease, { recursive: true });
+  await writeFile(join(lease, `${process.pid}.json`), line({ pid: process.pid, cwd: f.cwd }));
   const parkedName = createHash("sha256").update(parked.path).digest("hex").slice(0, 16);
   await writeFile(join(retired, "handover-parked", `${parkedName}.json`), line({ sessionPath: parked.path,
     durableSessionId: parked.nativeId, retainOnDisconnect: true }));
   const idle = await f.seed("named-pipe-idle");
-  const [busyId, idleId, parkedId] = await Promise.all([f.pick("named-pipe-owner"), f.pick("named-pipe-idle"), f.pick("named-pipe-parked")]);
-  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [busyId, idleId, parkedId] }))).toEqual([
+  const [busyId, idleId, parkedId, leasedId] = await Promise.all([f.pick("named-pipe-owner"), f.pick("named-pipe-idle"),
+    f.pick("named-pipe-parked"), f.pick("rpc-host-lease")]);
+  expect(await results(await f.post(route, { cwd: f.cwd, confirm: true, ids: [busyId, idleId, parkedId, leasedId] }))).toEqual([
     { id: busyId, status: "in_use" }, { id: idleId, status: "deleted" }, { id: parkedId, status: "in_use", reason: "rpc-parked" },
+    { id: leasedId, status: "in_use" },
   ]);
   expect(await readFile(busy.path)).toEqual(busy.bytes);
   expect(await readFile(parked.path)).toEqual(parked.bytes);
+  expect(await readFile(leased.path)).toEqual(leased.bytes);
   expect(await Bun.file(idle.path).exists()).toBe(false);
   expect(terminal.trace.map(row => [row.type, row.observe])).toEqual([
     ["get_protocol_info", true], ["list_sessions", true],

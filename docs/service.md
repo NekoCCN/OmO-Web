@@ -6,7 +6,7 @@
 
 `omo-web service` 管理的是**当前登录用户的用户级服务**，注册时无需管理员或 `root` 提权，不保存账户密码，也不安装额外系统依赖：
 
-- **不是 Windows SCM 系统服务**：在 Windows 上不会注册为服务控制管理器（SCM）中的 `SYSTEM` / 系统级服务，而是以当前用户的任务计划程序（Task Scheduler）交互式登录任务运行。
+- **不是 Windows SCM 系统服务**：在 Windows 上以当前用户的任务计划程序（Task Scheduler）登录任务运行，不使用 `SYSTEM`。新注册的任务使用 Windows Script Host 作为图形启动入口，不会弹出命令行窗口；若系统策略禁用了 Windows Script Host，请使用前台方式运行或联系管理员。
 - **不同于网页中的「重启 OmO」（Restart OmO）**：浏览器里的「重启 OmO」只重启 Web 服务背后的 OmO Native 引擎子进程，不会重启 OmO Web 进程本身，也不会重新加载 npm 新版本或启动器/环境配置。更新程序或让新配置生效，请使用 `omo-web service restart`（Windows 升级推荐先 `stop` 再 `start`）。
 - **不影响 `omo-web serve`**：`omo-web serve` 仍保持前台直接启动、按当前环境变量运行的原语不变，也不会读取启动器保存的设置。
 
@@ -76,7 +76,7 @@ omo-web service status
 `omo-web service register` 会记录以下信息供后续启动复用，**非 `register` 命令（如 `start`/`restart`）不会改写服务定义**：
 
 - **当前工作目录**：执行 `register` 时的工作目录（未设置 `OMO_WEB_WORKSPACES` 时作为默认工作区）。
-- **非敏感环境配置白名单**：仅捕获注册当下环境中的必要非敏感配置，包括 `PATH`、`OMO_WEB_WORKSPACES`，以及运行时与配置文件路径（如解析后的 Node / Bun 路径、`OMO_WEB_DATA`、`OMO_WEB_BIN`、`OMO_WEB_CLI_AGENT_DIR` 等非敏感路径设置），不会将敏感凭据或密码明文写入服务定义；访问控制项由 `launcher/settings.json` 在每次启动时读取。
+- **非敏感环境配置白名单**：捕获 `PATH`、`OMO_WEB_WORKSPACES`，运行时与配置文件路径（包括显式设置的 `OMO_WEB_NATIVE_SCRIPT`），以及 `OMO_OFFLINE`、`SENPI_OFFLINE`、`PI_OFFLINE`。不把敏感凭据或密码明文写入服务定义；访问设置每次启动时从 `launcher/settings.json` 读取。
 - **当前安装的入口与运行时位置**：当前全局 npm 前缀下的 `omo-web` 入口以及 Node / Bun 路径。
 
 ### 关于 TUI 中的工作目录选择
@@ -111,7 +111,7 @@ OmO Web **不支持也不执行静默自动更新**，升级统一由用户通�
 
 ### 原路径就地升级（npm 全局前缀与 Bun 路径不变）
 
-当新版 `omo-web` 安装在**同一个 npm 全局前缀**，且 Node 与 Bun 路径未发生变化时，升级后无需重新注册，服务重启后会从同一路径加载新版启动器、后端包以及当前的 `launcher/settings.json`。
+当新版 `omo-web` 安装在**同一个 npm 全局前缀**，且任务启动方式、Node 与 Bun 路径未发生变化时，升级后通常无需重新注册。**例外：Windows 旧任务若直接启动 `node.exe`，要消除启动弹窗，安装新包后必须注销并重新注册；仅 `start` 或 `restart` 不会替换任务入口。** 用原来的 `OMO_WEB_DATA` 注销，并在原工作目录和所需环境下重新注册；会话数据和设置会保留。
 
 **Windows（推荐先停、再更、后启）：**
 
@@ -161,4 +161,4 @@ omo-web service register
 - **在 TUI 里选了目录，但服务重启后没有这个目录**：TUI 的工作目录选择是单次临时生效，不是全局设置。请通过 `OMO_WEB_WORKSPACES` 并在注册时传入。
 - **点了网页里的「重启 OmO」，但新版本或新密码没生效**：网页按钮只重启 OmO Native 引擎子进程。请在终端执行 `omo-web service restart`（Windows 升级请按 `stop` → `npm install -g omo-web@latest` → `start`）。
 - **端口已被占用**：先停止前台实例，或更换端口并重新注册；不要同时运行使用同一数据目录的前台和后台实例。
-- **服务启动失败或反复退出**：先运行 `omo-web service status`。Linux 可用 `journalctl --user -u <status 显示的服务名> -n 50`；Windows 可查看任务计划程序中同名任务的上次运行结果。要在前台复现已保存的访问设置，可停止后台服务后从 `omo-web tui` 启动；`omo-web serve` 本身仅读环境变量。修正注册时的 `PATH` 后需注销并重新注册。
+- **服务启动失败或反复退出**：先运行 `omo-web service status`。Linux 可用 `journalctl --user -u <status 显示的服务名> -n 50`；Windows 可查看任务计划程序中同名任务的上次运行结果。要在前台复现已保存的访问设置，可停止后台服务后从 `omo-web tui` 启动；`omo-web serve` 仅读环境变量。如果需要更新注册时保存的 `PATH`、`OMO_WEB_NATIVE_SCRIPT` 或离线选项，先 `service unregister`，在正确的环境中重新 `service register`；仅重启不会更新这些快照。

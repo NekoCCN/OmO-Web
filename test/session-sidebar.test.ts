@@ -670,7 +670,7 @@ browserTest("session sidebar uses live readings and loads text-only project rule
       return [host.nextElementSibling?.classList.contains("runtime-metrics"), host.nextElementSibling?.nextElementSibling?.querySelector("h3")?.textContent];
     })()`)).toEqual([true, "输入队列"]);
     const metrics = () => browser.evaluate<string>(`document.querySelector("#runtime-metrics").textContent`);
-    expect(await metrics()).toMatch(/上下文0%.*已用 token0.*窗口 token128,000/);
+    expect(await metrics()).toMatch(/上下文0%0 \/ 128,000 token/);
     expect(await metrics()).toMatch(/模型fixture · Local review.*生效思考档高.*快速模式关闭.*最近流式 · Web 观测52.1 token\/s/);
     await browser.evaluate(`document.querySelector(".metric-breakdown summary").scrollIntoView({ block: "center" })`);
     await browser.click(".metric-breakdown summary");
@@ -685,7 +685,7 @@ browserTest("session sidebar uses live readings and loads text-only project rule
     await wait(browser, `document.querySelector("#runtime-metrics").textContent.includes("75 token/s")`);
     await wait(browser, `document.querySelector("${context}:not([hidden]) .context-gauge rect[width='25']") &&
       document.querySelector("${context} .context-usage")?.textContent.includes("32,000")`);
-    expect(await metrics()).toMatch(/上下文25%.*已用 token32,000.*窗口 token128,000/);
+    expect(await metrics()).toMatch(/上下文25%32,000 \/ 128,000 token/);
     await browser.click("#runtime-open-todo");
     await clickTreeControl(browser, "#runtime-memory-branch summary");
     await wait(browser, `document.querySelector("#runtime-todo #runtime-journal dd")?.getClientRects().length`);

@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { CliHistory } from "../src/cli-history.ts";
+import { sessionDirName } from "../src/cli-history-identity.ts";
 import { Engine } from "../src/engine.ts";
 import { record, WebError } from "../src/protocol.ts";
 import type { WireObject } from "../src/protocol.ts";
@@ -139,11 +140,12 @@ class BranchEngine extends Engine {
 }
 
 async function fixture(entriesTail = false) {
-  const home = await realpath(await mkdtemp(join(tmpdir(), "omo-web-branch-test-")));
+  const parent = process.platform === "win32" ? homedir() : tmpdir();
+  const home = await realpath(await mkdtemp(join(parent, "omo-web-branch-test-")));
   cleanup.push(home);
   const cwd = join(home, "workspace");
   const profile = join(home, "agent");
-  const dir = join(profile, "sessions", `--${cwd.slice(1).replace(/[/\\:]/g, "-")}--`);
+  const dir = join(profile, "sessions", sessionDirName(cwd));
   const web = join(home, "web", "sessions");
   await mkdir(cwd);
   await mkdir(dir, { recursive: true });
@@ -282,7 +284,7 @@ test("stale choices, malformed transcripts and unauthorized directory aliases fa
   await writeFile(path, bytes + '{"truncated":');
   await expect(sessions.branchOptionsFor(source)).rejects.toMatchObject({ code: "branch_source_invalid" });
   const alias = join(home, "alias");
-  await symlink(dir, alias);
+  await symlink(dir, alias, process.platform === "win32" ? "junction" : "dir");
   await expect(sessions.branchOptionsFor({ ...source, sourcePath: join(alias, "owned-cli.jsonl") }))
     .rejects.toMatchObject({ code: "branch_source_invalid" });
   expect(sessions.list()).toEqual([]);

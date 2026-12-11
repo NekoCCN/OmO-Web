@@ -74,7 +74,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       const head = `{"type":"response","id":${JSON.stringify(history.id)},`;
       const start = `${head}"command":"get_messages","success":true,"data":{"messages":[`;
       const suffix = '{"role":"user","content":"最近 💡","timestamp":52}]},"sessionId":"first"}';
-      const next = `\n${reply(id, { state: "second unchanged", writes })}{"type":"fixture_event","label":"drained"}\n`;
+      const next = `\n{"type":"fixture_event","label":"drained"}\n${reply(id, { state: "second unchanged", writes })}`;
       if (history.mode === "capture-compat") {
         await write('{"data":{"messages":[{"role":"user","content":"legacy"}]},"command":"get_messages",' +
           `"type":"response","id":"${history.id}","success":true}` + next);

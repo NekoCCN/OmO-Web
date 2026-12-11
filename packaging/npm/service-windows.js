@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { connect } from "node:net";
-import { lstat, unlink } from "node:fs/promises";
+import { access, lstat, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createWindowsPasswordFile, readWindowsPasswordFile } from "./windows-password.js";
 
 const command = String.raw`
@@ -25,7 +26,7 @@ switch ($p.action) {
   }
   'register' {
     if ($null -ne $task) { throw 'Service is already registered; use service restart, or unregister first to change the registration.' }
-    $launch = New-ScheduledTaskAction -Execute $p.node -Argument $p.arguments -WorkingDirectory $p.cwd
+    $launch = New-ScheduledTaskAction -Execute $p.executable -Argument $p.arguments -WorkingDirectory $p.cwd
     $principal = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $sid
     $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval ([TimeSpan]::FromMinutes(1)) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
@@ -87,13 +88,17 @@ export async function windowsService(action, target) {
   const existing = await inspect();
   if (action === "register") {
     if (existing) throw new Error("Service is already registered; use service restart, or unregister first to change the registration.");
+    const executable = join(process.env.SystemRoot || "C:\\Windows", "System32", "wscript.exe");
+    const launcher = fileURLToPath(new URL("./service-windows.wsf", import.meta.url));
+    await Promise.all([access(executable), access(launcher)]);
     try {
       await lstat(control);
       throw new Error("A service control file already exists. It was left untouched.");
     } catch (error) { if (error.code !== "ENOENT") throw error; }
     await createWindowsPasswordFile(control, randomBytes(32).toString("base64url"));
     try {
-      await invoke({ action, name, node: target.node, cwd: target.cwd, arguments: windowsArguments([target.cli, ...target.args]) });
+      await invoke({ action, name, executable, cwd: target.cwd,
+        arguments: `//B //NoLogo ${windowsArguments([launcher, target.node, target.cli, ...target.args])}` });
     } catch (error) {
       // A timeout can happen after the scheduler stored the definition.
       if (!await inspect()) await unlink(control);

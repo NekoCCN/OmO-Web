@@ -613,7 +613,7 @@ browserTest("overview distinguishes measured zero from missing data and disclose
       const disclosure = panel.querySelector(".metric-breakdown");
       return {
         tiles,
-        context: [context.querySelector(".context-percent").innerText, ...Array.from(context.querySelectorAll("dd"), value => value.innerText)],
+        context: Array.from(context.querySelector(".context-usage-readings").children, value => value.innerText),
         contextCopies: panel.innerText.split("34,700").length - 1,
         missing: panel.querySelector('[data-tone="tools"] dd').textContent,
         telemetry: disclosure.innerText.includes("缓存累计命中率") ?
@@ -622,7 +622,7 @@ browserTest("overview distinguishes measured zero from missing data and disclose
     })()`);
     const overview = {
       tiles: { cache: "64%", tools: "—", cost: "US$0.00" },
-      context: ["27.11%", "34,700", "128,000"], contextCopies: 1, missing: expect.stringContaining("尚无数据"),
+      context: ["27.11%", "34,700 / 128,000 token"], contextCopies: 1, missing: expect.stringContaining("尚无数据"),
     };
     expect(await read()).toEqual({ ...overview, telemetry: null });
     await browser.evaluate(`document.querySelector(".metric-breakdown summary").focus()`);

@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { sessionDirName } from "../src/cli-history-identity.ts";
 
 /**
  * File-backed stdio fixture for the sequential-handoff HTTP tests.
@@ -14,7 +15,7 @@ import { join } from "node:path";
  * inside session-handoff.test.ts.
  */
 const bucketFor = (profile: string, cwd: string): string =>
-  join(profile, "sessions", `--${cwd.slice(1).replace(/[/\\:]/g, "-")}--`);
+  join(profile, "sessions", sessionDirName(cwd));
 const held = new Set(
   (process.env.SESSION_HANDOFF_HELD ?? "").split(",").map(entry => entry.trim()).filter(Boolean),
 );

@@ -8,7 +8,7 @@ import { startApp } from "../src/server.ts";
 
 const chrome = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable");
 
-test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "function")(
+test.skipIf(!["linux", "win32"].includes(process.platform) || !chrome || typeof Bun.WebView !== "function")(
   "previews an unselected directory through server pages and distinguishes skipped deletion", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "overview-preview-")));
     let app: Awaited<ReturnType<typeof startApp>> | undefined;
@@ -40,6 +40,9 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
         engineCommand: [process.execPath, engine], port: 0, terminalObserver: false });
       await using browser = new Bun.WebView({ backend: { type: "chrome", path: chrome ?? undefined, url: false }, width: 390, height: 540 });
       await browser.navigate("about:blank");
+      const resize = (width: number, height: number) =>
+        browser.cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+      await resize(390, 540);
       await browser.cdp("Page.addScriptToEvaluateOnNewDocument", { source: 'localStorage.setItem("omo-web-language", "en")' });
       await browser.navigate(app.url.href);
       const wait = (condition: string) => browser.evaluate(`new Promise((resolve, reject) => {
@@ -79,12 +82,15 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
       expect(await browser.evaluate('document.querySelector("#session-overview-preview-status").textContent')).toBe("");
       const evidence = process.env.OMO_OVERVIEW_PREVIEW_EVIDENCE;
       if (evidence) {
-        await browser.evaluate("document.fonts.ready.then(() => true)");
+        await browser.evaluate(`(async () => {
+          await document.fonts.ready;
+          await Promise.allSettled(document.getAnimations().map(animation => animation.finished));
+        })()`);
         await Bun.write(join(evidence, "preview-mobile.png"), await browser.screenshot());
-        await browser.resize(1440, 900);
+        await resize(1440, 900);
         await browser.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
         await Bun.write(join(evidence, "preview-desktop.png"), await browser.screenshot());
-        await browser.resize(390, 540);
+        await resize(390, 540);
       }
       expect(await browser.evaluate(displayed("Preview message 0"))).toBe(false);
       await browser.click("#session-overview-preview-messages .transcript-load");
@@ -120,6 +126,7 @@ test.skipIf(process.platform !== "linux" || !chrome || typeof Bun.WebView !== "f
       expect(await browser.evaluate(visualReceipt)).toEqual(["failed", "removal-receipt", true]);
       expect(await readFile(source, "utf8")).toBe(journal);
       await rm(join(invalidRegistry, "endpoint.json"));
+      await rm(invalidRegistry, { recursive: true });
       await click(row);
       await click('#session-overview-tree input[aria-label="Held conversation"]');
       await click("#session-overview-delete");

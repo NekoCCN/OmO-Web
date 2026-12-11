@@ -1,0 +1,15 @@
+<?xml version="1.0" standalone="yes"?>
+<job>
+  <script language="JScript"><![CDATA[
+    var args = WScript.Arguments;
+    if (args.Count() !== 5 || args.Item(2) !== "service" || args.Item(3) !== "run" || !/^[\w-]+$/.test(args.Item(4))) WScript.Quit(2);
+    var node = args.Item(0), cli = args.Item(1);
+    if (/["\r\n]/.test(node + cli)) WScript.Quit(2);
+    var command = '"' + node + '" "' + cli + '" service run ' + args.Item(4);
+    var shell = new ActiveXObject("WScript.Shell");
+    // Run expands environment references. Pass the quoted command as the
+    // value of one reference so literal percent signs in paths survive.
+    shell.Environment("Process").Item("OMO_WEB_SCHEDULED_COMMAND") = command;
+    WScript.Quit(shell.Run("%OMO_WEB_SCHEDULED_COMMAND%", 0, true));
+  ]]></script>
+</job>

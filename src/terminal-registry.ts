@@ -162,9 +162,23 @@ export async function captureWindowsTerminalOwners(agentDir: string, signal: Abo
       const socket = join(profile, "rpc", "shards", filename);
       if (!logical || !rpcHostSocketName.test(filename) || logical !== windowsTerminalPath(socket) ||
           hash(logical).slice(0, 16) !== entry.name ||
-          !await remember(dirname(dirname(socket)), "directory") || !await remember(dirname(socket), "directory") ||
-          !await proveAbsent(join(dir, "host.pid")) || !await proveAbsent(`${socket}.secret`) || !await proveAbsent(socket) ||
-          (await names(join(dir, "generations"), 0))?.length !== 0 ||
+          !await remember(dirname(dirname(socket)), "directory") || !await remember(dirname(socket), "directory")) return;
+      const pointerPath = join(dir, "host.pid");
+      const generations = join(dir, "generations");
+      const owner = await json(pointerPath, pointer);
+      if (owner) {
+        if (owner.generation_dir !== `generations/${owner.instance_id}`) return;
+        const entries = await names(generations, 1);
+        const generationDir = join(generations, owner.instance_id);
+        if (entries?.length !== 1 || entries[0]?.name !== owner.instance_id || !entries[0].isDirectory() ||
+            !await remember(generationDir, "directory")) return;
+        const current = await json(join(generationDir, "host.pid"), generationRpcHost);
+        if (!current || current.instance_id !== owner.instance_id || current.socket !== record.socket ||
+            current.writer.pid !== owner.writer.pid || current.writer.startTime !== owner.writer.startTime) return;
+        // RPC host journals are protected by Native's holder/move lease;
+        // parked journals are recorded separately below (as on Linux).
+      } else if (!await proveAbsent(pointerPath) || !await proveAbsent(`${socket}.secret`) || !await proveAbsent(socket) ||
+          (await names(generations, 0))?.length !== 0 ||
           (await names(join(dir, "reservations"), 0))?.length !== 0) return;
       const parked = join(dir, "handover-parked");
       if (!await proveAbsent(parked)) {

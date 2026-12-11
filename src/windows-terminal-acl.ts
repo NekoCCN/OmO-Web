@@ -3,7 +3,7 @@ import { win32 } from "node:path";
 
 type PathCheck = {
   readonly path: string;
-  readonly kind: "ancestor" | "directory" | "file" | "secret";
+  readonly kind: "ancestor" | "directory" | "private-directory" | "file" | "secret";
 };
 
 // Profile parents may permit creating unrelated children, but may not allow
@@ -13,12 +13,12 @@ $ErrorActionPreference = 'Stop'
 $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $type = [System.Security.Principal.SecurityIdentifier]
 $trusted = @($sid, 'S-1-5-18', 'S-1-5-32-544')
-$paths = ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())
+$paths = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json
 foreach ($entry in $paths) {
   $item = Get-Item -LiteralPath $entry.path -Force
   $attrs = $item.Attributes
   if (($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Reparse point' }
-  $directory = $entry.kind -eq 'directory' -or $entry.kind -eq 'ancestor'
+  $directory = $entry.kind -in @('directory', 'private-directory', 'ancestor')
   if ($directory -ne $item.PSIsContainer) { throw 'Unexpected item type' }
   # Get-Acl lives in Microsoft.PowerShell.Security, whose autoload can fail
   # on a stock host; the .NET security classes need no module at all.
@@ -37,6 +37,7 @@ foreach ($entry in $paths) {
   $mask = switch ($entry.kind) {
     'ancestor' { 0xD0040 } # Delete, DeleteChild, ChangePermissions, TakeOwnership
     'secret'   { 0xD019F } # also content/read permissions; never disclose a shared pipe secret
+    'private-directory' { 0xD01DF } # directory entries and DeleteChild, in addition to the secret mask
     default    { 0xD0156 } # also write data, append, extended attributes, and attributes
   }
   foreach ($rule in $acl.GetAccessRules($true, $true, $type)) {
@@ -60,6 +61,6 @@ export function verifyWindowsTerminalAcl(paths: readonly PathCheck[], signal: Ab
       { signal, timeout: 5000, windowsHide: true, maxBuffer: 4096 },
       (error, output) => resolve(!error && output === "verified"));
     child.stdin?.on("error", () => resolve(false));
-    child.stdin?.end(JSON.stringify(paths));
+    child.stdin?.end(Buffer.from(JSON.stringify(paths), "utf8").toString("base64"));
   });
 }
