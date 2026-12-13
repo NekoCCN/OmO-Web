@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 460" width="1120" height="460" role="img" aria-labelledby="title desc">
+  <title id="title">OmO Web and Extra Architecture</title>
+  <desc id="desc">Three-layer architecture connecting Browser Workbench, OmO Web Server with Private Stdio Host, and OmO Native target 5.1.108 with Extra 7-of-8 extension selection.</desc>
+  <defs>
+    <style>
+      .sans { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .h1 { font-size: 20px; font-weight: 700; fill: #0f172a; }
+      .sub { font-size: 13px; fill: #475569; }
+      .card-title { font-size: 16px; font-weight: 700; fill: #0f172a; }
+      .pill { font-size: 11px; font-weight: 700; letter-spacing: 0.4px; }
+      .item-title { font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .item-body { font-size: 11.5px; fill: #475569; }
+      .foot { font-size: 12px; font-weight: 600; fill: #334155; }
+    </style>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrowTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1120" height="460" rx="18" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+
+  <text x="32" y="40" class="sans h1">OmO Web + Extra Architecture</text>
+  <text x="32" y="62" class="sans sub">Browser UI stays in OmO Web; models, keys, permissions, and session journals stay on your local machine.</text>
+
+  <!-- Column 1: Browser Workbench -->
+  <rect x="28" y="84" width="320" height="346" rx="14" fill="#ffffff" stroke="#93c5fd" stroke-width="1.5"/>
+  <rect x="44" y="100" width="134" height="24" rx="12" fill="#dbeafe"/>
+  <text x="56" y="116" class="sans pill" fill="#1d4ed8">BROWSER CLIENT</text>
+  <text x="44" y="148" class="sans card-title">OmO Web Workbench</text>
+
+  <rect x="44" y="164" width="288" height="52" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="56" y="185" class="sans item-title">Multi-project rail &amp; chat</text>
+  <text x="56" y="203" class="sans item-body">Workspace rail, Steer / Queue, inline questions</text>
+
+  <rect x="44" y="226" width="288" height="52" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="56" y="247" class="sans item-title">Interactive GenUI v2 cards</text>
+  <text x="56" y="265" class="sans item-body">36 blocks, 5 charts, 11 fields, local-only state</text>
+
+  <rect x="44" y="288" width="288" height="52" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="56" y="309" class="sans item-title">Run details &amp; Extra panels</text>
+  <text x="56" y="327" class="sans item-body">Prompts, Mode, Auto-compact, Routes, DAGs, ACP</text>
+
+  <rect x="44" y="350" width="288" height="62" rx="10" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="56" y="371" class="sans item-title">Desktop &amp; mobile layouts</text>
+  <text x="56" y="389" class="sans item-body">390px drawers, 5 palettes, light/dark, EN / ZH,</text>
+  <text x="56" y="404" class="sans item-body">send_file resumable downloads, 4-image attach</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="352" y1="224" x2="394" y2="224" stroke="#2563eb" stroke-width="2" marker-end="url(#arrowBlue)" marker-start="url(#arrowBlue)"/>
+  <text x="355" y="208" class="mono" font-size="11" fill="#1d4ed8">HTTP/SSE</text>
+  <text x="358" y="246" class="mono" font-size="11" fill="#1d4ed8">Token</text>
+
+  <!-- Column 2: OmO Web Server -->
+  <rect x="400" y="84" width="320" height="346" rx="14" fill="#ffffff" stroke="#5eead4" stroke-width="1.5"/>
+  <rect x="416" y="100" width="154" height="24" rx="12" fill="#ccfbf1"/>
+  <text x="428" y="116" class="sans pill" fill="#0f766e">LOCAL WEB SERVICE</text>
+  <text x="416" y="148" class="sans card-title">Bun Server &amp; Private Host</text>
+
+  <rect x="416" y="164" width="288" height="58" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="428" y="185" class="sans item-title">Access &amp; background launcher</text>
+  <text x="428" y="203" class="sans item-body">127.0.0.1:4317, password file, HTTPS / proxy,</text>
+  <text x="428" y="217" class="sans item-body">systemd --user &amp; Windows Task Scheduler</text>
+
+  <rect x="416" y="232" width="288" height="58" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="428" y="253" class="sans item-title">Private stdio Native host</text>
+  <text x="428" y="271" class="mono" font-size="11" fill="#334155">omo --mode rpc --multi-session</text>
+  <text x="428" y="284" class="mono" font-size="11" fill="#334155">--offline --no-approve</text>
+
+  <rect x="416" y="298" width="288" height="52" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="428" y="319" class="sans item-title">Shared journal &amp; holder checks</text>
+  <text x="428" y="337" class="sans item-body">Continue in Web / CLI, Follow &amp; CLI live (Linux)</text>
+
+  <rect x="416" y="360" width="288" height="52" rx="10" fill="#f0fdfa" stroke="#99f6e4"/>
+  <text x="428" y="381" class="sans item-title">Structured Extra RPC bridge</text>
+  <text x="428" y="399" class="sans item-body">Reuses profile Extra or installs pinned ffc0bcc</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="724" y1="224" x2="766" y2="224" stroke="#0f766e" stroke-width="2" marker-end="url(#arrowTeal)" marker-start="url(#arrowTeal)"/>
+  <text x="729" y="208" class="mono" font-size="11" fill="#0f766e">Stdio</text>
+  <text x="732" y="246" class="mono" font-size="11" fill="#0f766e">RPC</text>
+
+  <!-- Column 3: OmO Native + Extra -->
+  <rect x="772" y="84" width="320" height="346" rx="14" fill="#ffffff" stroke="#fcd34d" stroke-width="1.5"/>
+  <rect x="788" y="100" width="170" height="24" rx="12" fill="#fef3c7"/>
+  <text x="800" y="116" class="sans pill" fill="#b45309">NATIVE + EXTRA LAYER</text>
+  <text x="788" y="148" class="sans card-title">OmO Native (Target 5.1.108)</text>
+
+  <rect x="788" y="164" width="288" height="52" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="800" y="185" class="sans item-title">Core runtime &amp; security</text>
+  <text x="800" y="203" class="sans item-body">Models, credentials, tool approvals, Task &amp; DAG</text>
+
+  <rect x="788" y="226" width="288" height="62" rx="10" fill="#fffbeb" stroke="#fde68a"/>
+  <text x="800" y="247" class="sans item-title">Extra: 7 selected of 8 extensions</text>
+  <text x="800" y="265" class="sans item-body">5 mapped to Web panels via structured RPC;</text>
+  <text x="800" y="280" class="sans item-body">2 TUI-style + read-only queries; 1 omitted</text>
+
+  <rect x="788" y="298" width="288" height="52" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="800" y="319" class="sans item-title">Standalone Extra CLI &amp; TUI</text>
+  <text x="800" y="337" class="mono" font-size="11" fill="#334155">omo-ext / omo-session / slash menus</text>
+
+  <rect x="788" y="360" width="288" height="52" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="800" y="381" class="sans item-title">ACP staged subagent runtime</text>
+  <text x="800" y="399" class="sans item-body">Optional manifest + adapters for external roles</text>
+</svg>

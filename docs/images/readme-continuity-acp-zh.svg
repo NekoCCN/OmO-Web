@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 430" width="1120" height="430" role="img" aria-labelledby="title desc">
+  <title id="title">会话接力与 ACP 派发边界</title>
+  <desc id="desc">对比终端与浏览器之间的共享日志接力流程，以及 ACP 清单配置、免费预检、重启生效与单次 Task/DAG 派发边界。</desc>
+  <defs>
+    <style>
+      .sans { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .h1 { font-size: 20px; font-weight: 700; fill: #0f172a; }
+      .sub { font-size: 13px; fill: #475569; }
+      .card-title { font-size: 16px; font-weight: 700; fill: #0f172a; }
+      .step-t { font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .step-b { font-size: 12px; fill: #475569; }
+      .pill { font-size: 11px; font-weight: 700; }
+    </style>
+    <marker id="arrB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrA" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b45309"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1120" height="430" rx="18" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="32" y="40" class="sans h1">两条核心链路：会话接力与 ACP 派发边界</text>
+  <text x="32" y="62" class="sans sub">原生持有者检查保护共享日志；ACP 配置管理与实际派发分属不同边界，互不混用。</text>
+
+  <!-- Left Panel -->
+  <rect x="28" y="84" width="522" height="318" rx="14" fill="#ffffff" stroke="#93c5fd" stroke-width="1.5"/>
+  <rect x="46" y="100" width="134" height="22" rx="11" fill="#dbeafe"/>
+  <text x="58" y="115" class="sans pill" fill="#1d4ed8">终端 &lt;-&gt; 浏览器接力</text>
+  <text x="46" y="144" class="sans card-title">共享日志与交接</text>
+
+  <rect x="46" y="162" width="228" height="68" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="58" y="183" class="sans step-t">1. 在 Web 继续</text>
+  <text x="58" y="201" class="sans step-b">先退出终端里的该会话，再</text>
+  <text x="58" y="217" class="sans step-b">接管共享日志通过持有者检查。</text>
+
+  <line x1="276" y1="196" x2="300" y2="196" stroke="#2563eb" stroke-width="2" marker-end="url(#arrB)"/>
+
+  <rect x="304" y="162" width="228" height="68" rx="10" fill="#eff6ff" stroke="#93c5fd"/>
+  <text x="316" y="183" class="sans step-t">2. 浏览器工作</text>
+  <text x="316" y="201" class="sans step-b">引导当前轮、排队、GenUI、</text>
+  <text x="316" y="217" class="sans step-b">send_file，或用分支/复制另开。</text>
+
+  <rect x="46" y="248" width="228" height="68" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="58" y="269" class="sans step-t">3. 转到 CLI</text>
+  <text x="58" y="287" class="sans step-b">等待空闲并确认无待答后释放，</text>
+  <text x="58" y="303" class="sans step-b">在终端运行页面给出的命令。</text>
+
+  <rect x="304" y="248" width="228" height="68" rx="10" fill="#f0fdfa" stroke="#99f6e4"/>
+  <text x="316" y="269" class="sans step-t">Linux CLI 实时与跟随</text>
+  <text x="316" y="287" class="sans step-b">连接已开启控制的终端会话，</text>
+  <text x="316" y="303" class="sans step-b">私密交互仍只留在终端处理。</text>
+
+  <rect x="46" y="330" width="486" height="54" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="58" y="351" class="sans step-t">须使用同一个 OmO profile（OMO_WEB_CLI_AGENT_DIR / ~/.omo/agent）</text>
+  <text x="58" y="369" class="sans step-b">不支持自定义的 sessionDir 绝对路径覆盖布局。</text>
+
+  <!-- Right Panel -->
+  <rect x="570" y="84" width="522" height="318" rx="14" fill="#ffffff" stroke="#fcd34d" stroke-width="1.5"/>
+  <rect x="588" y="100" width="144" height="22" rx="11" fill="#fef3c7"/>
+  <text x="600" y="115" class="sans pill" fill="#b45309">ACP 管理与派发边界</text>
+  <text x="588" y="144" class="sans card-title">三层配置与生效规则</text>
+
+  <rect x="588" y="162" width="228" height="72" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="600" y="183" class="sans step-t">1. 配置与免费预检</text>
+  <text x="600" y="201" class="sans step-b">models / health / acp_models 免费；</text>
+  <text x="600" y="217" class="sans step-b">实跑验证需显式确认才发请求。</text>
+
+  <line x1="818" y1="198" x2="842" y2="198" stroke="#b45309" stroke-width="2" marker-end="url(#arrA)"/>
+
+  <rect x="846" y="162" width="228" height="72" rx="10" fill="#fffbeb" stroke="#fcd34d"/>
+  <text x="858" y="183" class="sans step-t">2. 重启运行时生效</text>
+  <text x="858" y="201" class="sans step-b">写入 manifest 标明待重启，</text>
+  <text x="858" y="217" class="mono" font-size="11" fill="#92400e">scope: next_staged_runtime</text>
+
+  <rect x="588" y="248" width="486" height="68" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="600" y="269" class="sans step-t">直接默认、显式绑定与单次派发互相独立</text>
+  <text x="600" y="287" class="sans step-b">/acp-model 管 managedModels；/subagent-model 管角色与分类绑定；</text>
+  <text x="600" y="303" class="mono" font-size="11" fill="#334155">Task/DAG 单次指定：model: "acp:&lt;external-role&gt;/&lt;exact-model-id&gt;"</text>
+
+  <rect x="588" y="330" width="486" height="54" rx="10" fill="#fef2f2" stroke="#fecaca"/>
+  <text x="600" y="351" class="sans step-t" fill="#991b1b">Fail-closed 拒绝回退，不污染主 /model</text>
+  <text x="600" y="369" class="sans step-b">禁用后端不会回退到原生路由；ACP 模型不会加入主会话模型选择器。</text>
+</svg>
