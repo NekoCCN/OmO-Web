@@ -815,14 +815,58 @@ function cancelBootstrap(): void {
   wakeReconnectSnapshot?.();
 }
 
-function requireSignIn(): void {
-  const dialog = byId("auth-recovery", HTMLDialogElement);
-  if (dialog.open) return;
+let checkingSignIn = false;
+let signInPending = false;
+
+function resumeSignIn(): void {
   const frame = byId("auth-recovery-frame", HTMLIFrameElement);
+  api.authGeneration++;
+  signInPending = false;
+  frame.onload = null;
+  byId("auth-recovery", HTMLDialogElement).close();
+  frame.removeAttribute("src");
+  recoveryBlocked = false;
+  void bootstrap(true);
+}
+
+async function checkSignIn(): Promise<void> {
+  if (!signInPending || checkingSignIn || document.hidden || !navigator.onLine) return;
+  checkingSignIn = true;
+  const generation = api.authGeneration;
+  try {
+    // Another window may have replaced the shared cookie while this request was in flight.
+    // Use a separate client so a rejected probe cannot trigger another probe.
+    await new Api().request("/api/sessions", undefined, AbortSignal.timeout(RECOVERY_READ_TIMEOUT_MS));
+    if (generation === api.authGeneration) resumeSignIn();
+  } catch (error) {
+    if (generation !== api.authGeneration || byId("auth-recovery", HTMLDialogElement).open) return;
+    if (error instanceof RequestError && error.status === 401 && error.code === "authentication_required") {
+      showSignIn();
+    } else {
+      signInPending = false;
+      recoveryBlocked = false;
+      recoveryReadFailed(error);
+      scheduleBootstrap(true);
+      updateConnection();
+    }
+  } finally {
+    checkingSignIn = false;
+  }
+}
+
+function requireSignIn(): void {
+  if (signInPending) return;
+  signInPending = true;
   markTransportLost();
   recoveryBlocked = true;
   cancelBootstrap();
   closeEvents();
+  void checkSignIn();
+}
+
+function showSignIn(): void {
+  const dialog = byId("auth-recovery", HTMLDialogElement);
+  const frame = byId("auth-recovery-frame", HTMLIFrameElement);
   bootError = tr("登录已失效。", "Your sign-in expired.");
   updateConnection();
   frame.onload = () => {
@@ -831,12 +875,7 @@ function requireSignIn(): void {
       page?.querySelector<HTMLInputElement>("#password")?.focus();
       return;
     }
-    api.authGeneration++;
-    frame.onload = null;
-    dialog.close();
-    frame.removeAttribute("src");
-    recoveryBlocked = false;
-    void bootstrap(true);
+    resumeSignIn();
   };
   frame.src = tr("/auth/reauth?lang=zh", "/auth/reauth?lang=en");
   dialog.showModal();
@@ -3876,7 +3915,9 @@ function listen(): void {
   sel("workspace-select").addEventListener("change", () => filterDirectory(sel("workspace-select").value));
   btn("recent").addEventListener("click", () => { archived = false; rememberArchivedView(); renderSessions(); });
   btn("archived").addEventListener("click", () => { archived = true; rememberArchivedView(); renderSessions(); });
+  window.addEventListener("focus", checkSignIn);
   document.addEventListener("visibilitychange", () => {
+    void checkSignIn();
     // A suspended tab may come back with a socket that still looks open.
     if (source) watchStream(source, false);
     if (document.hidden || !navigator.onLine || recoveryBlocked || connection !== "online") return;
@@ -3891,6 +3932,7 @@ function listen(): void {
     updateConnection();
   });
   window.addEventListener("online", () => {
+    void checkSignIn();
     if (!recoveryBlocked && !source && !bootRequest && !bootstrapRetryTimer) void bootstrap(bootstrapped);
   });
   btn("new-welcome").addEventListener("click", openChooser);

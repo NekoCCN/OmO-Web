@@ -37,6 +37,7 @@ async function fixture(holdSnapshot?: (sessionId: string, message: string) => Pr
   let rejectNextSnapshot: number | undefined;
   const bootstrapReplies: number[] = [];
   let bootstrapStatus = 200;
+  let unauthorized = 0;
   let heartbeat = "event: heartbeat\ndata: {}\n\n";
   const pulse = setInterval(() => {
     for (const stream of streams) stream.enqueue(encoder.encode(heartbeat));
@@ -82,6 +83,10 @@ async function fixture(holdSnapshot?: (sessionId: string, message: string) => Pr
       reads.sessions++;
       onSessionsRead?.();
       onSessionsRead = undefined;
+      if (unauthorized > 0) {
+        unauthorized--;
+        return Response.json({ code: "authentication_required" }, { status: 401 });
+      }
       return Response.json({ sessions });
     }
     const target = sessions.find(row => path === `/api/sessions/${row.id}`);
@@ -137,6 +142,7 @@ async function fixture(holdSnapshot?: (sessionId: string, message: string) => Pr
     failNextSnapshot(status = 502) { rejectNextSnapshot = status; },
     failNextBootstrap(status = 502) { bootstrapReplies.push(status); },
     setBootstrapStatus(status: number) { bootstrapStatus = status; },
+    refuseSessionReads(count: number) { unauthorized = count; },
     stall(nextMessage: string) {
       expect(streams.size).toBe(1);
       message = nextMessage;
@@ -180,6 +186,30 @@ function visible(view: Bun.WebView, selector: string, text = "", timeoutMs = 350
     inspect();
   })`);
 }
+
+test.skipIf(!chromium)("window return confirms sign-in expiry and recovers a login restored elsewhere", async () => {
+  const f = await fixture();
+  try {
+    using view = new Bun.WebView({ backend: { type: "chrome", url: false, path: chromium } });
+    await openWithDraft(view, f.url);
+    const online = '#connection[data-state="online"]';
+    f.setMessage("Recovered after a stale response");
+    f.refuseSessionReads(1);
+    await view.evaluate('document.dispatchEvent(new Event("visibilitychange"))');
+    await visible(view, "#messages article", "Recovered after a stale response");
+    await visible(view, online);
+    expect(await view.evaluate('document.querySelector("#auth-recovery").open')).toBe(false);
+    f.refuseSessionReads(Infinity);
+    await view.evaluate('document.dispatchEvent(new Event("visibilitychange"))');
+    await visible(view, '#auth-recovery[open]');
+    f.refuseSessionReads(0);
+    await view.evaluate('window.dispatchEvent(new Event("focus"))');
+    await visible(view, online);
+    await expectUnsentDraft(view);
+    expect(await view.evaluate('document.querySelector("#auth-recovery").open')).toBe(false);
+    expect(f.posted).toEqual([]);
+  } finally { f.close(); }
+}, 10000);
 
 test.skipIf(!chromium)("retains a compact copy after command and snapshot notices fade without restarting on refresh", async () => {
   const f = await fixture();
