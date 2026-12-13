@@ -54,9 +54,9 @@ function reading(label: string): [HTMLElement, HTMLElement] {
   return [item, value];
 }
 
-function bar(className: string) {
+function contextGauge() {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.classList.add(className);
+  svg.classList.add("context-gauge");
   svg.setAttribute("viewBox", "0 0 100 1");
   svg.setAttribute("preserveAspectRatio", "none");
   svg.setAttribute("aria-hidden", "true");
@@ -74,17 +74,20 @@ export function mountContextControls(host: HTMLElement, { request }: {
   const meter = el("meter", "sr-only");
   meter.max = 100;
   meter.setAttribute("aria-label", tr("原生上下文使用率", "Native context usage"));
-  const gauge = bar("context-gauge");
+  const gauge = contextGauge();
   const fill = document.createElementNS("http://www.w3.org/2000/svg", "rect");
   fill.setAttribute("height", "1");
+  const compositionBar = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  compositionBar.classList.add("context-composition-bar");
   const marker = document.createElementNS("http://www.w3.org/2000/svg", "line");
   marker.setAttribute("y2", "1");
   marker.setAttribute("vector-effect", "non-scaling-stroke");
-  gauge.append(fill, marker);
+  gauge.append(fill, compositionBar, marker);
   const tokenCount = el("span", "small muted numerical");
   const readings = el("div", "row row--between context-usage-readings");
   readings.append(usagePercent, tokenCount);
-  usagePanel.append(usageHead, meter, gauge, readings);
+  const legend = el("div", "context-legend small muted numerical");
+  usagePanel.append(usageHead, meter, gauge, readings, legend);
 
   const composition = el("details", "context-composition");
   const compositionBody = el("div", "fold-body stack stack--tight");
@@ -94,9 +97,8 @@ export function mountContextControls(host: HTMLElement, { request }: {
   const compositionStatus = el("p", "small muted");
   compositionStatus.setAttribute("role", "status");
   const compositionRows = el("dl", "context-readings");
-  const compositionBar = bar("context-composition-bar");
   compositionHead.append(compositionStatus, compositionRefresh);
-  compositionBody.append(compositionHead, compositionBar, compositionRows);
+  compositionBody.append(compositionHead, compositionRows);
   composition.append(el("summary", "", tr("上下文组成", "Context composition")), compositionBody);
 
   const editor = el("details", "context-compaction");
@@ -142,7 +144,7 @@ export function mountContextControls(host: HTMLElement, { request }: {
   const retry = button(tr("重新读取", "Read again"), () => { input.focus(); void run({ action: "show" }); }, "button--quiet small");
   form.append(model, current, candidate, actions, status, retry);
   host.classList.add("subpanel", "stack", "context-controls");
-  host.replaceChildren(usagePanel, editor, composition);
+  host.replaceChildren(usagePanel, composition, editor);
 
   let context: ContextControlsContext | undefined;
   let settings: Settings | undefined;
@@ -158,6 +160,13 @@ export function mountContextControls(host: HTMLElement, { request }: {
   const canReadComposition = () => context?.composition === true &&
     (context.availability === "ready" || context.availability === "busy" || context.availability === "unsupported");
 
+  function clearComposition(text: string): void {
+    compositionRows.replaceChildren();
+    compositionBar.replaceChildren();
+    legend.replaceChildren();
+    compositionStatus.textContent = text;
+  }
+
   async function loadComposition(): Promise<void> {
     if (!context || !canReadComposition() || compositionRequest) return;
     const owner = context;
@@ -165,34 +174,29 @@ export function mountContextControls(host: HTMLElement, { request }: {
     compositionAttempted = true;
     compositionRefresh.disabled = true;
     compositionStatus.textContent = tr("正在读取…", "Reading…");
-    const note = (text: string) => {
-      compositionRows.replaceChildren();
-      compositionBar.replaceChildren();
-      compositionStatus.textContent = text;
-    };
     try {
       const reply = await request(`${sessionPath(owner.sessionId)}/extra`, { surface: "context", input: { action: "show" } },
         AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]));
       if (compositionRequest !== controller) return;
       if (reply.ok !== true) {
-        if (reply.code === "unsupported") return note(tr("当前 Native 不提供上下文组成。", "This Native runtime does not report context composition."));
+        if (reply.code === "unsupported") return clearComposition(tr("当前 Native 不提供上下文组成。", "This Native runtime does not report context composition."));
         throw new RequestError("", 502, str(reply.code));
       }
       const snapshot = object(reply.result).snapshot as WebContextSnapshot | null;
-      if (snapshot === null) return note(tr("此分支尚未记录上下文。", "No context recorded for this branch yet."));
+      if (snapshot === null) return clearComposition(tr("此分支尚未记录上下文。", "No context recorded for this branch yet."));
       const model = snapshot.model;
       const modelKey = model && `${model.provider}/${model.id}`;
       if (owner.modelKey && modelKey && owner.modelKey !== modelKey) {
-        return note(tr("等待当前模型的上下文。", "Waiting for this model’s context."));
+        return clearComposition(tr("等待当前模型的上下文。", "Waiting for this model’s context."));
       }
       const rows: HTMLElement[] = [];
-      const segments: { readonly size: number; readonly color: string }[] = [];
+      const segments: { readonly label: string; readonly size: number; readonly color: string }[] = [];
       const add = (label: string, value: string, color?: string, size = 0) => {
         const [row, cell] = reading(label);
         cell.textContent = value;
         if (color) {
           row.dataset.contextTone = color;
-          if (size > 0) segments.push({ size, color });
+          if (size > 0) segments.push({ label, size, color });
         }
         rows.push(row);
       };
@@ -204,8 +208,13 @@ export function mountContextControls(host: HTMLElement, { request }: {
       if (snapshot.activeTools !== null) add(tr("可用工具", "Active tools"), count(snapshot.activeTools));
       compositionRows.replaceChildren(...rows);
       const total = segments.reduce((sum, segment) => sum + segment.size, 0);
+      legend.replaceChildren();
+      if (total) legend.append(el("span", "", tr("按文本体积分色，非 token 占比", "Text size, not token share")));
       let offset = 0;
-      compositionBar.replaceChildren(...segments.map(({ size, color }) => {
+      compositionBar.replaceChildren(...segments.map(({ label, size, color }) => {
+        const key = el("span", "", `${label} ${bytes(size)}`);
+        key.dataset.contextTone = color;
+        legend.append(key);
         const segment = document.createElementNS("http://www.w3.org/2000/svg", "rect");
         const width = 100 * size / total;
         segment.setAttribute("x", String(offset));
@@ -218,7 +227,7 @@ export function mountContextControls(host: HTMLElement, { request }: {
       const time = new Date(snapshot.capturedAt).toLocaleTimeString(uiLocale, { hour12: false });
       compositionStatus.textContent = tr(`最近采样 ${time} · 文本体积，不是 token`, `Last sampled ${time} · Text size, not tokens`);
     } catch {
-      if (compositionRequest === controller) note(tr("无法读取上下文组成。", "Couldn't read context composition."));
+      if (compositionRequest === controller) clearComposition(tr("无法读取上下文组成。", "Couldn't read context composition."));
     } finally {
       if (compositionRequest === controller) { compositionRequest = undefined; render(); }
     }
@@ -242,6 +251,8 @@ export function mountContextControls(host: HTMLElement, { request }: {
     if (reportedPercent !== undefined) {
       meter.value = Math.min(reportedPercent, 100);
       fill.setAttribute("width", String(meter.value));
+      // Byte shares partition only the used portion; the threshold stays in window coordinates.
+      compositionBar.setAttribute("transform", `scale(${meter.value / 100} 1)`);
     }
     if (trigger !== undefined) {
       marker.setAttribute("x1", String(trigger));
@@ -351,9 +362,7 @@ export function mountContextControls(host: HTMLElement, { request }: {
       compositionRequest?.abort();
       compositionRequest = undefined;
       compositionAttempted = false;
-      compositionRows.replaceChildren();
-      compositionBar.replaceChildren();
-      compositionStatus.textContent = "";
+      clearComposition("");
     }
     if (changed ||
         (context?.extraManagement === false) !== (next?.extraManagement === false)) {

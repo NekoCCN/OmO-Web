@@ -6,11 +6,12 @@ const host = "#runtime-context-controls";
 const field = `${host} input[type=number]`;
 
 test.skipIf(!chrome || typeof Bun.WebView !== "function")(
-  "Overview reads, previews, saves and resets scoped thresholds without losing the edit at 320px", async () => {
+  "Overview keeps threshold edits at 320px and shows text shares inside native usage before expansion", async () => {
     const module = await Bun.build({ entrypoints: ["src/web/context-controls.ts", "src/web/details.ts"], target: "browser" });
     const assets = new Map(module.outputs.map(output => [new URL(output.path, "http://localhost/").pathname, output]));
     const calls: [string, string][] = [];
     const overrides = new Map<string, number>();
+    let toolBytes = 2048;
     const releasePreview = Promise.withResolvers<void>();
     const previewSent = Promise.withResolvers<void>();
     using app = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
@@ -27,7 +28,7 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")(
         <div id="details-scroll" class="details-scroll"><div id="runtime-metrics" class="runtime-panel stack" tabindex="0">
         <section id="runtime-context-controls" hidden></section></div></div></dialog></div>
         <script type="module">
-          localStorage.setItem("omo-web-language", "en");
+          localStorage.setItem("omo-web-language", new URL(location.href).searchParams.get("locale") ?? "en");
           const { mountContextControls } = await import("/context-controls.js");
           const { projectOverviewContext, renderDetails } = await import("/details.js");
           const host = document.querySelector("#runtime-context-controls");
@@ -65,7 +66,7 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")(
       const parsed = webExtraRequest.safeParse(await request.json());
       if (parsed.success && parsed.data.surface === "context") {
         const messages = Object.fromEntries(["user", "assistant", "toolResult", "branchSummary", "compactionSummary", "custom", "bashExecution"]
-          .map(role => [role, { entries: role === "toolResult" ? 4 : 0, textBytes: role === "toolResult" ? 2048 : 0 }]));
+          .map(role => [role, { entries: role === "toolResult" ? 4 : 0, textBytes: role === "toolResult" ? toolBytes : 0 }]));
         return Response.json({ ok: true, result: { snapshot: id === "alpha" ? { source: "context", capturedAt: 1700000000000,
           model: { provider: "fixture", id }, systemPrompt: { textBytes: 1024 }, messages, activeTools: 5 } : null } });
       }
@@ -146,7 +147,8 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")(
       await browser.evaluate(`${slider}.focus()`);
       await browser.press("ArrowLeft");
       expect(await browser.evaluate(`${input}.value`)).toBe("59");
-      if (evidence) {
+      const captureThemes = async (suffix: string) => {
+        if (!evidence) return;
         for (const width of [320, 390, 1440]) {
           await browser.resize(width, 820);
           for (const theme of ["dark", "light"]) {
@@ -158,12 +160,13 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")(
               await document.fonts.ready;
               await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             })()`);
-            await Bun.write(`${evidence}/${width}-${theme}.png`, await browser.screenshot());
+            await Bun.write(`${evidence}/${width}-${theme}${suffix}.png`, await browser.screenshot());
           }
         }
         await browser.resize(320, 820);
         await browser.evaluate("syncDialog()");
-      }
+      };
+      await captureThemes("");
       const save = `${host} button[type=submit]`;
       await edit("61");
       expect(await browser.evaluate(`${q(save)}.disabled`)).toBe(true);
@@ -231,18 +234,47 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")(
       expect(beta).not.toContain("72,960");
       expect(calls).toEqual([["alpha", "show"], ["alpha", "preview"], ["alpha", "set"], ["alpha", "show"],
         ["alpha", "reset"], ["alpha", "show"], ["alpha", "preview"], ["beta", "show"]]);
+      await click(`${host} .context-compaction summary`);
+      await browser.evaluate(`showOverview("alpha", "busy", 25, true, 800, true)`);
+      await wait(`${q(".context-readings")}.textContent.includes("2 KiB") && ${input}.value === "60"`);
+      await captureThemes("-collapsed");
+      const paintedShares = () => browser.evaluate(`(() => {
+        const gauge = document.querySelector(".context-usage .context-gauge");
+        const parts = [...gauge.querySelectorAll("rect[data-context-tone]")];
+        return [document.querySelector(".context-composition").open,
+          new Set(parts.map(part => getComputedStyle(part).fill)).size,
+          ...parts.map(part => Math.round(1000 * part.getBoundingClientRect().width / gauge.clientWidth))];
+      })()`);
+      expect(await paintedShares()).toEqual([false, 2, 83, 167]);
+      expect(await browser.evaluate(`${q(".context-usage")}.innerText`)).toMatch(/Text size[\s\S]*System prompt[\s\S]*Tool results/);
+      await browser.evaluate(`showOverview("alpha", "busy", 60, true, 800, true)`);
+      expect(await paintedShares()).toEqual([false, 2, 200, 400]);
+      expect(await browser.evaluate(`${q(".context-gauge line")}.getAttribute("x1")`)).toBe("60");
       await browser.evaluate(`showOverview("alpha", "busy", 25, false, 800, true)`);
       await click(`${host} .context-composition summary`);
-      await wait(`${q(host)}.innerText.includes("2 KiB")`);
+      await wait(`${q(".context-composition")}.innerText.includes("2 KiB")`);
       expect(await browser.evaluate(`${q(host)}.innerText`)).toMatch(/Context composition[\s\S]*System prompt\s*1 KiB[\s\S]*Tool results\s*4 · 2 KiB/);
       expect(await browser.evaluate(`document.querySelectorAll(".context-composition-bar rect").length`)).toBe(2);
       expect(await browser.evaluate(`[...document.querySelectorAll(".context-composition-bar rect")]
         .map(segment => Math.round(Number(segment.getAttribute("width"))))`)).toEqual([33, 67]);
       if (evidence) await Bun.write(`${evidence}/320-composition.png`, await browser.screenshot());
       expect(await browser.evaluate(`${q(host)}.innerText`)).not.toContain("800");
+      toolBytes = 1024;
+      await click(`${host} .context-composition button`);
+      await wait(`${q(".context-readings")}.textContent.includes("4 · 1 KiB")`);
+      expect(await paintedShares()).toEqual([true, 2, 125, 125]);
       await browser.evaluate(`showOverview("beta", "busy", 25, false, 900, true)`);
       await wait(`${q(host)}.innerText.includes("No context recorded for this branch yet.")`);
       expect(await browser.evaluate(`${q(host)}.innerText`)).not.toContain("2 KiB");
+      expect(await paintedShares()).toEqual([true, 0]);
+      expect(await browser.evaluate(`${q(".context-gauge rect")}.getAttribute("width")`)).toBe("25");
+      await browser.navigate(`${app.url.href}?locale=zh-CN`);
+      await wait(`typeof showOverview === "function"`);
+      await browser.evaluate(`showOverview("alpha", "ready", 25, false, 3, true)`);
+      await wait(`${q(".context-usage")}.innerText.includes("工具结果")`);
+      expect(await browser.evaluate(`${q(".context-usage")}.innerText`)).toMatch(/文本体积[\s\S]*系统提示[\s\S]*工具结果/);
+      expect(await paintedShares()).toEqual([false, 2, 125, 125]);
+      if (evidence) await Bun.write(`${evidence}/320-zh.png`, await browser.screenshot());
     } finally {
       releasePreview.resolve();
     }

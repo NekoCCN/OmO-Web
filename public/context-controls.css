@@ -6,7 +6,7 @@
 .context-usage-state, .context-percent { color: var(--usage-tone); font-weight: 650; }
 .context-usage[data-tone="unknown"] .context-percent { color: var(--muted); }
 .context-usage-readings { flex-wrap: wrap; gap: var(--s1) var(--s2); }
-.context-gauge, .context-composition-bar {
+.context-gauge {
   display: block;
   inline-size: 100%;
   block-size: var(--s2);
@@ -15,10 +15,12 @@
   border-radius: var(--pill);
   overflow: hidden;
 }
-.context-gauge rect { fill: var(--usage-tone); }
-.context-gauge line { stroke: var(--ink); stroke-width: 2px; }
+.context-gauge > rect { fill: var(--usage-tone); }
+.context-gauge line { stroke: var(--ink); stroke-width: var(--focus); }
 .context-gauge line[hidden], .context-usage[data-tone="unknown"] .context-gauge,
-.context-composition-bar:empty, .context-readings:empty { display: none; }
+.context-legend:empty, .context-readings:empty { display: none; }
+.context-legend { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); }
+.context-legend > :first-child { flex-basis: 100%; }
 .context-compaction, .context-composition { border-block-start: var(--stroke) solid var(--line); }
 .context-controls summary {
   min-block-size: var(--touch);
@@ -38,7 +40,7 @@
 }
 .context-readings dt, .context-readings dd { overflow-wrap: anywhere; }
 .context-readings dd { font-size: var(--small); font-weight: 650; }
-.context-readings [data-context-tone] dt::before {
+.context-legend [data-context-tone]::before, .context-readings [data-context-tone] dt::before {
   content: "";
   display: inline-block;
   inline-size: var(--s2);
@@ -48,12 +50,12 @@
   background: var(--context-tone);
 }
 .context-composition-bar rect { fill: var(--context-tone); }
-.context-composition [data-context-tone="system"] { --context-tone: var(--muted); }
-.context-composition [data-context-tone="user"] { --context-tone: var(--accent); }
-.context-composition [data-context-tone="assistant"] { --context-tone: var(--success); }
-.context-composition [data-context-tone="tool"] { --context-tone: var(--warning); }
-.context-composition [data-context-tone="summary"] { --context-tone: var(--error); }
-.context-composition [data-context-tone="other"] { --context-tone: var(--edge); }
+.context-controls [data-context-tone="system"] { --context-tone: var(--muted); }
+.context-controls [data-context-tone="user"] { --context-tone: var(--accent); }
+.context-controls [data-context-tone="assistant"] { --context-tone: var(--success); }
+.context-controls [data-context-tone="tool"] { --context-tone: var(--warning); }
+.context-controls [data-context-tone="summary"] { --context-tone: var(--error); }
+.context-controls [data-context-tone="other"] { --context-tone: var(--edge); }
 .context-candidate {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 6rem);
