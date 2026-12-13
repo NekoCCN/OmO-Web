@@ -52,7 +52,7 @@ function sessionOf(result: ReturnType<typeof authorize>) {
 }
 
 function tokenFromCookie(cookie: string): string {
-  const match = /^omo_web_session=([A-Za-z0-9_-]{43})/.exec(cookie);
+  const match = /^omo_web_session_\d+=([A-Za-z0-9_-]{43})/.exec(cookie);
   if (!match) throw new Error(`Unexpected cookie: ${cookie}`);
   return match[1];
 }
@@ -68,7 +68,7 @@ test("remembered sign-in survives same-port restart with no raw token at rest", 
   expect(login.cookie).toContain("Max-Age=604800");
   expect(login.cookie).not.toContain("Secure");
   const token = tokenFromCookie(login.cookie);
-  const cookie = `omo_web_session=${token}`;
+  const cookie = login.cookie.split(";")[0];
   sessionOf(authorize(access, url, cookie));
   access.close();
 
@@ -99,7 +99,7 @@ test("logout revokes the persisted sign-in and its streams across restart", asyn
   let access = track(await loadWebAccess(env, port, dataDir));
   const login = await access.login(loginRequest(url, password, true), url, "127.0.0.1");
   if (login.status !== 303) throw new Error("Login failed");
-  const cookie = `omo_web_session=${tokenFromCookie(login.cookie)}`;
+  const cookie = login.cookie.split(";")[0];
   const session = sessionOf(authorize(access, url, cookie));
   let disconnected = 0;
   session.disconnects.add(() => { disconnected += 1; });
@@ -127,10 +127,10 @@ test("second sign-in rotates and revokes the previous remembered token", async (
   let access = track(await loadWebAccess(env, port, dataDir));
   const first = await access.login(loginRequest(url, password, true), url, "127.0.0.1");
   if (first.status !== 303) throw new Error("First login failed");
-  const firstCookie = `omo_web_session=${tokenFromCookie(first.cookie)}`;
+  const firstCookie = first.cookie.split(";")[0];
   const second = await access.login(loginRequest(url, password, true, firstCookie), url, "127.0.0.1");
   if (second.status !== 303) throw new Error("Second login failed");
-  const secondCookie = `omo_web_session=${tokenFromCookie(second.cookie)}`;
+  const secondCookie = second.cookie.split(";")[0];
   expect(secondCookie).not.toBe(firstCookie);
   const refusedFirst = authorize(access, url, firstCookie);
   if (!(refusedFirst instanceof Response)) throw new Error("Rotated-out token still authorized");
@@ -152,7 +152,7 @@ test("non-remembered sign-in stays in memory only", async () => {
   const login = await access.login(loginRequest(url, password, false), url, "127.0.0.1");
   if (login.status !== 303) throw new Error("Login failed");
   expect(login.cookie).not.toContain("Max-Age");
-  const cookie = `omo_web_session=${tokenFromCookie(login.cookie)}`;
+  const cookie = login.cookie.split(";")[0];
   sessionOf(authorize(access, url, cookie));
   access.close();
 
@@ -169,7 +169,7 @@ test("periodic timer expires remembered sign-ins with no requests", async () => 
   const started = Date.now();
   const login = await access.login(loginRequest(url, password, true), url, "127.0.0.1");
   if (login.status !== 303) throw new Error("Login failed");
-  const cookie = `omo_web_session=${tokenFromCookie(login.cookie)}`;
+  const cookie = login.cookie.split(";")[0];
   sessionOf(authorize(access, url, cookie));
   try {
     setSystemTime(new Date(started + 8 * 24 * 60 * 60 * 1000));
@@ -189,7 +189,7 @@ test("password change invalidates remembered sign-ins", async () => {
   let access = track(await loadWebAccess(env, port, dataDir));
   const login = await access.login(loginRequest(url, password, true), url, "127.0.0.1");
   if (login.status !== 303) throw new Error("Login failed");
-  const cookie = `omo_web_session=${tokenFromCookie(login.cookie)}`;
+  const cookie = login.cookie.split(";")[0];
   access.close();
 
   const next = randomBytes(24).toString("base64url");
@@ -205,7 +205,7 @@ test("password change invalidates remembered sign-ins", async () => {
   expect(refused.status).toBe(401);
   const relogin = await access.login(loginRequest(url, next, true), url, "127.0.0.1");
   if (relogin.status !== 303) throw new Error("New password login failed");
-  sessionOf(authorize(access, url, `omo_web_session=${tokenFromCookie(relogin.cookie)}`));
+  sessionOf(authorize(access, url, relogin.cookie.split(";")[0]));
   expect(temporary.length).toBeGreaterThan(0);
 });
 

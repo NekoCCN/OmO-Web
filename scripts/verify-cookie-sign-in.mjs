@@ -21,7 +21,7 @@ const app = await startApp({
 });
 const baseURL = app.url.origin;
 const online = '#connection[data-state="online"]';
-const cookie = async context => (await context.cookies()).find(row => row.name === "omo_web_session");
+const cookie = async context => (await context.cookies()).find(row => row.name === `omo_web_session_${app.url.port}`);
 const capture = (page, name) => OMO_AUTH_EVIDENCE ? page.screenshot({ path: join(OMO_AUTH_EVIDENCE, `${name}.png`) }) : undefined;
 const signIn = async (surface, remember = false) => {
   await surface.locator("#password").fill(password);

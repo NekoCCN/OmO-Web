@@ -490,12 +490,15 @@ export async function startApp(settings: AppSettings) {
           } catch (error) {
             if (!(error instanceof WebError)) throw error;
           }
-          return json({ token: secret, engine: browserEngineStatus(engine.status), workspaces: await workspaces.paths(), sessions: await sessions.scopedList(),
+          const response = json({ token: secret, engine: browserEngineStatus(engine.status), workspaces: await workspaces.paths(), sessions: await sessions.scopedList(),
             workbenchState: true,
             ...(webExtra && { extraManagement: true }),
             ...(cliProfileDir && { nativeContextComposition: true }),
             handoff: sessions.handoffSupport(), fileBrowser: { platform: workspacePlatform }, unprotected: access.unprotected,
             ...(auth ? { cookieSignIn: true } : {}) });
+          const migrated = auth && access.migrateCookie(request, url);
+          if (migrated) response.headers.set("Set-Cookie", migrated);
+          return response;
         }
         if (pathname === "/api/sessions") return json({ sessions: await sessions.scopedList() });
         if (pathname === "/api/session-overview/groups") return json(await overview.groups(searchParams));

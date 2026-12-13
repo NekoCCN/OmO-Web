@@ -395,6 +395,32 @@ function formHeaders(origin: string) {
   return { Origin: origin, "Content-Type": "application/x-www-form-urlencoded" };
 }
 
+const chrome = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable");
+for (const width of [390, 1440]) {
+  test.skipIf(!chrome || typeof Bun.WebView !== "function")(`remembered sign-ins coexist across same-host ports at ${width}px`, async () => {
+    const apps = [];
+    await using browser = new Bun.WebView({ backend: { type: "chrome", path: chrome ?? undefined, url: false }, width, height: 840 });
+    for (let index = 0; index < 2; index++) {
+      const { settings, passwordFile, password, track } = await fixture();
+      const app = await startApp({ ...settings, webEnv: { OMO_WEB_PASSWORD_FILE: passwordFile } });
+      track(app);
+      apps.push(app);
+      await browser.navigate(app.url.href);
+      expect(await browser.evaluate(`fetch('/auth/login', {method:'POST', body:new URLSearchParams({password:${JSON.stringify(password)}, remember:'1'})})
+        .then(() => fetch('/api/sessions')).then(r => r.status)`)).toBe(200);
+    }
+    for (const app of apps) {
+      await browser.navigate(app.url.href);
+      expect(await browser.evaluate(`fetch('/api/sessions').then(r => r.status)`)).toBe(200);
+    }
+    await browser.evaluate(`fetch('/api/bootstrap').then(r => r.json()).then(({token}) => fetch('/auth/logout', {
+      method:'POST', headers:{'X-OmO-Token':token,'Content-Type':'application/json'}, body:'{}'}))`);
+    expect(await browser.evaluate(`fetch('/api/sessions').then(r => r.status)`)).toBe(401);
+    await browser.navigate(apps[0].url.href);
+    expect(await browser.evaluate(`fetch('/api/sessions').then(r => r.status)`)).toBe(200);
+  }, 15000);
+}
+
 test("cookie authentication validates login, protects assets and mutations, and revokes every matching SSE stream", async () => {
   const { settings, passwordFile, password, track } = await fixture();
   const app = await startApp({ ...settings, webEnv: { OMO_WEB_PASSWORD_FILE: passwordFile } });
@@ -417,7 +443,7 @@ test("cookie authentication validates login, protects assets and mutations, and 
   expect(signed.status).toBe(303);
   expect(signed.headers.get("Location")).toBe("/");
   const set = signed.headers.get("Set-Cookie") ?? "";
-  expect(set).toMatch(/^omo_web_session=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; SameSite=Strict$/);
+  expect(set).toMatch(new RegExp(`^omo_web_session_${app.url.port}=[A-Za-z0-9_-]{43}; Path=/; HttpOnly; SameSite=Strict$`));
   const Cookie = set.split(";")[0]!;
   const tampered = `${Cookie.slice(0, -2)}${Cookie.endsWith("aa") ? "bb" : "aa"}`;
   for (const cookie of [tampered, `${Cookie}; ${tampered}`]) {
@@ -461,7 +487,7 @@ test("cookie authentication validates login, protects assets and mutations, and 
   }
   const logout = await post("/auth/logout", csrf);
   expect(logout.status).toBe(200);
-  expect(logout.headers.get("Set-Cookie")).toBe("omo_web_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
+  expect(logout.headers.get("Set-Cookie")).toBe(`omo_web_session_${app.url.port}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`);
   for (const reader of readers) expect((await reader.read()).done).toBe(true);
   for (const path of ["/api/bootstrap", "/api/events", "/app.js"]) {
     expect((await send(path, { headers: { Cookie } })).status).toBe(401);
@@ -525,6 +551,34 @@ test("a browser-session cookie stops authenticating after 12 hours without renew
   } finally { clock.mockRestore(); }
 });
 
+test("proxy bootstrap migrates only valid legacy sign-ins without renewing their lifetime", async () => {
+  const { settings, passwordFile, password, track } = await fixture();
+  const external = new URL("https://workbench.example.test:14315");
+  const app = await startApp({ ...settings, webEnv: { OMO_WEB_PASSWORD_FILE: passwordFile, OMO_WEB_PROXY_ORIGIN: external.origin } });
+  track(app);
+  const Host = external.host;
+  const read = (Cookie: string) => fetch(new URL("/api/bootstrap", app.url), { headers: { Host, Cookie } });
+  const clock = spyOn(Date, "now");
+  try {
+    let now = Date.now();
+    clock.mockImplementation(() => now);
+    for (const remember of [false, true]) {
+      const signed = await fetch(new URL("/auth/login", app.url), { method: "POST", redirect: "manual",
+        body: loginBody(password, remember), headers: { ...formHeaders(external.origin), Host } });
+      const scoped = signed.headers.get("Set-Cookie")!.split(";")[0];
+      expect(scoped).toStartWith("__Host-omo_web_session_14315=");
+      const old = scoped.replace("_14315=", "=");
+      now += 3600_000;
+      const migrated = await read(old);
+      expect(migrated.status).toBe(200);
+      expect(migrated.headers.get("Set-Cookie")).toBe(`${scoped}; Path=/; HttpOnly; SameSite=Strict; Secure${remember ? "; Max-Age=601200" : ""}`);
+      expect((await read(`${old}; ${scoped}`)).headers.has("Set-Cookie")).toBe(false);
+      expect((await read(`${old}; ${scoped}invalid`)).status).toBe(401);
+      expect((await read(`${old}; ${old}`)).status).toBe(401);
+    }
+  } finally { clock.mockRestore(); }
+});
+
 test("configured HTTPS proxy alone selects a Secure host cookie and pins it to its authority", async () => {
   const { settings, passwordFile, password, track } = await fixture();
   const external = new URL("https://workbench.example.test");
@@ -540,7 +594,7 @@ test("configured HTTPS proxy alone selects a Secure host cookie and pins it to i
   const proxied = await login({ ...formHeaders(external.origin), Host: external.host, "X-Forwarded-Proto": "http" });
   expect(proxied.status).toBe(303);
   const set = proxied.headers.get("Set-Cookie") ?? "";
-  expect(set).toMatch(/^__Host-omo_web_session=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; SameSite=Strict; Secure$/);
+  expect(set).toMatch(/^__Host-omo_web_session_443=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; SameSite=Strict; Secure$/);
   const Cookie = set.split(";")[0]!;
   expect((await fetch(new URL("/api/bootstrap", app.url), { headers: { Cookie } })).status).toBe(401);
   expect((await fetch(new URL("/api/bootstrap", app.url), { headers: { Cookie, Host: external.host } })).status).toBe(200);
@@ -552,7 +606,7 @@ tlsTest("a verified direct HTTPS listener issues and accepts a Secure host cooki
   const login = await request("/auth/login", { headers: formHeaders(origin), body: loginBody(password, true) });
   expect(login.status).toBe(303);
   const set = login.headers["set-cookie"]?.[0] ?? "";
-  expect(set).toMatch(/^__Host-omo_web_session=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; SameSite=Strict; Secure; Max-Age=604800$/);
+  expect(set).toMatch(new RegExp(`^__Host-omo_web_session_${new URL(origin).port}=[A-Za-z0-9_-]{43}; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=604800$`));
   expect((await request("/api/bootstrap", { headers: { Cookie: set.split(";")[0]! } })).status).toBe(200);
 });
 

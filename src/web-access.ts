@@ -37,13 +37,19 @@ const MAX_SESSIONS = 1024;
 const MAX_LOGIN_BYTES = 512;
 export const AUTH_PRUNE_INTERVAL_MS = 1_000;
 type CookieSession = {
+  readonly remembered: boolean;
   readonly origin: string;
   readonly expires: number;
   readonly disconnects: Set<() => void>;
 };
 
-function cookieName(origin: URL): string {
+function legacyCookieName(origin: URL): string {
   return origin.protocol === "https:" ? "__Host-omo_web_session" : "omo_web_session";
+}
+
+function cookieName(origin: URL): string {
+  // Browsers share a cookie jar across ports. Use the public authority, not the proxy's upstream port.
+  return `${legacyCookieName(origin)}_${origin.port || (origin.protocol === "https:" ? "443" : "80")}`;
 }
 
 function sessionCookie(origin: URL, value: string, maxAge?: number): string {
@@ -259,7 +265,7 @@ export async function loadWebAccess(env: Readonly<NodeJS.ProcessEnv>, port: numb
     passwordForBinding = undefined;
     try {
       for (const row of store.list()) {
-        cookies.set(row.tokenHash, { origin: row.origin, expires: row.expires, disconnects: new Set() });
+        cookies.set(row.tokenHash, { origin: row.origin, expires: row.expires, remembered: true, disconnects: new Set() });
       }
     } catch (error) {
       store.close();
@@ -290,9 +296,11 @@ export async function loadWebAccess(env: Readonly<NodeJS.ProcessEnv>, port: numb
     throw new WebError(403, "origin_refused", "请求的 Host 与监听地址不匹配。");
   }
   function findCookie(request: Request, authority: URL) {
-    const prefix = `${cookieName(authority)}=`;
-    const [match, duplicate] = (request.headers.get("Cookie") ?? "").split(";")
-      .map(part => part.trim()).filter(part => part.startsWith(prefix));
+    const parts = (request.headers.get("Cookie") ?? "").split(";").map(part => part.trim());
+    const scoped = `${cookieName(authority)}=`;
+    const legacy = !parts.some(part => part.startsWith(scoped));
+    const prefix = legacy ? `${legacyCookieName(authority)}=` : scoped;
+    const [match, duplicate] = parts.filter(part => part.startsWith(prefix));
     if (!match || duplicate) return;
     const token = match.slice(prefix.length);
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return;
@@ -300,7 +308,7 @@ export async function loadWebAccess(env: Readonly<NodeJS.ProcessEnv>, port: numb
     const session = cookies.get(key);
     if (!session || session.origin !== authority.origin) return;
     if (session.expires <= Date.now()) { revoke(key, session); return; }
-    return { key, session };
+    return { key, session, legacy, token };
   }
   function checkWrite(request: Request, token: Buffer): void {
     const provided = request.headers.get("X-OmO-Token") ?? "";
@@ -338,8 +346,15 @@ export async function loadWebAccess(env: Readonly<NodeJS.ProcessEnv>, port: numb
       const lifetime = form.remember ? REMEMBER_SECONDS : SESSION_SECONDS;
       const expires = now + lifetime * 1000;
       if (form.remember) store?.insert({ tokenHash, origin: authority.origin, expires });
-      cookies.set(tokenHash, { origin: authority.origin, expires, disconnects: new Set() });
+      cookies.set(tokenHash, { origin: authority.origin, expires, remembered: form.remember, disconnects: new Set() });
       return { status: 303, cookie: sessionCookie(authority, key, form.remember ? lifetime : undefined) } as const;
+    },
+    migrateCookie(request: Request, expected: URL): string | undefined {
+      const authority = requestAuthority(request, expected);
+      const found = findCookie(request, authority);
+      if (!found?.legacy) return;
+      const { expires, remembered } = found.session;
+      return sessionCookie(authority, found.token, remembered ? Math.floor((expires - Date.now()) / 1000) : undefined);
     },
     logout(request: Request, authority: URL, token: Buffer): string {
       checkWrite(request, token);
