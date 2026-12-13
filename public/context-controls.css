@@ -18,10 +18,10 @@
 .context-gauge > rect { fill: var(--usage-tone); }
 .context-gauge line { stroke: var(--ink); stroke-width: var(--focus); }
 .context-gauge line[hidden], .context-usage[data-tone="unknown"] .context-gauge,
-.context-legend:empty, .context-readings:empty { display: none; }
+.context-legend:empty { display: none; }
 .context-legend { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); }
 .context-legend > :first-child { flex-basis: 100%; }
-.context-compaction, .context-composition { border-block-start: var(--stroke) solid var(--line); }
+.context-compaction { border-block-start: var(--stroke) solid var(--line); }
 .context-controls summary {
   min-block-size: var(--touch);
   align-content: center;
@@ -30,17 +30,7 @@
 }
 .context-compaction-state { float: inline-end; margin-inline-start: var(--s2); }
 .context-controls .fold-body { padding: 0 0 var(--s2); }
-.context-readings { display: grid; gap: var(--s1); }
-.context-readings > div {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: var(--s1) var(--s2);
-  align-items: baseline;
-}
-.context-readings dt, .context-readings dd { overflow-wrap: anywhere; }
-.context-readings dd { font-size: var(--small); font-weight: 650; }
-.context-legend [data-context-tone]::before, .context-readings [data-context-tone] dt::before {
+.context-legend [data-context-tone]::before {
   content: "";
   display: inline-block;
   inline-size: var(--s2);

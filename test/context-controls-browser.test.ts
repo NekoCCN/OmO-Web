@@ -236,12 +236,12 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")(
         ["alpha", "reset"], ["alpha", "show"], ["alpha", "preview"], ["beta", "show"]]);
       await click(`${host} .context-compaction summary`);
       await browser.evaluate(`showOverview("alpha", "busy", 25, true, 800, true)`);
-      await wait(`${q(".context-readings")}.textContent.includes("2 KiB") && ${input}.value === "60"`);
+      await wait(`${q(".context-legend")}.textContent.includes("2 KiB") && ${input}.value === "60"`);
       await captureThemes("-collapsed");
       const paintedShares = () => browser.evaluate(`(() => {
         const gauge = document.querySelector(".context-usage .context-gauge");
         const parts = [...gauge.querySelectorAll("rect[data-context-tone]")];
-        return [document.querySelector(".context-composition").open,
+        return [Boolean(document.querySelector(".context-composition")),
           new Set(parts.map(part => getComputedStyle(part).fill)).size,
           ...parts.map(part => Math.round(1000 * part.getBoundingClientRect().width / gauge.clientWidth))];
       })()`);
@@ -251,22 +251,21 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")(
       expect(await paintedShares()).toEqual([false, 2, 200, 400]);
       expect(await browser.evaluate(`${q(".context-gauge line")}.getAttribute("x1")`)).toBe("60");
       await browser.evaluate(`showOverview("alpha", "busy", 25, false, 800, true)`);
-      await click(`${host} .context-composition summary`);
-      await wait(`${q(".context-composition")}.innerText.includes("2 KiB")`);
-      expect(await browser.evaluate(`${q(host)}.innerText`)).toMatch(/Context composition[\s\S]*System prompt\s*1 KiB[\s\S]*Tool results\s*4 · 2 KiB/);
+      expect(await browser.evaluate(`${q(host)}.innerText`)).not.toContain("Context composition");
+      expect(await browser.evaluate(`${q(".context-legend")}.innerText`)).toMatch(/System prompt\s*1 KiB[\s\S]*Tool results\s*2 KiB/);
       expect(await browser.evaluate(`document.querySelectorAll(".context-composition-bar rect").length`)).toBe(2);
       expect(await browser.evaluate(`[...document.querySelectorAll(".context-composition-bar rect")]
         .map(segment => Math.round(Number(segment.getAttribute("width"))))`)).toEqual([33, 67]);
       if (evidence) await Bun.write(`${evidence}/320-composition.png`, await browser.screenshot());
       expect(await browser.evaluate(`${q(host)}.innerText`)).not.toContain("800");
       toolBytes = 1024;
-      await click(`${host} .context-composition button`);
-      await wait(`${q(".context-readings")}.textContent.includes("4 · 1 KiB")`);
-      expect(await paintedShares()).toEqual([true, 2, 125, 125]);
+      await browser.evaluate(`showOverview("alpha", "ready", 25, false, 800, true)`);
+      await wait(`${q(".context-legend")}.textContent.includes("Tool results 1 KiB")`);
+      expect(await paintedShares()).toEqual([false, 2, 125, 125]);
       await browser.evaluate(`showOverview("beta", "busy", 25, false, 900, true)`);
-      await wait(`${q(host)}.innerText.includes("No context recorded for this branch yet.")`);
+      await wait(`${q(".context-legend")}.childElementCount === 0`);
       expect(await browser.evaluate(`${q(host)}.innerText`)).not.toContain("2 KiB");
-      expect(await paintedShares()).toEqual([true, 0]);
+      expect(await paintedShares()).toEqual([false, 0]);
       expect(await browser.evaluate(`${q(".context-gauge rect")}.getAttribute("width")`)).toBe("25");
       await browser.navigate(`${app.url.href}?locale=zh-CN`);
       await wait(`typeof showOverview === "function"`);
