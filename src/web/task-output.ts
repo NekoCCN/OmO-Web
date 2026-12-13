@@ -1,4 +1,5 @@
 import { button, el, list, object, str } from "./dom.ts";
+import { RequestError } from "./api.ts";
 import type { Wire } from "./dom.ts";
 import { tr } from "./locale.ts";
 import { prose } from "./markdown.ts";
@@ -119,6 +120,15 @@ export function createTaskOutput() {
         let displayedCursor: string | undefined;
         let displayedRows: readonly Wire[] = [];
         let pending: AbortController | undefined;
+        let timer: number | undefined;
+        function follow(cursor: string | undefined, delay: number) {
+          clearTimeout(timer);
+          timer = window.setTimeout(() => {
+            if (selected?.root !== root || !selected.visible()) return;
+            if (document.hidden || !navigator.onLine) return follow(cursor, 1500);
+            if (!pending) load(cursor, true);
+          }, delay);
+        }
         const refresh = button(tr("刷新输出", "Refresh output"), () => { if (!pending) load(); }, "button--quiet");
         const back = button(tr("上一页", "Previous"), () => { if (!pending && previous) load(previous); }, "button--quiet");
         const more = button(tr("下一页", "Next"), () => { if (!pending && next) load(next); }, "button--quiet");
@@ -136,11 +146,12 @@ export function createTaskOutput() {
           rows.hidden = true;
           displayedRows = [];
         };
-        function load(cursor?: string) {
+        function load(cursor?: string, automatic = false) {
+          clearTimeout(timer);
           const request = pending = new AbortController();
           root.removeAttribute("data-failed");
           status.classList.remove("notice", "error");
-          status.textContent = tr("读取中…", "Loading…");
+          if (!automatic) status.textContent = tr("读取中…", "Loading…");
           if (!structured && cursor !== displayedCursor) clearRows();
           next = previous = undefined;
           controls();
@@ -148,6 +159,7 @@ export function createTaskOutput() {
           const live = () => selected?.root === root && pending === request && !request.signal.aborted &&
             root.isConnected && selected.visible();
           const fail = (message = tr("无法读取任务输出。", "Could not read task output.")) => {
+            actions.hidden = false;
             const focus = document.activeElement;
             root.setAttribute("data-failed", "");
             status.classList.add("notice", "error");
@@ -176,7 +188,10 @@ export function createTaskOutput() {
           };
           void result().then(data => {
             if (!live()) return;
-            if (data.status === "stale") return fail(changed);
+            if (data.status === "stale") {
+              if (structured && cursor) follow(undefined, 1000);
+              return fail(changed);
+            }
             if (data.status === "ownership_changed" || data.status === "not_found") {
               if (selected) { selected.model = undefined; selected.setModel(); }
               return fail(ownership);
@@ -185,11 +200,13 @@ export function createTaskOutput() {
               return fail(tr("宿主不支持读取任务输出。", "The host does not support task output."));
             }
             const taskStatus = knownActivityState(str(data.taskStatus));
+            const active = data.taskStatus === "pending" || data.taskStatus === "running" || data.taskStatus === "paused";
             if (data.status === "ok" && data.source === "journal") {
               const content = list(data.messages).map(object);
               if (!taskStatus || !Array.isArray(data.messages) || content.length > 40 ||
                 !content.every(row => ["assistant", "user", "toolResult", "bashExecution"].includes(str(row.role)))) return fail();
               structured = true;
+              actions.hidden = true;
               if (!cursor) { entries = []; omitted = false; truncated = false; }
               omitted ||= data.filtered === true;
               truncated ||= data.truncated === true;
@@ -207,12 +224,15 @@ export function createTaskOutput() {
               ].filter(Boolean).join(" · ");
               rows.hidden = true;
               back.hidden = true;
-              more.textContent = tr("加载后续", "Load more");
-              more.setAttribute("aria-label", more.textContent);
-              next = transcriptCursor.test(str(data.next)) && data.next !== cursor ? str(data.next) : undefined;
-              transcript?.render(entries, "", new Map());
+              const tail = transcriptCursor.test(str(data.tail)) ? str(data.tail) : undefined;
+              const page = str(data.next);
+              if (transcriptCursor.test(page) && parseInt(page, 10) > (cursor ? parseInt(cursor, 10) : 0)) {
+                follow(page, 0);
+              } else if (active) follow(tail, 1500);
+              if (!cursor || content.length) transcript?.render(entries, "", new Map());
               return;
             }
+            actions.hidden = false;
             if (structured) {
               transcript?.reset();
               empty.remove();
@@ -264,6 +284,8 @@ export function createTaskOutput() {
             rows.hidden = !content.length;
             next = cursorPattern.test(str(data.next)) ? str(data.next) : undefined;
             previous = cursorPattern.test(str(data.previous)) ? str(data.previous) : undefined;
+            if (active && !previous) follow(undefined, 1500);
+            if (automatic) return;
             const focused = document.activeElement;
             const anchor = actions.contains(focused) ? (inTask ? heading : status)
               : focused === selected?.opener ? selected.opener : undefined;
@@ -274,11 +296,18 @@ export function createTaskOutput() {
                 firstRow.bottom > pane.bottom) {
               anchor.scrollIntoView({ block: "start", inline: "nearest", behavior: "instant" });
             }
-          }, () => { if (live()) fail(); }).finally(() => {
+          }, (error: unknown) => {
+            if (!live()) return;
+            if (automatic && (!(error instanceof RequestError) || error.status >= 500 || error.status === 429)) {
+              status.textContent = tr("连接中断，正在重试…", "Connection interrupted. Retrying…");
+              follow(cursor, 4000);
+            } else fail();
+          }).finally(() => {
             if (pending === request) { pending = undefined; controls(); }
           });
         }
         selected = { key, host, root, opener, setModel, visible, cancel: () => {
+          clearTimeout(timer);
           pending?.abort();
           transcript?.reset();
         },

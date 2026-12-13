@@ -41,6 +41,7 @@ export type ChildTranscriptPage = {
   readonly source: "journal";
   readonly messages: readonly WireObject[];
   readonly next?: string;
+  readonly tail?: string;
   readonly filtered: boolean;
   readonly truncated: boolean;
   readonly coverage: "full";
@@ -621,7 +622,7 @@ export async function readChildTranscriptPage(input: Input): Promise<ChildTransc
             }
           }
           if (scanLimitHit() && !found) { nextOffset = pendingOffset; break; }
-          if (!found) { nextOffset = snapshotSize; break; }
+          if (!found) { nextOffset = pendingOffset; break; }
           continue;
         }
         const chunk = await readAt(handle, pos, Math.min(READ_CHUNK, snapshotSize - pos));
@@ -723,7 +724,8 @@ export async function readChildTranscriptPage(input: Input): Promise<ChildTransc
       taskStatus,
       source: "journal" as const,
       messages,
-      ...(next === undefined ? {} : { next }),
+      // Unlike next, a tail is a checkpoint for a future append, never an immediate page.
+      ...(next === undefined ? { tail: `${nextOffset}.${sign(nextOffset, identity)}` } : { next }),
       filtered,
       truncated,
       coverage: "full" as const,

@@ -96,7 +96,7 @@ async function workbench(width: number, height: number, theme: string, check: (
   shellRosterEvent: (data: object, owner?: string) => void,
   setTaskStatuses: (states: Readonly<Record<string, string>>) => void,
 ) => Promise<void>, output?: (query: string) => Response | Promise<Response> | undefined, language = "en",
-  readBackground?: () => Promise<Response>) {
+  readBackground?: () => Promise<Response>, transcript?: (query: string) => Response) {
   const bundle = Bun.file(process.env.OMO_EXECUTION_UI_BUNDLE ?? "dist/app.js");
   if (!(await bundle.exists())) throw new Error("Run bun run build before the execution UI gate.");
   const requests: string[] = [];
@@ -148,10 +148,12 @@ async function workbench(width: number, height: number, theme: string, check: (
           return Response.json({ status: "ok", action: body.action, key: body.key, kind: cancelled ? "cancelled" : "queued" });
         }
         case `GET ${base}/native-runtime`: return Response.json({
+          childTranscript: Boolean(transcript),
           tasks: roster(), dag: { status: "ok", coverage: "native_window", limitReached: false, rows: [run] },
         });
         case `GET ${base}/native-runtime/dag/${runKey}`:
           return search === "?scope=current" ? Response.json(graph) : new Response(null, { status: 400 });
+        case `GET ${base}/native-runtime/task/${taskKey}/transcript`: return transcript?.(search) ?? new Response(null, { status: 404 });
         case `GET ${base}/native-runtime/task/${taskKey}/output`: return (await output?.(search)) ?? Response.json({
           status: "ok", taskStatus: "running", coverage: "full", next: search ? undefined : cursor,
           previous: search ? `0.${"e".repeat(64)}` : undefined,
@@ -644,6 +646,29 @@ browserTest("keyboard reaches the background tab in a short 390px inspector", as
     expect(await browser.evaluate("document.activeElement.id")).toBe("details-button");
   });
 }, 15_000);
+
+browserTest("expanded child journal follows pages and new rows without clicks or duplicate output", async () => {
+  const tail = `90.${"a".repeat(64)}`;
+  const queries: string[] = [];
+  await workbench(390, 844, "dark", async (browser, _, writes) => {
+    await clickInPane(browser, "#runtime-open-subagents");
+    await clickInPane(browser, ".task-run > summary");
+    await clickInPane(browser, ".task-output-open");
+    await wait(browser, text(".task-transcript", "live third"));
+    expect(await browser.evaluate(`Array.from(document.querySelectorAll('.task-transcript article p'), p => p.textContent)`))
+      .toEqual(["first", "second", "live third"]);
+    expect(await browser.evaluate(`document.querySelector('.task-output-actions').getClientRects().length`)).toBe(0);
+    await clickInPane(browser, ".task-output-open");
+    await wait(browser, `!document.querySelector('.task-output')`);
+    await browser.evaluate('new Promise(resolve => setTimeout(resolve, 1800))');
+    expect(queries).toEqual(["", `?cursor=${cursor}`, `?cursor=${tail}`]);
+    expect(writes).toEqual([]);
+  }, undefined, "en", undefined, query => {
+    queries.push(query);
+    return Response.json({ status: "ok", source: "journal", taskStatus: "running", next: query ? undefined : cursor,
+      tail: query ? tail : undefined, messages: [{ role: "assistant", content: !query ? "first" : query.endsWith(tail) ? "live third" : "second" }] });
+  });
+}, 12000);
 
 browserTest("Audit: journal entry motion is paint-only, reachable and stops under reduced motion", async () => {
   await workbench(390, 420, "dark", async (browser, requests, writes) => {

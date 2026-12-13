@@ -305,6 +305,21 @@ test("child journal scan bound stops skipped data from monopolizing one request"
   expect(found).toBe(true);
 });
 
+test("a signed tail follows newly completed rows without replaying the journal", async () => {
+  const root = await scratch("omo-cj-");
+  const { agentDir, cwd, journalPath } = await fixture(root);
+  const scope = { agentDir, cwd, parentSessionId: parent, taskId, taskStatus: "running", sign: sign("s1") };
+  const first = await readChildTranscriptPage(scope);
+  if (first.status !== "ok" || !first.tail) throw new Error("missing journal tail");
+  expect(first.next).toBeUndefined();
+  await appendFile(journalPath, JSON.stringify({ type: "message", message: { role: "assistant", content: "new reply" } }));
+  const partial = await readChildTranscriptPage({ ...scope, cursor: first.tail });
+  expect(partial).toMatchObject({ status: "ok", messages: [], tail: first.tail });
+  await appendFile(journalPath, "\n");
+  const last = await readChildTranscriptPage({ ...scope, cursor: first.tail });
+  expect(last).toMatchObject({ status: "ok", messages: [{ role: "assistant", content: "new reply" }] });
+});
+
 test("child journal never emits a no-progress cursor on an unfinished line", async () => {
   const root = await scratch("omo-cj-");
   const cwd = join(root, "workspace");
