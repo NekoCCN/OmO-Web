@@ -89,7 +89,7 @@ omo-web
 
 根据你从浏览器还是终端进入，有两种启用方式：
 
-- **OmO Web 自动复用与安装：** Web 每次启动都会检查 Native 配置目录（依次读取 `OMO_WEB_CLI_AGENT_DIR`、`OMO_CODING_AGENT_DIR`、`SENPI_CODING_AGENT_DIR`、`PI_CODING_AGENT_DIR`，或默认 `~/.omo/agent`）。若该目录已存在通过来源与清单校验的 `NekoCCN/extra-omo-extension` 检出，Web 直接复用且不覆盖 CLI 扩展筛选设置；若缺失，Web 仅尝试在约 22 秒启动预算内安装[固定版本 `ffc0bcc`](https://github.com/NekoCCN/extra-omo-extension/tree/ffc0bcceaae9945079583c72633a84a319129057)，不会自动安装新版 ACP 适配器。
+- **OmO Web 自动复用与安装：** Web 每次启动都会检查 Native 配置目录（依次读取 `OMO_WEB_CLI_AGENT_DIR`、`OMO_CODING_AGENT_DIR`、`SENPI_CODING_AGENT_DIR`、`PI_CODING_AGENT_DIR`，或默认 `~/.omo/agent`）。若该目录已存在通过来源与清单校验的 `NekoCCN/extra-omo-extension` 检出，Web 直接复用且不覆盖 CLI 扩展筛选设置；若缺失，Web 仅尝试在约 22 秒启动预算内安装[固定版本 `cc9331c`](https://github.com/NekoCCN/extra-omo-extension/tree/cc9331cdfb1e5aca9e4bf77cdf8b5219893cff1b)，不会自动安装新版 ACP 适配器。
 - **OmO CLI / TUI 独立安装：** 在终端执行以下命令，然后重启 OmO 或在空闲会话运行 `/reload`，即可加载 [`package.json`](https://github.com/NekoCCN/extra-omo-extension/blob/main/package.json) 里的全部 8 个扩展：
 
 ```sh
@@ -262,7 +262,7 @@ omo install git:github.com/NekoCCN/extra-omo-extension
 - **模型发现与 `acp_models` 工具：** TUI 中打开 `/acp-model` 会进入跨后端可搜索的「**模型列表**」；会话中模型也可在用户要求时调用只读工具 `acp_models`（`runs: "brain"`）。列表仅包含适配器在预检中实际通告的模型，不会加入主会话模型选择器。
 - **免费预检与确认后实跑：** `list`、`models`、`acp_models` 与默认 `health` 不发送任何模型请求；只有显式确认验证（RPC/CLI 同时传 `verify: true` 与 `confirm: true`，或在 Web/TUI 弹窗确认）才会发送一次真实请求，可能产生费用或额度消耗。
 - **manifest 修改需重启生效：** 保存配置后回执标记 `scope: "next_staged_runtime"` 与 `restartRequired: true`，需重启 staged OmO 运行时才对后续任务生效，运行中的会话与任务保持启动时配置。
-- **预设与 staged 运行时准备：** Extra 内置 Qoder CLI、Qoder CLI CN 与终端版 CodeBuddy Code 预设（不含 WorkBuddy 桌面端；直接外部角色不要配置 `prompt`）。要真正派发 ACP 任务，需按 [Extra 与 ACP 指南](docs/extra-omo-extension.md) 准备兼容运行时与 `OMO_EXTERNAL_SUBAGENTS_MANIFEST`。默认固定版本 `ffc0bcc` 自身仍只针对 Native `5.1.99` 构建外部 ACP 环境，且 Web 不会自动安装新版适配器；在 Native `5.1.108` 上，管理界面可直接使用，外部 ACP 派发则需使用已更新并匹配 `5.1.108` 的适配器重新准备运行环境。若默认配置目录 `~/.omo/agent` 下存在匹配且通过校验的 TUI ACP 运行时，Web 会自动尝试复用；也可在 `omo-web tui` -> **「Native 运行时」** 选择启动器与清单，或在 `omo-web serve` 设置 `OMO_WEB_BIN` / `OMO_WEB_NATIVE_SCRIPT`。
+- **预设与 staged 运行时准备：** Extra 内置 Qoder CLI、Qoder CLI CN 与终端版 CodeBuddy Code 预设（不含 WorkBuddy 桌面端；直接外部角色不要配置 `prompt`）。要真正派发 ACP 任务，需按 [Extra 与 ACP 指南](docs/extra-omo-extension.md) 准备兼容运行时与 `OMO_EXTERNAL_SUBAGENTS_MANIFEST`。固定版本 `cc9331c` 适配 Native `5.1.108`。外部 ACP 派发仍需单独准备运行环境与清单。若默认配置目录 `~/.omo/agent` 下存在匹配且通过校验的 TUI ACP 运行时，Web 会自动尝试复用；也可在 `omo-web tui` -> **「Native 运行时」** 选择启动器与清单，或在 `omo-web serve` 设置 `OMO_WEB_BIN` / `OMO_WEB_NATIVE_SCRIPT`。
 
 ### 无头命令行（`omo-ext`）与原生 RPC
 
@@ -347,7 +347,7 @@ Linux 使用 `systemd --user`，Windows 使用当前用户的任务计划程序�
 
 | 平台 | 目标基线与已记录实测证据 |
 | --- | --- |
-| **Native 目标** | 当前 OmO Native 适配目标为 **5.1.108**（Senpi `2026.12.12`）。Web 首次缺包自动安装仍固定在 `ffc0bcc`（其本身仅面向 `5.1.99` 构建外部 ACP，且不会自动安装新版适配器）。详情与 `bwrap` 联调复现命令见 [Extra 与 ACP 指南](docs/extra-omo-extension.md)。 |
+| **Native 目标** | 当前 OmO Native 适配目标为 **5.1.108**（Senpi `2026.12.12`）。Web 首次缺包自动安装固定到 `cc9331c`，支持为 `5.1.108` 构建 ACP 运行环境。详情与 `bwrap` 联调复现命令见 [Extra 与 ACP 指南](docs/extra-omo-extension.md)。 |
 | **Linux** | 交互式启动器、会话接力、**CLI 实时**与**跟随 CLI**、`systemd --user`、日志批量清理到 `.omo-web-trash/` 与 GenUI。已在 Native `5.1.108` / Senpi `2026.12.12` 上确认通过实时上下文组成采样、普通原生任务路由、Extra 管理操作，以及配合新版适配器的「普通任务 -> ACP -> 普通任务」混合 DAG 联调（使用本地模拟后端，不代表厂商账号已验证）。 |
 | **Windows 11 x64** | 在基线 `0.1.41`（`a654bbe`）与 OmO Native `5.1.99` / Senpi `2026.12.5` 上完成端到端验收：npm 启动器、无弹窗任务计划程序后台服务、首次会话、流式回复、重启恢复与 CLI 交接；Chrome 扩展回归 **163 项通过**，覆盖会话管理与总览、目录浏览、附件与下载、运行详情、子代理、DAG、GenUI 及桌面/手机布局。见 [Windows 实机验收](docs/windows-acceptance.md)。 |
 | **Extra 历史实测基线** | 早期 TUI 扩展（`agent-detail-style`、`sidebar-density`、`subagent-model`、`auto-compact`、`planning-guide`、`herdr-status`）于 OmO Native `5.1.81` / Senpi `2026.11.19-5` 验证；`/prompts`、ACP overlay 构建、Web Extra 管理面板、上下文采样与 Task/DAG 于隔离的 Native `5.1.99` / Senpi `2026.12.5` 与本地测试后端验证。 |

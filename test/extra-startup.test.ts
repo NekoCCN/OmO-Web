@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { projectCommands } from "../src/commands.ts";
 import { prepareExtraStartup } from "../src/extra-startup.ts";
 
-const source = "git:github.com/NekoCCN/extra-omo-extension@ffc0bcceaae9945079583c72633a84a319129057";
+const source = "git:github.com/NekoCCN/extra-omo-extension@cc9331cdfb1e5aca9e4bf77cdf8b5219893cff1b";
 const repoParts = ["git", "github.com", "NekoCCN", "extra-omo-extension"];
 const modules = ["acpagent", "agent-detail-style", "auto-compact", "herdr-status", "planning-guide", "prompts", "sidebar-density", "subagent-model"];
 const entries = modules.map(name => `extensions/${name}/index.js`);
