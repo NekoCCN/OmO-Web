@@ -687,11 +687,11 @@ button.workspace-entry { color: var(--accent); }
   background: var(--inset);
 }
 .metric-tile[data-tone="context"] { background: var(--accent-tint); }
-.metric-tile[data-tone="cache"] { background: var(--success-tint); }
+.metric-tile:is([data-tone="cache"], [data-tone="cumulative"]) { background: var(--success-tint); }
 .metric-tile dt { font-size: var(--caption); color: var(--muted); font-weight: 600; line-height: 1.25; }
 .metric-tile dd { font-size: var(--h3); font-weight: 700; letter-spacing: -.025em; line-height: 1.2; }
 .metric-tile[data-tone="context"] dd:not(.metric-unreported) { color: var(--accent); }
-.metric-tile[data-tone="cache"] dd:not(.metric-unreported) { color: var(--success); }
+.metric-tile:is([data-tone="cache"], [data-tone="cumulative"]) dd:not(.metric-unreported) { color: var(--success); }
 .metric-tile dd.metric-unreported { color: var(--muted); font-weight: 400; }
 .metric-breakdown > .fold-body { padding: var(--s2); border-block-start: var(--stroke) solid var(--line); }
 .metric-group { gap: var(--s1); min-inline-size: 0; }
@@ -1988,7 +1988,7 @@ button.workspace-entry { color: var(--accent); }
   background: color-mix(in oklab, var(--inset) 45%, var(--surface));
   box-shadow: inset 0 0 0 var(--stroke) var(--material-line);
 }
-.metric-tile[data-tone="cache"] { --gauge-ink: var(--success); }
+.metric-tile:is([data-tone="cache"], [data-tone="cumulative"]) { --gauge-ink: var(--success); }
 .metric-gauge {
   display: block;
   inline-size: 100%;

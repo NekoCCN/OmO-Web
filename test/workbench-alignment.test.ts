@@ -40,7 +40,7 @@ async function workbench(width: number, height: number, run: (browser: Bun.WebVi
           effectivePermissionPreset: running ? "full-access" : "ask",
           model: { provider: "fixture", id: "review", reasoning: true }, thinkingLevel: "high",
           contextUsage: { percent: ledger ? 27.109 : 27.094 },
-          ...(!ledger && { usageTotals: { latestCacheHitRate: 64, input: 36, cacheRead: 64, cacheWrite: 0 } }) },
+          ...(!ledger && { usageTotals: { latestCacheHitRate: 64, input: 36, cacheRead: 60, cacheWrite: 4 } }) },
         messages: ledger ? ledgerMessages : [{ role: "user", content: "做一次检查。" }, { role: "assistant", content: "检查完成。" }],
       }),
       [`/api/sessions/${session.id}/options`]: Response.json({ levels: ["off", "low", "high"], commands: [
@@ -621,13 +621,13 @@ browserTest("overview distinguishes measured zero from missing data and disclose
       };
     })()`);
     const overview = {
-      tiles: { cache: "64%", tools: "—", cost: "US$0.00" },
+      tiles: { cache: "64%", cumulative: "60%", tools: "—", cost: "US$0.00" },
       context: ["27.11%", "34,700 / 128,000 token"], contextCopies: 1, missing: expect.stringContaining("尚无数据"),
     };
     expect(await read()).toEqual({ ...overview, telemetry: null });
     await browser.evaluate(`document.querySelector(".metric-breakdown summary").focus()`);
     await browser.press("Enter");
-    expect(await read()).toEqual({ ...overview, telemetry: "64%" });
+    expect(await read()).toEqual({ ...overview, telemetry: "60%" });
     expect(await browser.evaluate(`document.activeElement.matches(".metric-breakdown[open] summary:focus-visible")`)).toBe(true);
     await browser.press("Enter");
     expect(await read()).toEqual({ ...overview, telemetry: null });

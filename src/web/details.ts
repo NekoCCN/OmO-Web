@@ -329,8 +329,9 @@ function activity(data: Wire, state: Wire, speed?: GenerationSpeed): HTMLElement
   const toolCalls = format(stats.toolCalls);
   const costText = cost === undefined ? "" : dollars.format(cost);
   const highlights = el("dl", "metric-highlights numerical");
-  for (const [tone, label, value] of [
-    ["cache", tr("最新缓存命中率", "Latest cache hit rate"), cacheText],
+  for (const [tone, label, value, fraction] of [
+    ["cache", tr("最新缓存命中率", "Latest cache hit rate"), cacheText, latest],
+    ["cumulative", tr("累计缓存命中率", "Cumulative cache hit rate"), formatRate(cumulative), cumulative],
     ["tools", tr("工具调用", "Tool calls"), toolCalls],
     ["cost", tr("估算费用", "Estimated cost"), costText],
   ] as const) {
@@ -340,7 +341,6 @@ function activity(data: Wire, state: Wire, speed?: GenerationSpeed): HTMLElement
     tile.dataset.metricValue = value;
     const reading = el("dd", value ? "" : "metric-unreported", value);
     if (!value) appendUnreported(reading);
-    const fraction = tone === "cache" ? latest : undefined;
     if (fraction !== undefined) {
       const marker = el("meter", "metric-gauge");
       marker.value = Math.min(fraction, 1);
