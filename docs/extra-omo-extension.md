@@ -28,7 +28,7 @@ OmO Web 把 Extra OmO Extension 的管理能力直接放到工作台对应位置
 **运行详情 → 概览 → 上下文组成**由 Web 的 Native 桥接直接读取最近一次活跃回合的 Native `context` 事件（`source === "agent"`），在受支持的 Native 启动下**不依赖 Extra 包是否安装**。
 
 - **度量单位**：展示条数（以及可用工具数）和 **UTF-8 文本体积**（`B` / `KiB`），**不是**分项 token 归因，也不是发往服务商的最终请求体大小。
-- **已知边界**：在实测 Native `5.1.99` 中，内置上下文缩减钩子可能先把分支摘要和压缩摘要归一化为 `user` 消息再交给扩展事件，因此对应文本会计入「用户消息」，无法单独识别的摘要行会被省略而不是显示为 0。系统提示体积来自 `getSystemPrompt()`；图片、工具调用参数、思考链、工具 schema、元数据和模型服务商追加的工具声明均不计入。
+- **已知边界**：在实测 Native `5.1.108` 中，内置上下文缩减钩子可能先把分支摘要和压缩摘要归一化为 `user` 消息再交给扩展事件，因此对应文本会计入「用户消息」，无法单独识别的摘要行会被省略而不是显示为 0。系统提示体积来自 `getSystemPrompt()`；图片、工具调用参数、思考链、工具 schema、元数据和模型服务商追加的工具声明均不计入。
 - **重置时机**：在会话启动／关闭、切换分支以及压缩被接受后自动清空，等待新回合重新采样。
 
 ## 一方能力、Extra 与仅限终端对照
@@ -66,4 +66,14 @@ OmO Web 把 Extra OmO Extension 的管理能力直接放到工作台对应位置
 
 看到结果未确认时，先重新读取配置或运行记录，**不要直接重复提交**。如果当前配置里存在另一个实现也在管理会话模式，Web 不会猜测用哪一个；提示词库和压缩设置仍可单独使用。
 
-本页接口以 [Extra OmO Extension `ffc0bcc`](https://github.com/NekoCCN/extra-omo-extension/tree/ffc0bcceaae9945079583c72633a84a319129057) 为准。管理、活跃上下文采样与 Task/DAG 在隔离的 Native `5.1.99` / Senpi `2026.12.5` 上验证，ACP 使用本地测试后端，不代表任一厂商账号已验证。
+Web 首次安装仍固定到 [Extra `ffc0bcc`](https://github.com/NekoCCN/extra-omo-extension/tree/ffc0bcceaae9945079583c72633a84a319129057)。在 Linux 上，Native `5.1.108` / Senpi `2026.12.12` 已通过管理操作、活跃上下文采样和普通任务路由测试。
+
+**外部 ACP 派发需要单独匹配版本。** `ffc0bcc` 的 ACP 适配器只接受 Native `5.1.99` 的任务插件。升级到 `5.1.108` 后，请使用匹配该版本的适配器重新准备运行环境。能打开管理页不代表已能派发外部任务。
+
+在 `5.1.108` 上，配套适配器已通过「普通任务 → ACP → 普通任务」混合 DAG 联调。测试使用本地模拟后端，不验证厂商账号。复现时，将 `NATIVE` 指向已安装的 `omo-ai` 包目录，`EXTRA` 指向已安装依赖的配套 Extra 源码根目录，两者均用绝对路径。在有 `bwrap` 的 Linux 上，从 Web 仓库根目录运行：
+
+```sh
+bun ./test/web-context-native-live.mjs "$NATIVE"
+bun ./test/web-extra-management-live.mjs "$NATIVE" "$EXTRA" overlay socket
+bun ./test/web-acp-native-live.mjs "$NATIVE" "$EXTRA" socket mixed
+```

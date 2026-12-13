@@ -17,7 +17,8 @@ const project = scenario === "project" || scenario === "project-duplicate";
 const configuredPackage = scenario === "overlay" || scenario === "overlay-no-shim";
 const useOverlay = scenario === "overlay" || project;
 const duplicate = scenario === "duplicate" || scenario === "project-duplicate" || scenario === "overlay-no-shim";
-assert.equal(JSON.parse(await readFile(join(native, "package.json"), "utf8")).version, "5.1.99");
+const { version } = JSON.parse(await readFile(join(native, "package.json"), "utf8"));
+assert.equal(version, "5.1.108");
 const management = fileURLToPath(new URL("../native/web-extra-management.mjs", import.meta.url));
 const overlay = fileURLToPath(new URL("../native/extra-planning-overlay/extensions/planning-guide/index.js", import.meta.url));
 const fixture = fileURLToPath(new URL("./web-extra-management-policy-fixture.mjs", import.meta.url));
@@ -212,7 +213,7 @@ try {
     ["ordinary", "overlay", "project"].includes(scenario) ? ["bot", "standard", "bot", "omo"] : []);
   assert(!entries.some(row => row.type === "compaction" || row.type === "message"));
   assert.deepEqual(parentEvents, []);
-  console.log(`Native 5.1.99 ${transport}/${scenario}: structured Extra parity and live session policy; no model turns, Extra command receipts, or compaction.`);
+  console.log(`Native ${version} ${transport}/${scenario}: structured Extra parity and live session policy; no model turns, Extra command receipts, or compaction.`);
 } finally {
   try { await engine?.stop(); }
   finally { await rm(root, { recursive: true, force: true }); }

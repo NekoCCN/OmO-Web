@@ -14,7 +14,8 @@ assert(native && extra && isAbsolute(native) && isAbsolute(extra),
 assert(["socket", "stdio"].includes(transport));
 assert(["mixed", "ordinary"].includes(scenario));
 assert(!baselineOverlay || isAbsolute(baselineOverlay));
-assert.equal(JSON.parse(await readFile(join(native, "package.json"), "utf8")).version, "5.1.99");
+const { version } = JSON.parse(await readFile(join(native, "package.json"), "utf8"));
+assert.equal(version, "5.1.108");
 const extension = fileURLToPath(new URL("../native/web-acp.mjs", import.meta.url));
 const localModel = fileURLToPath(new URL("./web-acp-native-local-model.mjs", import.meta.url));
 const { stageOverlay } = await import(pathToFileURL(join(extra, "extensions/external-subagents/stage.js")).href);
@@ -166,7 +167,7 @@ export async function open({ modelOverride }) {
     await assertCompleted(value.runs[0].runId, 2);
     await request("close_session", { sessionId: session.sessionId });
     assert.deepEqual(parentInputs, []);
-    console.log(`Native 5.1.99 ${transport} stock/no-manifest: ordinary category inherited fixture/native-one; custom agent executed exact fixture/native-two; category and builtin pin refused.`);
+    console.log(`Native ${version} ${transport} stock/no-manifest: ordinary category inherited fixture/native-one; custom agent executed exact fixture/native-two; category and builtin pin refused.`);
     return;
   }
   assert.deepEqual(backends.result?.agents?.map(row => [row.role, row.enabled, row.registered]),
@@ -260,7 +261,7 @@ export async function open({ modelOverride }) {
     row.type === "message" && ["user", "assistant"].includes(row.message?.role));
   assert.deepEqual(turns, []);
   assert.deepEqual(parentInputs, []);
-  console.log(`Native 5.1.99 ${transport}: mixed ordinary→ACP→ordinary DAG executed fixture/native-one→${model}→fixture/native-two; persisted settings, refused pending routes, and preserved 5 exact ACP-only invocations; no parent turn.`);
+  console.log(`Native ${version} ${transport}: mixed ordinary→ACP→ordinary DAG executed fixture/native-one→${model}→fixture/native-two; persisted settings, refused pending routes, and preserved 5 exact ACP-only invocations; no parent turn.`);
 }
 
 try {

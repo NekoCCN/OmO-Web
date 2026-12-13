@@ -9,7 +9,8 @@ import { projectWebExtraReply, webExtraRequest } from "../src/web-extra-manageme
 
 const [native] = process.argv.slice(2);
 assert(isAbsolute(native ?? ""), "Pass the installed omo-ai package directory");
-assert.equal(JSON.parse(await readFile(join(native, "package.json"), "utf8")).version, "5.1.99");
+const { version } = JSON.parse(await readFile(join(native, "package.json"), "utf8"));
+assert.equal(version, "5.1.108");
 const cache = join(homedir(), ".cache");
 await mkdir(cache, { recursive: true });
 const root = await mkdtemp(join(cache, "ow-context-"));
@@ -111,7 +112,7 @@ try {
   assert.deepEqual(await read(reopened), neverObserved);
   const log = await readFile(journal, "utf8");
   assert(!log.includes('"textBytes"') && !log.includes('"capturedAt"'));
-  console.log("Native 5.1.99: real agent events, in-flight RPCs, tool result and summaries, inactive context excluded; projection, other session and branch reset proved.");
+  console.log(`Native ${version}: real agent events, in-flight RPCs, tool result and summaries, inactive context excluded; projection, other session and branch reset proved.`);
 } finally {
   try { await engine?.stop(); }
   finally { await rm(root, { recursive: true, force: true }); }
