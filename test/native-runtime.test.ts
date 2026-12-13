@@ -4,8 +4,27 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { projectTasks } from "../src/native-runtime-projection.ts";
 import { projectTaskOutput, rememberTaskOutput, taskOutputPage, TASK_OUTPUT_PAGE_BYTES } from "../src/native-runtime-task-output.ts";
 import { startApp } from "../src/server.ts";
+
+test("task projection shows the aesthetic reviewer without exposing unknown agent names", () => {
+  const at = "2026-12-13T00:00:00.000Z";
+  const tasks = ["image-aesthetic-reviewer", "private-fixture"].map(agent_type => ({
+    agent_type, status: "completed", created_at: at, updated_at: at,
+  }));
+  const view = projectTasks({ parent_session_id: "parent", tasks }, { sessionId: "parent", taskKey: id => id });
+  expect(view.status === "ok" && view.rows.map(row => row.agent)).toEqual(["image-aesthetic-reviewer", undefined]);
+});
+
+test("task projection keeps the merged deep category and historical split routes", () => {
+  const at = "2026-12-12T00:00:00.000Z";
+  const tasks = ["deep", "deep-low", "deep-high"].map(category => ({
+    category, status: "completed", created_at: at, updated_at: at,
+  }));
+  const view = projectTasks({ parent_session_id: "parent", tasks }, { sessionId: "parent", taskKey: id => id });
+  expect(view.status === "ok" && view.rows.map(row => row.category)).toEqual(["deep", "deep-low", "deep-high"]);
+});
 
 const owned = { status: "ownership_changed" };
 const unavailable = (reason: string) => ({ status: "unavailable", reason });
@@ -701,7 +720,7 @@ realRuntime("reads two real Web bindings and seeded DAG/task records through iso
     });
     const boot = z.object({ engine: z.object({ online: z.boolean(), version: z.string() }) })
       .parse(await (await fetch(new URL("/api/bootstrap", app.url))).json());
-    expect(boot.engine).toEqual({ online: true, version: "2026.11.23" });
+    expect(boot.engine).toEqual({ online: true, version: "2026.12.12" });
     const a = await create(app, cwd);
     const b = await create(app, cwd);
     expect(a.pathname).not.toBe(b.pathname);
@@ -787,7 +806,7 @@ realRuntime("reads two real Web bindings and seeded DAG/task records through iso
     const cross = new URL(`${b.pathname}/dag/${key}?scope=history`, b);
     expect(await (await fetch(cross)).json()).toEqual({ status: "not_found" });
     expect(await Promise.all([readFile(taskPath, "utf8"), readFile(dagPath, "utf8")])).toEqual([taskRecord, dagRecord]);
-    console.log("Native runtime HTTP verified: Senpi 2026.11.23, two private stdio bindings, seeded read-only topology");
+    console.log(`Native runtime HTTP verified: Senpi ${boot.engine.version}, two private stdio bindings, seeded read-only topology`);
   } finally {
     try { await app?.stop(); } finally { await rm(root, { recursive: true, force: true }); }
   }

@@ -35,8 +35,12 @@ export const effectiveModel = z.object({
 const optionalTime = timestamp.optional().catch(undefined);
 
 // Routing metadata is restricted to known roles and the two Native modes.
-const agent = z.enum(["explore", "librarian", "delivery-worker", "technical-writing", "quick-scan"]);
-const category = z.enum(["quick", "deep-low", "deep-high", "writing", "visual-engineering",
+const agent = z.enum([
+  "explore", "librarian", "image-aesthetic-reviewer",
+  // Historical recordings can still contain retired roles.
+  "delivery-worker", "technical-writing", "quick-scan",
+]);
+const category = z.enum(["quick", "deep", "deep-low", "deep-high", "writing", "visual-engineering",
   "unspecified-low", "unspecified-high", "architect", "artistry", "ultrabrain"]);
 const executionMode = z.enum(["in-process", "process"]);
 const taskId = z.string().regex(/^st_[0-9a-f]{8}$/u).brand<"NativeTaskId">().optional().catch(undefined);
