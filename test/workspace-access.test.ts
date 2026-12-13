@@ -23,18 +23,21 @@ async function launch(separateEngineRoot = false) {
   await Promise.all([mkdir(child, { recursive: true }), mkdir(outside), mkdir(join(profile, "sessions"), { recursive: true })]);
   const engineRoot = separateEngineRoot ? join(base, "engine working dir") : root;
   if (separateEngineRoot) await mkdir(engineRoot);
-  async function start() {
+  async function start(beforeBootstrap?: () => Promise<void>) {
+    const prepared: string[] = [];
     const app = await startApp({ dataDir: join(base, "data"), workspaces: separateEngineRoot ? [engineRoot, root] : [root],
+      async prepareEngine(cwd) { prepared.push(cwd); return { paths: [] }; },
       engineCommand: [process.execPath, fixture], port: 0, cliAgentDir: profile });
     cleanups.push(() => app.stop());
     const get = (route: string) => fetch(new URL(`/api/${route}`, app.url));
+    await beforeBootstrap?.();
     const bootstrap = await (await get("bootstrap")).json();
     const post = (route: string, body: unknown, extra: Record<string, string> = {}) =>
       fetch(new URL(`/api/${route}`, app.url), {
         method: "POST", body: JSON.stringify(body),
         headers: { Origin: app.url.origin, "Content-Type": "application/json", "X-OmO-Token": bootstrap.token, ...extra },
       });
-    return { app, bootstrap, get, post };
+    return { app, bootstrap, get, post, prepared };
   }
   return { base, root, child, outside, profile, engineRoot, start, ...await start() };
 }
@@ -451,12 +454,42 @@ test("removing a closed, unpinned workspace leaves its saved conversation intact
   expect(await (await restarted.get("sessions")).json()).toMatchObject({ sessions: [{ id: session.id, active: false }] });
 });
 
-test("explicitly removing a configured workspace survives service restart", async () => {
+test("bootstrap connects with only an alternate workspace restored", async () => {
+  const { app, post, root, outside, start } = await launch();
+  const { confirmation } = await (await post("workspaces/prepare", { path: outside })).json();
+  expect((await post("workspaces/confirm", { confirmation, allow: true })).status).toBe(200);
+  expect((await post("workspaces/remove", { path: root })).status).toBe(200);
+  await app.stop();
+  const restarted = await start();
+  expect(restarted.bootstrap.workspaces).toEqual([outside]);
+  expect(restarted.prepared).toEqual([root]);
+  expect(restarted.bootstrap.engine.online).toBe(true);
+  expect((await restarted.post("sessions", { cwd: root })).status).toBe(403);
+  expect((await restarted.post("sessions", { cwd: outside })).status).toBe(201);
+});
+
+test("bootstrap refuses a same-path replacement of the hidden engine directory", async () => {
+  const { app, post, base, root, engineRoot, start } = await launch(true);
+  expect((await post("workspaces/remove", { path: engineRoot })).status).toBe(200);
+  await app.stop();
+  const restarted = await start(async () => {
+    await rename(engineRoot, join(base, "original host"));
+    await mkdir(engineRoot);
+  });
+  expect(restarted.bootstrap.workspaces).toEqual([root]);
+  expect(restarted.bootstrap.engine.online).toBe(false);
+  expect((await restarted.post("sessions", { cwd: root })).status).toBe(403);
+});
+
+test("bootstrap connects after removal of the last workspace without restoring access", async () => {
   const { app, post, root, outside, start } = await launch();
   expect((await post("workspaces/remove", { path: root })).status).toBe(200);
   await app.stop();
   const restarted = await start();
   expect(restarted.bootstrap.workspaces).toEqual([]);
+  expect(restarted.prepared).toEqual([root]);
+  expect(restarted.bootstrap.engine.online).toBe(true);
+  expect((await restarted.post("workspaces/browse", { path: root })).status).toBe(403);
   const other = await (await restarted.post("workspaces/prepare", { path: outside })).json();
   expect((await restarted.post("workspaces/confirm", { confirmation: other.confirmation, allow: true })).status).toBe(200);
   expect((await restarted.post("sessions", { cwd: outside })).status).toBe(201);

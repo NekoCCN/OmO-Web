@@ -483,7 +483,11 @@ export async function startApp(settings: AppSettings) {
             ? { "Content-Security-Policy": `${headers["Content-Security-Policy"]}; frame-src 'self'` } : {};
           return new Response(file, { headers: { ...headers, ...csp, "Content-Type": file.type } });
         }
-        if (pathname === "/api/bootstrap") {          try { if (await workspaces.exact(root) !== undefined) await engine.probe(); } catch (error) {
+        if (pathname === "/api/bootstrap") {
+          try {
+            await workspaces.verifyEngineDirectory(root);
+            await engine.probe();
+          } catch (error) {
             if (!(error instanceof WebError)) throw error;
           }
           return json({ token: secret, engine: browserEngineStatus(engine.status), workspaces: await workspaces.paths(), sessions: await sessions.scopedList(),
