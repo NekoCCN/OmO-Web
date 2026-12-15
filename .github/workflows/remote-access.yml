@@ -55,6 +55,17 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run check
       - run: bun run build
+      - name: Select and smoke-test Chrome Stable for Bun WebView
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # The runner also ships a standalone Chromium snapshot, which the tests otherwise pick first.
+          chrome=$(command -v google-chrome-stable)
+          "$chrome" --version
+          profile=$(mktemp -d)
+          trap 'rm -rf "$profile"' EXIT
+          timeout 30s "$chrome" --headless --user-data-dir="$profile" --dump-dom about:blank | grep '<body>'
+          echo "BUN_CHROME_PATH=$chrome" >> "$GITHUB_ENV"
       - name: Test direct HTTPS, password handling and launcher
         shell: pwsh
         run: |
