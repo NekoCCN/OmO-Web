@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
+import { networkInterfaces } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z, ZodError } from "zod";
@@ -20,13 +21,14 @@ import { treeCursor } from "./session-entry-pages.ts";
 import { overviewId, SessionOverview } from "./session-overview.ts";
 import { Sessions } from "./sessions.ts";
 import { startSendFile } from "./send-file.ts";
+import { LinkService, linkRegistrationSchema, linkRequestSchema, linkStreamRequestSchema, parseLinkOrigins, LINK_REQUEST_ENVELOPE_BYTES, LINK_RESPONSE_ENVELOPE_BYTES, LINK_STREAM_SEND_BYTES } from "./send-link.ts";
 import { TerminalSessions } from "./terminal-sessions.ts";
 import { terminalInput } from "./terminal-view.ts";
 import type { TerminalTranscript } from "./terminal-view.ts";
 import { TRANSCRIPT_PAGE_BYTES } from "./transcript-pages.ts";
 import { headers, loadWebAccess, WebAccessConfigError } from "./web-access.ts";
 import { webAsset } from "./web-assets.ts";
-import { loginPage } from "./web-login.ts";
+import { linkPagePath, linkReturn, loginPage } from "./web-login.ts";
 import { MAX_WORKSPACE_UPLOAD_BYTES, WorkspaceAccess, workspacePlatform } from "./workspace-access.ts";
 import { sameDirectoryIdentity } from "./cli-history-identity.ts";
 import { downloadWorkspaceFile } from "./workspace-download.ts";
@@ -59,6 +61,13 @@ const MAX_HISTORY_DELETE_IDS = 32;
 const MAX_HISTORY_DELETE_BYTES = 16 * 1024;
 const SSE_PREFIX = "event: omo\ndata: ";
 const SSE_SUFFIX = "\n\n";
+const LINK_VIEWER_CSP = "default-src 'none'; script-src 'self' 'unsafe-inline' blob: data:; style-src 'self' 'unsafe-inline' blob: data:; img-src 'self' data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'self' blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+const linkViewerHeaders = {
+  "Cache-Control": "no-store", "Content-Security-Policy": LINK_VIEWER_CSP,
+  "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "SAMEORIGIN",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+} as const;
+const linkViewerShell = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>OmO Web link viewer</title></head><body><main id=\"link-viewer\" data-omo-link-viewer=\"1\"></main></body></html>";
 const LIVE_TRANSCRIPT_EVENTS = new Set([
   "message_start", "message_update", "message_end",
   "tool_execution_start", "tool_execution_update", "tool_execution_end",
@@ -246,19 +255,26 @@ export async function startApp(settings: AppSettings) {
     OMO_WEB_ACP_ROUTES_MODULE: _routesModule, OMO_WEB_ACP_CUSTODY: _custody,
     OMO_WEB_EXTRA_PROMPTS_MODULE: _promptsModule, OMO_WEB_EXTRA_PLANNING_MODULE: _planningModule,
     OMO_WEB_EXTRA_COMPACT_MODULE: _compactModule, ...engineEnv } = settings.nativeEnv ?? process.env;
+  const linkOrigins = access.protected ? parseLinkOrigins(settings.webEnv?.OMO_WEB_LINK_ORIGINS) : [];
+  const linksEnabled = access.protected && linkOrigins.length > 0;
+  const linkService = linksEnabled ? new LinkService(linkOrigins) : undefined;
   let extensionPath: string | undefined;
   let attachmentQuota: number | undefined;
-  if (settings.sendFile) {
-    const raw = settings.webEnv?.OMO_WEB_ATTACHMENT_QUOTA_BYTES;
-    if (raw !== undefined) {
-      const bytes = Number(raw);
-      if (!/^[0-9]+$/u.test(raw) || bytes < 1 || !Number.isSafeInteger(bytes)) {
-        throw new WebAccessConfigError("OMO_WEB_ATTACHMENT_QUOTA_BYTES", "Expected a positive whole number of bytes, or leave it unset.");
+  if (settings.sendFile || linksEnabled) {
+    if (settings.sendFile) {
+      const raw = settings.webEnv?.OMO_WEB_ATTACHMENT_QUOTA_BYTES;
+      if (raw !== undefined) {
+        const bytes = Number(raw);
+        if (!/^[0-9]+$/u.test(raw) || bytes < 1 || !Number.isSafeInteger(bytes)) {
+          throw new WebAccessConfigError("OMO_WEB_ATTACHMENT_QUOTA_BYTES", "Expected a positive whole number of bytes, or leave it unset.");
+        }
+        attachmentQuota = bytes;
       }
-      attachmentQuota = bytes;
     }
     const extension = new URL("../native/web-send-file.mjs", import.meta.url);
-    if (!(await Bun.file(extension).exists())) throw new WebError(500, "missing_extension", "缺少文件发送扩展。");
+    if (!(await Bun.file(extension).exists())) {
+      throw new WebError(500, "missing_extension", settings.sendFile ? "缺少文件发送扩展。" : "缺少链接扩展。");
+    }
     extensionPath = fileURLToPath(extension);
   }
   let observerPath: string | undefined;
@@ -310,16 +326,30 @@ export async function startApp(settings: AppSettings) {
     ...(webAcp && { OMO_WEB_ACP_AGENTS_MODULE: webAcp.agents, OMO_WEB_ACP_ROUTES_MODULE: webAcp.routes }),
     ...(webExtra && { OMO_WEB_EXTRA_PROMPTS_MODULE: webExtra.prompts, OMO_WEB_EXTRA_PLANNING_MODULE: webExtra.planning,
       OMO_WEB_EXTRA_COMPACT_MODULE: webExtra.compaction }) };
-  const sendFile = extensionPath
-    ? await startSendFile(settings.dataDir, input => sessions.attachmentBinding(input), attachmentQuota) : undefined;
+  let linkBridge: { readonly secret: string; readonly register: (input: unknown, signal: AbortSignal) => Promise<unknown> } | undefined;
+  if (linkService) {
+    const service = linkService;
+    linkBridge = {
+      secret: randomBytes(32).toString("hex"),
+      register: async (input, signal) => {
+        const parsed = linkRegistrationSchema.parse(input);
+        const binding = await sessions.linkBinding(parsed);
+        return await service.register(parsed, binding, signal);
+      },
+    };
+  }
+  const bridge = extensionPath
+    ? await startSendFile(settings.dataDir, input => sessions.attachmentBinding(input), attachmentQuota, linkBridge) : undefined;
+  const sendFile = settings.sendFile ? bridge : undefined;
   const command: readonly [string, ...string[]] = extensions.length
     ? [...settings.engineCommand, ...extensions]
     : settings.engineCommand;
   const sendFileEnv = sendFile ? { OMO_WEB_SEND_FILE_BRIDGE: sendFile.url, OMO_WEB_SEND_FILE_SECRET: sendFile.secret } : {};
+  const linkEnv = linkService && bridge?.link ? { OMO_WEB_LINK_BRIDGE: bridge.link.url, OMO_WEB_LINK_SECRET: bridge.link.secret } : {};
   const engine: Engine = new Engine(command, root, event => sessions.event(event), status => {
     if (!status.online) sessions.disconnected();
     if (clients.size) fanout({ type: "engine", engine: browserEngineStatus(status) });
-  }, undefined, cliProfileDir === undefined ? { env: { ...engineEnv, ...sendFileEnv } } : { privateHost: true, env: { ...engineEnv, ...sendFileEnv, ...managementEnv,
+  }, undefined, cliProfileDir === undefined ? { env: { ...engineEnv, ...sendFileEnv, ...linkEnv } } : { privateHost: true, env: { ...engineEnv, ...sendFileEnv, ...linkEnv, ...managementEnv,
     OMO_CODING_AGENT_DIR: cliProfileDir, SENPI_CODING_AGENT_DIR: cliProfileDir, PI_CODING_AGENT_DIR: cliProfileDir,
     // Controlled client capability, not user config: private in-process stdio
     // ignores `question` from set_client_info, so native ask_user_question
@@ -332,7 +362,7 @@ export async function startApp(settings: AppSettings) {
     { sameProfile: cliProfileDir !== undefined,
       ...(cliProfileDir === undefined ? {} : { profileDir: cliProfileDir }),
       ...(prepared?.paths.length ? { extraCommandPaths: new Set(prepared.paths) } : {}), acpCustody });
-  try { await sessions.load(); } catch (error) { await sendFile?.stop(); throw error; }
+  try { await sessions.load(); } catch (error) { await bridge?.stop(); linkService?.stop(); throw error; }
   const workbenchState = new WorkbenchState(settings.dataDir);
   // Folders persist like opened sessions: every workspace root is stored
   // with its directory identity and restored on the next start. A folder
@@ -439,7 +469,8 @@ export async function startApp(settings: AppSettings) {
       const { pathname, searchParams } = new URL(request.url);
       const address = listener?.requestIP(request)?.address;
       const login = pathname === "/auth/login" || pathname === "/auth/reauth";
-      if (access.protected && (login || pathname === "/login.css")) {
+      const linkPage = linkService && access.protected && linkPagePath.test(pathname);
+      if (access.protected && (login || pathname === "/login.css" || pathname === "/link-login.js")) {
         const authority = access.requestAuthority(request, url);
         if (request.method === "GET") {
           if (login) return await loginPage(request, pathname === "/auth/reauth");
@@ -452,11 +483,11 @@ export async function startApp(settings: AppSettings) {
         if (result.status !== 303) return await loginPage(request, pathname === "/auth/reauth", result.status,
           "retryAfter" in result ? result.retryAfter : undefined);
         return new Response(null, { status: 303, headers: { ...headers, "Set-Cookie": result.cookie,
-          Location: pathname === "/auth/reauth" ? "/auth/complete" : "/" } });
+          Location: pathname === "/auth/reauth" ? "/auth/complete" : linkReturn(searchParams.get("next")) ?? "/" } });
       }
       const auth = access.authorize(request, url, tokenBytes, address);
       if (auth instanceof Response) {
-        if (auth.status === 401 && pathname === "/" && request.method === "GET" && !request.headers.has("Authorization")) {
+        if (auth.status === 401 && (pathname === "/" || linkPage) && request.method === "GET" && !request.headers.has("Authorization")) {
           return await loginPage(request, false);
         }
         return auth;
@@ -470,11 +501,39 @@ export async function startApp(settings: AppSettings) {
       listener?.timeout(request, 240);
 
       if (request.method === "GET") {
+        if (linkPage) {
+          return new Response(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>OmO Web</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/tool-ledger.css"><script defer src="/link-page.js"></script></head><body class="link-page"></body></html>`, {
+            headers: { ...headers, "Content-Type": "text/html; charset=utf-8",
+              "Content-Security-Policy": `${headers["Content-Security-Policy"]}; frame-src 'self'` },
+          });
+        }
+        const lookup = /^\/api\/links\/([a-f0-9-]{36})$/u.exec(pathname);
+        if (lookup?.[1] && linkService && access.protected) {
+          const session = linkService.sessionForLink(lookup[1]);
+          await sessions.authorizeLink(session);
+          const response = json({ session, token: secret, ...linkService.metadata(session, lookup[1]) });
+          const migrated = auth && access.migrateCookie(request, url);
+          if (migrated) response.headers.set("Set-Cookie", migrated);
+          return response;
+        }
         if (access.protected && pathname === "/auth/complete") {
           return new Response("<!doctype html><title>OmO Web</title>", { headers: {
             ...headers, "Content-Type": "text/html", "X-Frame-Options": "SAMEORIGIN",
             "Content-Security-Policy": "default-src 'none'; frame-ancestors 'self'",
           } });
+        }
+        if (linkService && (pathname === "/link-viewer" || pathname === "/link-viewer.js" || pathname === "/link-streams.js" || pathname === "/link-runtime.js")) {
+          if (pathname === "/link-viewer") {
+            const file = Bun.file(new URL("../public/link-viewer.html", import.meta.url));
+            const response = await file.exists()
+              ? new Response(file, { headers: { ...linkViewerHeaders, "Content-Type": "text/html; charset=utf-8" } })
+              : new Response(linkViewerShell, { headers: { ...linkViewerHeaders, "Content-Type": "text/html; charset=utf-8" } });
+            return response;
+          }
+          const file = Bun.file(new URL(pathname === "/link-runtime.js" ? "../dist/link-runtime.js" : `../public${pathname}`, import.meta.url));
+          if (!(await file.exists())) throw new WebError(404, "not_found", "找不到这个地址。");
+          return new Response(file, { headers: { ...linkViewerHeaders,
+            "Content-Type": pathname.endsWith(".js") ? "text/javascript; charset=utf-8" : "text/css; charset=utf-8" } });
         }
         const file = webAsset(pathname);
         if (file && !login && pathname !== "/login.css") {
@@ -761,6 +820,67 @@ export async function startApp(settings: AppSettings) {
         }
         return json(await sessions.nativeDag(sessionKey.parse(dag[1]), dag[2], scope));
       }
+      const linkRoute = /^\/api\/sessions\/([a-z0-9-]+)\/links\/([a-f0-9-]+)(?:\/(request|close|extend|activity|stream))?$/u.exec(pathname);
+      if (linkRoute?.[1] && linkRoute[2]) {
+        const links = linkService;
+        if (!links || !access.protected) throw new WebError(404, "not_found", "找不到这个地址。");
+        if (auth && !auth.linkRequests) {
+          const { loginKey } = auth;
+          auth.linkRequests = new AbortController();
+          auth.linkRequests.signal.addEventListener("abort", () => links.revokeLogin(loginKey), { once: true });
+        }
+        if (searchParams.size !== 0) throw new WebError(400, "invalid_request", "请求参数不正确。");
+        const id = sessionKey.parse(linkRoute[1]);
+        const linkId = linkRoute[2];
+        const resource = linkRoute[3];
+        try { await sessions.authorizeLink(id); }
+        catch (error) {
+          if (error instanceof WebError && (error.code === "session_not_found" || error.code === "workspace_refused")) {
+            links.revokeSession(id);
+          }
+          throw error;
+        }
+        if (resource === undefined) {
+          if (request.method !== "GET") throw new WebError(405, "method_not_allowed", "此入口只支持 GET。");
+          return json(links.metadata(id, linkId));
+        }
+        if (resource === "activity") {
+          if (request.method !== "GET") throw new WebError(405, "method_not_allowed", "此入口只支持 GET。");
+          return json(links.activity(id, linkId));
+        }
+        if (request.method !== "POST") throw new WebError(405, "method_not_allowed", "此入口只支持 POST。");
+        if (resource === "close") {
+          emptyBody.parse(await payload(request, 4096));
+          return json(links.close(id, linkId));
+        }
+        if (resource === "extend") {
+          emptyBody.parse(await payload(request, 4096));
+          return json(links.extend(id, linkId));
+        }
+        const loginKey = auth ? auth.loginKey : createHmac("sha256", tokenBytes).update("basic\0")
+          .update(request.headers.get("authorization") ?? "").digest("hex");
+        const signal = auth?.linkRequests ? AbortSignal.any([request.signal, auth.linkRequests.signal]) : request.signal;
+        const workbenchOrigin = access.requestAuthority(request, url).origin;
+        if (resource === "stream") {
+          const streamInput = linkStreamRequestSchema.parse(await payload(request, LINK_STREAM_SEND_BYTES));
+          if (signal.aborted) throw new WebError(408, "request_aborted", "本次请求已取消。");
+          if (streamInput.action === "open") {
+            return json(links.openStream(id, linkId, streamInput, { loginKey, signal, workbenchOrigin }));
+          }
+          if (streamInput.action === "poll") {
+            return json(await links.pollStream(id, linkId, streamInput, { loginKey, signal, workbenchOrigin }));
+          }
+          if (streamInput.action === "send") {
+            return json(links.sendStream(id, linkId, streamInput, { loginKey, workbenchOrigin }));
+          }
+          return json(links.closeStream(id, linkId, streamInput, { loginKey, workbenchOrigin }));
+        }
+        const input = linkRequestSchema.parse(await payload(request, LINK_REQUEST_ENVELOPE_BYTES));
+        const result = await links.request(id, linkId, input, { loginKey, signal, workbenchOrigin });
+        const response = jsonWithin(result, LINK_RESPONSE_ENVELOPE_BYTES);
+        if (!response) throw new WebError(502, "link_response_too_large", "链接响应超出 Web 读取上限。");
+        return response;
+      }
       const attachment = /^\/api\/sessions\/([a-z0-9-]+)\/attachments\/([a-f0-9-]+)$/u.exec(pathname);
       if (request.method === "GET" && attachment?.[2] && sendFile) {
         const id = sessionKey.parse(attachment[1]);
@@ -912,10 +1032,23 @@ export async function startApp(settings: AppSettings) {
   } catch (error) {
     access.close();
     workbenchState.close();
-    await sendFile?.stop();
+    linkService?.stop();
+    await bridge?.stop();
     throw error;
   }
   const url = access.origin === undefined ? server.url : new URL(access.origin);
+  if (linkService) {
+    const port = new URL(server.url).port;
+    const selfOrigins = new Set<string>([server.url.origin, url.origin]);
+    if (access.origin) selfOrigins.add(new URL(access.origin).origin);
+    if (access.proxyOrigin) selfOrigins.add(access.proxyOrigin.origin);
+    if (access.hostname !== "0.0.0.0") selfOrigins.add(`http://${access.hostname}:${port}`);
+    selfOrigins.add(`http://127.0.0.1:${port}`);
+    for (const entries of Object.values(networkInterfaces())) {
+      for (const entry of entries ?? []) if (entry.family === "IPv4") selfOrigins.add(`http://${entry.address}:${port}`);
+    }
+    linkService.setSelfOrigins(selfOrigins);
+  }
   const heartbeat = setInterval(() => publish(encoder.encode("event: heartbeat\ndata: {}\n\n")), 5000);
   let closing: Promise<void> | undefined;
   return {
@@ -934,7 +1067,8 @@ export async function startApp(settings: AppSettings) {
         workbenchState.close();
         for (const client of clients.keys()) disconnect(client);
         access.close();
-        await Promise.all([server.stop(true), engine.stop(), sendFile?.stop()]);
+        linkService?.stop();
+        await Promise.all([server.stop(true), engine.stop(), bridge?.stop()]);
       })();
       return closing;
     },

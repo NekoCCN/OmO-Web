@@ -67,6 +67,7 @@ macOS 可用 `shasum -a 256 -c "$ARCHIVE.sha256"` 等效校验。
 | `OMO_WEB_BIN` | `omo` | 对应的 Native CLI 可执行文件 |
 | `OMO_WEB_DATA` | `~/.omo-web` | Web 会话索引和私有日志；默认共享的原生会话日志位于 OmO profile。一个数据目录只开一个服务实例 |
 | `OMO_WEB_ATTACHMENT_QUOTA_BYTES` | 不限 | 附件存储总配额，单位为字节；设为正整数（例如 `10737418240` 为 10 GiB）。超过已配置配额时拒绝新附件，不删除或阻断旧附件 |
+| `OMO_WEB_LINK_ORIGINS` | 关闭 | [临时网页](#临时网页-send_link)允许访问的 HTTP 服务，多个来源用英文逗号分隔。需要启用密码保护。 |
 | `OMO_WEB_CLI_AGENT_DIR` | `OMO_CODING_AGENT_DIR` → `SENPI_CODING_AGENT_DIR` → `PI_CODING_AGENT_DIR` → `~/.omo/agent` | 选择 Web 原生引擎、本机 CLI 历史、实时发现及快照使用的同一个 OmO 配置目录；设为 `""` 关闭 CLI 数据入口，Web 引擎仍使用继承的 OmO profile。 |
 
 ## 密码与远程访问

@@ -342,31 +342,50 @@ export class AttachmentStore {
   }
 }
 
-export async function startSendFile(dataDir: string, resolveBinding: ResolveBinding, quotaBytes?: number) {
+export async function startSendFile(dataDir: string, resolveBinding: ResolveBinding, quotaBytes?: number,
+  link?: { readonly secret: string; readonly register: (input: unknown, signal: AbortSignal) => Promise<unknown> }) {
   const store = new AttachmentStore(dataDir, quotaBytes);
   await store.load();
   const secret = crypto.randomUUID() + crypto.randomUUID();
-  const secretBytes = Buffer.from(`Bearer ${secret}`);
   let server: Bun.Server<undefined>;
   try {
     server = Bun.serve({
-    hostname: "127.0.0.1", port: 0, maxRequestBodySize: 8192,
+    hostname: "127.0.0.1", port: 0, maxRequestBodySize: 64 * 1024,
     async fetch(request, listener) {
+      const pathname = new URL(request.url).pathname;
+      const linkRoute = pathname === "/link" ? link : undefined;
       try {
+        const candidateSecret = linkRoute ? linkRoute.secret : secret;
+        const expectedPath = linkRoute ? "/link" : "/register";
+        const bodyLimit = linkRoute ? 16 * 1024 : 8192;
         const auth = Buffer.from(request.headers.get("authorization") ?? "");
-        if (request.method !== "POST" || new URL(request.url).pathname !== "/register" ||
+        const secretBytes = Buffer.from(`Bearer ${candidateSecret}`);
+        if (request.method !== "POST" || pathname !== expectedPath ||
           request.headers.get("host") !== listener.url.host || request.headers.has("origin") ||
           request.headers.has("sec-fetch-site") || auth.length !== secretBytes.length || !timingSafeEqual(auth, secretBytes) ||
           request.headers.get("content-type") !== "application/json") throw refused();
         const text = await request.text();
-        if (Buffer.byteLength(text) > 8192) throw refused();
-        const input = registrationSchema.parse(JSON.parse(text));
-        const binding = await resolveBinding(input);
+        if (Buffer.byteLength(text) > bodyLimit) throw refused();
+        const input: unknown = JSON.parse(text);
+        if (linkRoute) {
+          return Response.json(await linkRoute.register(input, request.signal), { headers: { "Cache-Control": "no-store" } });
+        }
+        const registration = registrationSchema.parse(input);
+        const binding = await resolveBinding(registration);
         listener.timeout(request, 0);
-        return Response.json(await store.register(input, binding, request.signal), { headers: { "Cache-Control": "no-store" } });
+        return Response.json(await store.register(registration, binding, request.signal), { headers: { "Cache-Control": "no-store" } });
       } catch (error) {
         if (!(error instanceof Error)) throw error;
         if (request.signal.aborted) return new Response(null, { status: 408 });
+        if (linkRoute) {
+          if (error instanceof WebError && error.status === 429) {
+            return Response.json({ code: error.code, error: "Link registration refused" }, { status: 429 });
+          }
+          const expected = error instanceof WebError || error instanceof ZodError || error instanceof SyntaxError ||
+            ("code" in error && ["ENOENT", "EACCES", "EPERM", "ENOTDIR", "ELOOP", "ENAMETOOLONG"].includes(String(error.code)));
+          if (!expected) console.error("OmO Web link registration failed", error);
+          return Response.json({ error: "Link registration refused" }, { status: expected ? 403 : 500 });
+        }
         if (error instanceof WebError && error.code === "attachment_quota_exceeded") {
           return Response.json({ code: error.code }, { status: error.status });
         }
@@ -381,8 +400,10 @@ export async function startSendFile(dataDir: string, resolveBinding: ResolveBind
     await store.close();
     throw error;
   }
-  return { store, url: new URL("/register", server.url).href, secret, async stop() {
-    await server.stop(true);
-    await store.close();
-  } };
+  return { store, url: new URL("/register", server.url).href, secret,
+    ...(link ? { link: { url: new URL("/link", server.url).href, secret: link.secret } } : {}),
+    async stop() {
+      await server.stop(true);
+      await store.close();
+    } };
 }

@@ -60,6 +60,11 @@ test("release and npm packages ship the same private Native extensions", async (
     await new Bun.Archive(await Bun.file(join(root, `dist/npm/omo-web-${version}.tgz`)).bytes()).extract(npmRoot);
     const release = join(releaseRoot, `omo-web-${version}`);
     const npm = join(npmRoot, "package");
+    for (const path of ["public/link-viewer.html", "public/link-viewer.js", "public/link-streams.js", "dist/link-runtime.js"]) {
+      expect(await Bun.file(join(release, path)).exists(), `release: ${path}`).toBe(true);
+      expect(await Bun.file(join(npm, path)).exists(), `npm: ${path}`).toBe(true);
+      expect(webAsset(`/${path.split("/").at(-1)}`)).toBeUndefined();
+    }
     const source = await readFile("native/web-send-file.mjs");
     expect(await Bun.file(join(release, "native/web-send-file.mjs")).exists()).toBe(true);
     expect(await Bun.file(join(npm, "native/web-send-file.mjs")).exists()).toBe(true);

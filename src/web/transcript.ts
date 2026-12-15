@@ -1,5 +1,6 @@
 import { button, codeBlock, el, fold, isImageType, list, num, object, str } from "./dom.ts";
 import type { Wire } from "./dom.ts";
+import type { Api } from "./api.ts";
 import { tr, uiLocale } from "./locale.ts";
 import { motionTime } from "./motion.ts";
 import { markdownRichLimit, prose } from "./markdown.ts";
@@ -318,7 +319,7 @@ export class Transcript {
 
   constructor(private readonly root: HTMLElement, private readonly scroller: HTMLElement, private readonly empty: HTMLElement,
     private readonly followTail = true, private readonly downloadKind?: SessionDownloadKind,
-    private readonly latestButton?: HTMLButtonElement, private readonly selectGenui?: GenuiSelection) {
+    private readonly latestButton?: HTMLButtonElement, private readonly selectGenui?: GenuiSelection, private readonly linkApi?: Api) {
     this.status.setAttribute("role", "status");
     this.olderError.setAttribute("role", "status");
     latestButton?.addEventListener("click", () => this.jumpToLatest());
@@ -544,7 +545,7 @@ export class Transcript {
       if (!view) {
         const select = this.downloadKind === "web" ? this.selectGenui : undefined;
         view = new ToolDisplay(part => renderPart(part, "tool"), select && ((id, selection) =>
-          this.latest?.sessionId === id && select(id, selection)));
+          this.latest?.sessionId === id && select(id, selection)), this.linkApi);
         view.open = this.openTools.delete(key);
         this.toolViews.set(key, view);
       }

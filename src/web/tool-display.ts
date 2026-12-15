@@ -2,6 +2,8 @@ import { codeBlock, el, list, notice, object, pretty, str } from "./dom.ts";
 import type { Wire } from "./dom.ts";
 import { tr } from "./locale.ts";
 import { attachmentLink } from "./tool-attachment.ts";
+import { linkReceipt, renderLink } from "./tool-link.ts";
+import type { Api } from "./api.ts";
 import { projectToolCard, renderToolCard } from "./tool-card.ts";
 import { boundedRaw, fileChange } from "./tool-file-diff.ts";
 import { ToolGroupView } from "./tool-group-view.ts";
@@ -84,10 +86,12 @@ export class ToolDisplay {
   private fileRawArgs: unknown;
   private group?: ToolGroupView;
   private attachment?: HTMLAnchorElement;
+  private link?: HTMLElement;
+  private linkKey?: string;
   private genui?: HTMLElement;
   private genuiKey?: string;
 
-  constructor(private readonly renderOutputPart: RenderOutputPart, private readonly selectGenui?: GenuiSelection) {
+  constructor(private readonly renderOutputPart: RenderOutputPart, private readonly selectGenui?: GenuiSelection, private readonly linkApi?: Api) {
     const summary = el("summary", "tool-summary");
     const chevron = el("span", "tool-chevron");
     chevron.setAttribute("aria-hidden", "true");
@@ -177,6 +181,15 @@ export class ToolDisplay {
     const state = kind === "modify" && reported === "success" && (!attributed || result?.isError !== false) ? "unknown" : reported;
     const attachment = name === "send_file" && state === "success" && attributed && result?.isError === false
       ? attachmentLink(sessionId, result.content) : undefined;
+    const link = this.linkApi && name === "send_link" && state === "success" && attributed && result?.isError === false
+      ? linkReceipt(sessionId, result.content) : undefined;
+    const linkKey = link && JSON.stringify(link);
+    if (linkKey !== this.linkKey) {
+      this.linkKey = linkKey;
+      this.link?.remove();
+      this.link = link && this.linkApi ? renderLink(this.linkApi, link) : undefined;
+      if (this.link) this.node.append(this.link);
+    }
     if (attachment?.href !== this.attachment?.href || attachment?.textContent !== this.attachment?.textContent) {
       this.attachment?.remove();
       this.attachment = attachment;
@@ -186,7 +199,6 @@ export class ToolDisplay {
     const kindChanged = this.details.dataset.toolKind !== kind;
     if (kindChanged) {
       this.details.dataset.toolKind = kind;
-      this.kindIcon.setAttribute("d", toolGlyphs[kind]);
       const outputLabel = toolOutputLabels[kind];
       this.outputLabel.textContent = outputLabel;
       this.output.setAttribute("aria-label", kind === "unknown" ? toolOutput : outputLabel);
@@ -223,11 +235,13 @@ export class ToolDisplay {
       else delete this.details.dataset.toolMotion;
     }
     if (this.status.textContent !== stateLabel) this.status.textContent = stateLabel;
-    if (this.label.textContent !== label) this.label.textContent = label;
+    const displayLabel = link ? tr("交互链接", "Interactive link") : label;
+    this.kindIcon.setAttribute("d", toolGlyphs[link ? "web" : kind]);
+    if (this.label.textContent !== displayLabel) this.label.textContent = displayLabel;
     notice(this.operation, operation);
     notice(this.target, target);
     notice(this.preview, preview);
-    notice(this.name, kind === "unknown" || name.toLowerCase() === label.toLowerCase() ? "" : name);
+    notice(this.name, link ? name : kind === "unknown" || name.toLowerCase() === label.toLowerCase() ? "" : name);
     this.identity.hidden = this.name.hidden;
     const genui = name === genuiToolName && isGenuiCallId(callId) && state === "success" && !clipped(call) &&
       (!call || call.type === "toolCall") && (!trace || (trace.id === callId && trace.name === name && trace.stage !== "error")) &&
@@ -267,8 +281,8 @@ export class ToolDisplay {
       this.renderFileBody();
     } else {
       this.renderFileBody = undefined;
-      this.outputSection.hidden = Boolean(attachment);
-      this.showOutput(attachment ? undefined : output, state, result);
+      this.outputSection.hidden = Boolean(attachment || link);
+      this.showOutput(attachment || link ? undefined : output, state, result);
     }
   }
 

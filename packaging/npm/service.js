@@ -16,6 +16,7 @@ import { stopWindowsServer } from "./tui.js";
 const windows = process.platform === "win32";
 const actions = new Set(["register", "start", "stop", "restart", "status", "unregister"]);
 const envNames = ["PATH", "OMO_WEB_DATA", "OMO_WEB_HOST", "OMO_WEB_PORT", "OMO_WEB_ORIGIN", "OMO_WEB_PROXY_ORIGIN",
+  "OMO_WEB_LINK_ORIGINS",
   "OMO_WEB_PASSWORD_FILE", "OMO_WEB_TLS_CERT", "OMO_WEB_TLS_KEY", "OMO_WEB_ALLOW_UNAUTHENTICATED", "OMO_WEB_WORKSPACES",
   "OMO_WEB_BIN", "OMO_WEB_NATIVE_SCRIPT", "OMO_WEB_CLI_AGENT_DIR", "OMO_WEB_ATTACHMENT_QUOTA_BYTES", "OMO_CODING_AGENT_DIR", "SENPI_CODING_AGENT_DIR",
   "PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "BUN_INSTALL", "OMO_EXTERNAL_SUBAGENTS_MANIFEST",

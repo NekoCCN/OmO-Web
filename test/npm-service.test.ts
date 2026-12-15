@@ -32,10 +32,12 @@ test.skipIf(!node)("a managed launch reloads the TUI file from the same profile 
   const env = { ...process.env, OMO_WEB_DATA: data, OMO_WEB_HOST: "0.0.0.0", OMO_WEB_ORIGIN: "https://old.invalid",
     OMO_WEB_PASSWORD_FILE: join(root, "old-password"), OMO_WEB_PORT: "4317", OMO_WEB_BIN: "omo",
     OMO_EXTERNAL_SUBAGENTS_MANIFEST: "ACP manifest.json", OMO_OFFLINE: "1",
+    OMO_WEB_LINK_ORIGINS: "http://127.0.0.1:5173,http://192.168.1.10:8080",
     ...(process.platform === "win32" ? { OMO_WEB_NATIVE_SCRIPT: "registered Native.mjs" } : {}) };
   const source = `import { serviceCommand } from ${JSON.stringify(service)};
     import { snapshotService } from ${JSON.stringify(service)};
     const payload = await snapshotService();
+    delete process.env.OMO_WEB_LINK_ORIGINS;
     delete process.env.OMO_EXTERNAL_SUBAGENTS_MANIFEST;
     delete process.env.OMO_WEB_NATIVE_SCRIPT;
     delete process.env.OMO_OFFLINE;
@@ -49,12 +51,14 @@ test.skipIf(!node)("a managed launch reloads the TUI file from the same profile 
         writeFileSync(${JSON.stringify(runLog)}, JSON.stringify({revision:${JSON.stringify(revision)}, cwd:process.cwd(), host:process.env.OMO_WEB_HOST,
         origin:process.env.OMO_WEB_ORIGIN??null,password:process.env.OMO_WEB_PASSWORD_FILE??null, data:process.env.OMO_WEB_DATA,
         manifest: process.env.OMO_EXTERNAL_SUBAGENTS_MANIFEST, native: process.env.OMO_WEB_BIN,
+        linkOrigins: process.env.OMO_WEB_LINK_ORIGINS,
         nativeScript: process.env.OMO_WEB_NATIVE_SCRIPT ?? null, offline: process.env.OMO_OFFLINE ?? null}));`);
       const proc = Bun.spawn([node, "--input-type=module", "-e", source], { cwd, env, stdout: "ignore", stderr: "pipe", timeout: 12_000 });
       const [code, error] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
       expect(code, error).toBe(0);
       expect(JSON.parse(await readFile(runLog, "utf8"))).toEqual({ revision, cwd, host, origin: null, password: null, data,
         manifest: overrides.OMO_EXTERNAL_SUBAGENTS_MANIFEST ?? manifest, native: overrides.OMO_WEB_BIN ?? env.OMO_WEB_BIN,
+        linkOrigins: env.OMO_WEB_LINK_ORIGINS,
         nativeScript: process.platform === "win32" ? overrides.OMO_WEB_BIN ?? explicitNativeScript : null, offline: "1" });
     }
   } finally { await rm(root, { recursive: true, force: true }); }

@@ -57,7 +57,7 @@ const form = (id: string) => byId(id, HTMLFormElement);
 const dialog = (id: string) => byId(id, HTMLDialogElement);
 const api = new Api(requireSignIn);
 const stream = new Transcript(box("messages"), box("transcript"), box("no-messages"), true, "web", btn("transcript-latest"),
-  (sessionId, selection) => appendToDraft(sessionId, tr(`选择：${selection}`, `Selection: ${selection}`), false));
+  (sessionId, selection) => appendToDraft(sessionId, tr(`选择：${selection}`, `Selection: ${selection}`), false), api);
 const transcriptNotice = el("p", "notice small");
 transcriptNotice.id = "transcript-status";
 transcriptNotice.setAttribute("role", "status");
@@ -1852,8 +1852,8 @@ function updateMessage(view: View, event: Wire, type: string): void {
   const message = object(event.message);
   const role = roleOf(message);
   if (!role) return;
-  // An in-progress tool message isn't a file-delivery receipt.
-  if (role === "toolResult" && message.toolName === "send_file" && type !== "message_end") return;
+  // Only settled deliveries carry actionable receipts.
+  if (role === "toolResult" && (message.toolName === "send_file" || message.toolName === "send_link") && type !== "message_end") return;
   const before = view.messages[view.messages.length - 1];
   const base = messageKey(message);
   const active = role === "assistant" && view.liveKey;

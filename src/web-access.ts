@@ -37,6 +37,8 @@ const MAX_SESSIONS = 1024;
 const MAX_LOGIN_BYTES = 512;
 export const AUTH_PRUNE_INTERVAL_MS = 1_000;
 type CookieSession = {
+  readonly loginKey: string;
+  linkRequests?: AbortController;
   readonly remembered: boolean;
   readonly origin: string;
   readonly expires: number;
@@ -245,6 +247,7 @@ export async function loadWebAccess(env: Readonly<NodeJS.ProcessEnv>, port: numb
   const cookies = new Map<string, CookieSession>();
   let store: AuthPersistence | undefined;
   function revoke(key: string, session: CookieSession): void {
+    session.linkRequests?.abort();
     cookies.delete(key);
     store?.remove(key);
     for (const disconnect of session.disconnects) disconnect();
@@ -265,7 +268,7 @@ export async function loadWebAccess(env: Readonly<NodeJS.ProcessEnv>, port: numb
     passwordForBinding = undefined;
     try {
       for (const row of store.list()) {
-        cookies.set(row.tokenHash, { origin: row.origin, expires: row.expires, remembered: true, disconnects: new Set() });
+        cookies.set(row.tokenHash, { loginKey: row.tokenHash, origin: row.origin, expires: row.expires, remembered: true, disconnects: new Set() });
       }
     } catch (error) {
       store.close();
@@ -346,7 +349,7 @@ export async function loadWebAccess(env: Readonly<NodeJS.ProcessEnv>, port: numb
       const lifetime = form.remember ? REMEMBER_SECONDS : SESSION_SECONDS;
       const expires = now + lifetime * 1000;
       if (form.remember) store?.insert({ tokenHash, origin: authority.origin, expires });
-      cookies.set(tokenHash, { origin: authority.origin, expires, remembered: form.remember, disconnects: new Set() });
+      cookies.set(tokenHash, { loginKey: tokenHash, origin: authority.origin, expires, remembered: form.remember, disconnects: new Set() });
       return { status: 303, cookie: sessionCookie(authority, key, form.remember ? lifetime : undefined) } as const;
     },
     migrateCookie(request: Request, expected: URL): string | undefined {

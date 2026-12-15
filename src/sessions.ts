@@ -210,6 +210,10 @@ export class Sessions {
     }
   }
 
+  authorizeLink(id: SessionKey): Promise<void> {
+    return this.authorizeAttachment(id);
+  }
+
   composerAttachmentBinding(id: SessionKey): AttachmentBinding {
     const row = this.#row(id);
     const live = this.#binding(id);
@@ -247,22 +251,31 @@ export class Sessions {
     return live;
   }
 
-  async attachmentBinding(input: { readonly sessionId: string; readonly sessionFile: string; readonly cwd: string }): Promise<AttachmentBinding> {
+  async #nativeBinding(input: { readonly sessionId: string; readonly sessionFile: string; readonly cwd: string },
+    code: string, message: string): Promise<AttachmentBinding> {
     const matches = [...this.#live.entries()].filter(([, live]) =>
       live.runtime?.sessionId === input.sessionId && live.runtime.sessionFile === input.sessionFile && live.runtime.cwd === input.cwd);
-    if (matches.length !== 1) throw new WebError(403, "attachment_refused", "无法从此会话发送该文件。");
+    if (matches.length !== 1) throw new WebError(403, code, message);
     const [id, live] = matches[0];
     const row = this.#row(id);
     const verify = async () => {
       const current = () => !this.#stopping && this.engine.status.online && this.#live.get(id) === live &&
         this.#rows.get(id) === row && !this.#releasing.has(id) && live.runtime !== undefined &&
         !this.#treeWrites.get(live.runtime)?.pending;
-      if (!current()) throw new WebError(403, "attachment_refused", "无法从此会话发送该文件。");
+      if (!current()) throw new WebError(403, code, message);
       await this.#requireRowWorkspace(row);
-      if (!current()) throw new WebError(403, "attachment_refused", "无法从此会话发送该文件。");
+      if (!current()) throw new WebError(403, code, message);
     };
     await verify();
     return { id, verify };
+  }
+
+  attachmentBinding(input: { readonly sessionId: string; readonly sessionFile: string; readonly cwd: string }): Promise<AttachmentBinding> {
+    return this.#nativeBinding(input, "attachment_refused", "无法从此会话发送该文件。");
+  }
+
+  linkBinding(input: { readonly sessionId: string; readonly sessionFile: string; readonly cwd: string }): Promise<AttachmentBinding> {
+    return this.#nativeBinding(input, "link_refused", "无法从此会话发送链接。");
   }
 
   #workspaceKeyForRow(row: SavedSession): string | undefined {

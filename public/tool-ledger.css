@@ -88,6 +88,63 @@
 .tool-attachment:is(:hover, :active) { background: var(--hover); }
 .tool-attachment:focus-visible { outline: var(--focus) solid var(--accent); }
 
+.tool-link, .link-header, .link-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  min-inline-size: 0;
+}
+.tool-link, .link-header { padding: var(--s2) var(--s3); color: var(--ink); }
+.tool-link {
+  margin: var(--s2);
+  background: var(--tool-surface);
+  border: var(--stroke) solid var(--material-line);
+  border-radius: var(--r2);
+}
+.link-info { flex: 1 1 var(--rail-width); min-inline-size: 0; display: grid; overflow-wrap: anywhere; }
+.link-info bdi { font-size: var(--body); font-weight: 650; }
+.link-actions .button { min-block-size: var(--touch); min-inline-size: var(--touch); font-size: var(--small); }
+.link-actions:empty, .link-actions:not(:has(:not([hidden]))) { display: none; }
+dialog.link-viewer {
+  inline-size: calc(100% - 2 * var(--s4));
+  block-size: calc(100dvh - 2 * var(--s4));
+  max-inline-size: 100%;
+  max-block-size: 100dvh;
+  padding: 0;
+  overflow: hidden;
+}
+.link-viewer[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.link-header { border-block-end: var(--stroke) solid var(--line); background: var(--tool-surface); }
+.link-header bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-viewport { min-block-size: 0; display: grid; place-items: center; }
+.link-viewport iframe { border: 0; inline-size: 100%; block-size: 100%; }
+.link-page .link-viewport { position: fixed; inset: 0; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.link-page .link-viewport iframe { background: white; }
+.link-home {
+  position: fixed;
+  inset-inline-start: max(8px, env(safe-area-inset-left));
+  inset-block-end: max(10px, env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  border-radius: var(--pill);
+  background: var(--surface);
+  box-shadow: 0 2px 12px #14284229;
+  border: 1px solid var(--line);
+}
+.link-home .button { min-block-size: 44px; border: 0; background: transparent; font-size: var(--small); }
+.link-home button.button { inline-size: 44px; font-size: 22px; }
+.link-home a.button { padding-inline: 4px 16px; }
+.link-actions .tool-link-page { padding-inline: var(--s3); }
+@media (max-width: 760px), (max-height: 540px) {
+  dialog.link-viewer { inline-size: 100%; block-size: 100dvh; border: 0; border-radius: 0; }
+  .tool-link { margin-inline: 0; }
+  .link-header, .tool-link { padding: var(--s2); }
+  .link-actions .button { padding-inline: var(--s2); }
+  .link-actions { flex: 1 0 auto; max-inline-size: 100%; }
+  .link-actions .button { flex: auto; }
+}
+
 .genui-card {
   margin-block: var(--s2);
   background: var(--field-surface);
@@ -596,6 +653,43 @@
 .genui-card--rich .genui-flow-branches { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
 .genui-card--rich .genui-flow-branch { inline-size: 100%; text-align: start; }
 .genui-card--rich .genui-lesson input[type="range"] { accent-color: var(--accent-bg); }
+.genui-explore-options { display: flex; flex-wrap: wrap; gap: var(--s1); }
+.genui-explore-options .button {
+  flex: 1 1 4rem;
+  min-inline-size: 0;
+  min-block-size: var(--touch);
+  border-radius: var(--r1);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.genui-explore-options.genui-messages { display: grid; grid-template-columns: minmax(0, 1fr); }
+.genui-messages .button {
+  display: grid;
+  grid-template-columns: 2ch minmax(0, 1fr) minmax(0, 1fr);
+  text-align: start;
+  font-size: var(--small);
+  font-weight: 400;
+}
+.genui-explore-values {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(7rem, 100%), 1fr));
+  gap: var(--s1);
+  margin: 0;
+}
+.genui-explore-values > div {
+  background: var(--surface);
+  padding: var(--s2);
+  border-radius: var(--r1);
+  border: var(--stroke) solid var(--line);
+}
+.genui-explore-values dt { font-size: var(--small); }
+.genui-explore-values dd { margin: 0; font-size: var(--h3); }
+.genui-explore-options .button[aria-pressed="true"], .genui-explore-values .genui-cell-active {
+  color: var(--accent);
+  background: var(--accent-tint);
+  border-color: currentColor;
+  box-shadow: inset 3px 0 currentColor;
+}
 .genui-card--rich .genui-trace-work { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); align-items: start; }
 .genui-card--rich :is(.genui-trace-lines, .genui-trace-array) { list-style: none; padding: 0; margin: 0; }
 .genui-card--rich .genui-trace-lines { border-radius: var(--r1); background: var(--inset); padding: var(--s1); }
