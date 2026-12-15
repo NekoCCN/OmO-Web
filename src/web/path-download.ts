@@ -1,3 +1,5 @@
+import { previewImage } from "./local-image.ts";
+
 export type SessionDownloadKind = "web" | "history" | "overview" | "live";
 
 export function sessionDownloadBase(kind: SessionDownloadKind, id: string): string | undefined {
@@ -54,9 +56,81 @@ function plainFilePath(value: string, allowSpaces: boolean): string | undefined 
 
 function fileAnchor(base: string, path: string): HTMLAnchorElement {
   const link = document.createElement("a");
-  link.setAttribute("href", `${base}?path=${encodeURIComponent(path)}`);
-  link.setAttribute("download", "");
+  link.dataset.filePath = path;
+  link.dataset.fileBase = base;
   return link;
+}
+
+const pending = new Set<HTMLAnchorElement>();
+const checking = new WeakSet<HTMLAnchorElement>();
+let running = false;
+async function flushPaths() {
+  if (running) return;
+  running = true;
+  try {
+    while (pending.size) {
+      const batch: HTMLAnchorElement[] = [];
+      const query = new URLSearchParams({ probe: "1" });
+      const paths = new Set<string>();
+      let base: string | undefined;
+      for (const link of pending) {
+        if (!link.isConnected) { pending.delete(link); continue; }
+        base ??= link.dataset.fileBase;
+        if (link.dataset.fileBase !== base) continue;
+        const path = link.dataset.filePath!;
+        if (!paths.has(path)) {
+          const length = new URLSearchParams({ path }).toString().length;
+          if (length > 8184) { pending.delete(link); continue; }
+          if (paths.size === 16 || query.toString().length + 1 + length > 8192) break;
+          query.append("path", path);
+          paths.add(path);
+        }
+        pending.delete(link);
+        checking.add(link);
+        batch.push(link);
+      }
+      if (!base || !batch.length) continue;
+      const available = new Set<string>();
+      try {
+        const response = await fetch(`${base}?${query}`, { mode: "same-origin", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(8000) });
+        if (response.ok) {
+          const result = await response.json();
+          if (Array.isArray(result.available)) for (const path of result.available) if (paths.has(path)) available.add(path);
+        }
+      } catch { /* Unverified candidates remain text. */ }
+      for (const link of batch) {
+        checking.delete(link);
+        const path = link.dataset.filePath!;
+        if (available.has(path)) {
+          link.href = `${base}?path=${encodeURIComponent(path)}`;
+          link.download = "";
+        } else {
+          link.removeAttribute("href");
+          link.removeAttribute("download");
+        }
+        link.dataset.checked = "true";
+      }
+    }
+  } finally { running = false; }
+}
+
+export function verifyFilePaths(root: ParentNode, refresh = false) {
+  for (const link of root.querySelectorAll<HTMLAnchorElement>("a[data-file-path]")) {
+    if ((!link.dataset.checked || refresh) && !checking.has(link)) pending.add(link);
+  }
+  if (pending.size && !running) queueMicrotask(flushPaths);
+  for (const host of root.querySelectorAll<HTMLElement>(".local-image-host[data-image-url]")) {
+    if (host.dataset.loaded === "pending" || (!refresh && host.dataset.loaded)) continue;
+    host.dataset.loaded = "pending";
+    host.dataset.label ??= host.textContent ?? "";
+    void previewImage(host, host.dataset.imageUrl!, host.dataset.label).finally(() => { host.dataset.loaded = "true"; });
+  }
+}
+
+if (typeof window !== "undefined") {
+  const refresh = () => { if (!document.hidden) verifyFilePaths(document, true); };
+  window.addEventListener("focus", refresh);
+  document.addEventListener("visibilitychange", refresh);
 }
 
 export function linkPlainFilePaths(fragment: DocumentFragment | Element, base: string): void {
@@ -78,7 +152,7 @@ export function linkPlainFilePaths(fragment: DocumentFragment | Element, base: s
   while (walker.nextNode()) nodes.push(walker.currentNode as Text);
   for (const node of nodes) {
     const parent = node.parentElement;
-    if (!parent || parent.closest("a, pre, math, .math-source, button")) continue;
+    if (!parent || parent.closest("a, pre, math, .math-source, button, .local-image-host")) continue;
     const text = node.data;
     const code = parent.closest("code");
     if (code) {

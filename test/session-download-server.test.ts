@@ -54,10 +54,20 @@ test("web downloads confine relative paths but accept readable absolute paths fo
   const get = (path: string, init?: RequestInit) => fetch(new URL(path, app.url), init);
   const token = String((await (await get("/api/bootstrap")).json() as { token: unknown }).token);
 
+  const probe = (paths: string[]) => get(`/api/downloads/web/${id}?probe=1&` + new URLSearchParams(paths.map(path => ["path", path])));
+  const real = ["docs/report.doc", join(root, "outside.txt")];
+  const checked = await probe([...real, "docs", "missing.txt", "../outside.txt", "/api/messages"]);
+  expect(checked.status).toBe(200);
+  expect(await checked.json()).toEqual({ available: real });
+  expect((await probe(Array(17).fill("a.txt"))).status).toBe(400);
+
   const relative = await get(downloadPath("web", id, "docs/report.doc"));
   expect(relative.status).toBe(200);
   expect(relative.headers.get("content-disposition")).toContain("filename*=UTF-8''report.doc");
   expect(await relative.text()).toBe("web bytes");
+  const unchanged = await get(downloadPath("web", id, "docs/report.doc"), { headers: { "If-None-Match": relative.headers.get("etag") ?? "" } });
+  expect(unchanged.status).toBe(304);
+  expect(await unchanged.text()).toBe("");
 
   const absolute = await get(downloadPath("web", id, join(ws, "docs", "report.doc")));
   expect(absolute.status).toBe(200);
@@ -85,6 +95,7 @@ test("web downloads confine relative paths but accept readable absolute paths fo
   expect((await get(`/api/downloads/web/${id}?path=%2E%2E%2Foutside.txt`)).status).toBe(403);
 
   await rename(ws, `${ws}-moved`);
+  expect((await probe(real)).status).toBe(404);
   expect((await get(downloadPath("web", id, "docs/report.doc"))).status).toBe(404);
 });
 

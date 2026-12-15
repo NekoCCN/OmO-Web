@@ -27,7 +27,12 @@ async function withTranscript(run: (evaluate: Evaluate, browser: Bun.WebView, do
   if (!bundle.success || !script) throw new Error("Could not bundle the transcript fixture");
   const downloads: string[] = [];
   const file = (request: Request) => {
-    const { pathname, search } = new URL(request.url);
+    const { pathname, search, searchParams } = new URL(request.url);
+    if (searchParams.get("probe") === "1") {
+      if (pathname.includes("/attachments/")) return Response.json({ input: false, size: 11776,
+        name: "交付成果-LongUnbrokenArtifactNameForNarrowTranscript-最终复核.doc" });
+      return Response.json({ available: searchParams.getAll("path").filter(path => !["missing.txt", "src/folder"].includes(path)) });
+    }
     downloads.push(pathname + search);
     return new Response("isolated download fixture\n", {
       headers: { "Content-Disposition": "attachment; filename=fixture.doc", "Content-Type": "application/octet-stream" },
@@ -57,7 +62,15 @@ async function withTranscript(run: (evaluate: Evaluate, browser: Bun.WebView, do
     const empty = document.getElementById("no-messages");
     document.getElementById("active-session").hidden = false;
     document.getElementById("welcome").hidden = true;
-    const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve()));
+    const frame = () => new Promise((resolve,reject) => {
+      const deadline = performance.now()+3500;
+      function check(){
+        if (!root.querySelector('a[data-file-path]:not([data-checked]),a.tool-attachment:not([data-status])')) return resolve();
+        if (performance.now()>deadline) return reject(Error('File probes did not settle'));
+        requestAnimationFrame(check);
+      }
+      requestAnimationFrame(check);
+    });
     return (${runInPage.toString()})({ Transcript, root, scroller, empty, frame });
   })`);
   await run(evaluate, browser, downloads);
@@ -144,6 +157,7 @@ browserTest("plain paths and path-only inline code link without rewriting URLs, 
       const transcript = new Transcript(root, scroller, empty, true, "overview");
       const message = [
         "结果：./out/实验方案.doc、/home/work/report.pdf，另见 reports/a.csv 和 diagram.svg。",
+        "missing.txt [不存在](missing.txt) src/folder [目录](src/folder)",
         'Windows: C:\\reports\\final.doc and "D:\\My Files\\report.doc". E:\\My Files\\second.doc',
         "`notes.md` `bun run src/main.ts` https://example.org/remote.pdf 3/4 v0.1.22 /api/bootstrap",
         "```sh", "cp /work/report.pdf ./out/report.pdf", "```",

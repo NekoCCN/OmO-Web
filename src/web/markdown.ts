@@ -23,7 +23,8 @@ import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
 import { el } from "./dom.ts";
 import { tr } from "./locale.ts";
-import { linkPlainFilePaths, markdownFilePath } from "./path-download.ts";
+import { linkPlainFilePaths, markdownFilePath, verifyFilePaths } from "./path-download.ts";
+import { imageFilename } from "./local-image.ts";
 
 const languages = { bash, c, cpp, css, diff, go, java, javascript, json, markdown, python, rust, sql, typescript, xml, yaml };
 for (const [name, grammar] of Object.entries(languages)) hljs.registerLanguage(name, grammar);
@@ -116,8 +117,7 @@ markdownIt.renderer.rules.link_open = (tokens, index, options, env, renderer) =>
     if (!external) {
       const path = !token.markup && markdownFilePath(href);
       if (!path || typeof env?.downloadBase !== "string") return "<a>";
-      token.attrSet("href", `${env.downloadBase}?path=${encodeURIComponent(path)}`);
-      token.attrSet("download", "");
+      return `<a data-file-path="${escape(path)}" data-file-base="${escape(env.downloadBase)}">`;
     } else if (external.protocol !== "mailto:") {
       token.attrSet("target", "_blank");
       token.attrSet("rel", "noopener noreferrer");
@@ -129,7 +129,13 @@ markdownIt.renderer.rules.link_open = (tokens, index, options, env, renderer) =>
 markdownIt.renderer.rules.image = (tokens, index, options, env, renderer) => {
   const token = tokens[index];
   const alt = renderer.renderInlineAsText(token.children ?? [], options, env);
-  const source = externalLink(String(token.attrGet("src") ?? ""));
+  const src = String(token.attrGet("src") ?? "");
+  const local = markdownFilePath(src);
+  if (local && imageFilename.test(local) && typeof env?.downloadBase === "string" && token.level === 0 && spend(env, 4096)) {
+    const url = `${env.downloadBase}?path=${encodeURIComponent(local)}`;
+    return `<span class="local-image-host" data-image-url="${escape(url)}">${escape(alt || local)}</span>`;
+  }
+  const source = externalLink(src);
   if (!source || source.protocol === "mailto:") return escape(alt);
   // A linked thumbnail must not create an anchor inside the surrounding link.
   for (let i = index - 1; token.level > 0 && i >= 0; i--) {
@@ -318,6 +324,7 @@ export function prose(text: string, node: HTMLElement = el("div", "prose"), down
     if (node.children[index]) undecorated.set(node.children[index], source);
   }
   while (node.childElementCount > children.length) node.lastElementChild?.remove();
+  if (linkBase) verifyFilePaths(node);
   state.set(node, { id, text, downloadBase, inlineKey: inline?.key });
   return node;
 }

@@ -110,7 +110,7 @@ function fsErrorCode(error: unknown): string | undefined {
  * checks refuse instead of serving.
  */
 export async function downloadWorkspaceFile(workspace: string, input: string,
-  requestHeaders: Headers): Promise<Response> {
+  requestHeaders: Headers, probe = false): Promise<Response> {
   const platform: DownloadPlatform = process.platform === "win32" ? "win32" : "posix";
   const p = platformPath(platform);
   const candidate = resolveDownloadPath(workspace, input, platform);
@@ -145,6 +145,10 @@ export async function downloadWorkspaceFile(workspace: string, input: string,
     if (!sameIdentity(before, opened)) throw refused();
     const [again, canonical] = await Promise.all([lstat(candidate, { bigint: true }), realpath(candidate)]);
     if (!sameIdentity(before, again) || canonical !== candidate) throw refused();
+    if (probe) {
+      await handle.close();
+      return new Response(null, { status: 204 });
+    }
     const size = Number(opened.size);
     const etag = `"${createHash("sha256")
       .update(`${opened.dev}:${opened.ino}:${opened.size}:${opened.mtimeNs}:${opened.ctimeNs}`).digest("hex")}"`;
@@ -152,6 +156,10 @@ export async function downloadWorkspaceFile(workspace: string, input: string,
     const headers = new Headers({
       "Accept-Ranges": "bytes", ETag: etag, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
     });
+    if (requestHeaders.get("If-None-Match") === etag) {
+      await handle.close();
+      return new Response(null, { status: 304, headers });
+    }
     if (range.kind === "unsatisfiable") {
       headers.set("Content-Range", `bytes */${size}`);
       await handle.close();

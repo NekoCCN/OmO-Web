@@ -27,6 +27,7 @@ import { cliLive } from "./cli-live.ts";
 import { cliFollow } from "./cli-follow.ts";
 import { workspaceBrowser, workspacePaths, workspaceRemovalError } from "./workspace-browser.ts";
 import { COMPOSER_FILE_BYTES, COMPOSER_FILE_LIMIT } from "../composer-attachments.ts";
+import { fileFormat, formatSize } from "./tool-attachment.ts";
 import { opensReadOnlyView, parseBuiltinInput, terminalCommandReason } from "./builtin-commands.ts";
 import { terminalOnlyCommands } from "../command-ownership.ts";
 import type { BuiltinCommand } from "./builtin-commands.ts";
@@ -2215,7 +2216,7 @@ function renderAttachments(): void {
       thumb.src = attachment.url;
       node.append(thumb);
     } else {
-      const badge = el("span", "attachment-file", tr("文件", "File"));
+      const badge = el("span", "attachment-file", fileFormat(attachment.name));
       badge.setAttribute("aria-hidden", "true");
       node.append(badge);
     }
@@ -2233,7 +2234,10 @@ function renderAttachments(): void {
     }, "button--quiet");
     remove.disabled = sending.has(view.session.id);
     remove.setAttribute("aria-label", tr(`移除附件：${attachment.name}`, `Remove attachment: ${attachment.name}`));
-    node.append(name, remove);
+    const info = el("div", "attachment-info");
+    info.append(name);
+    if (attachment.kind === "file") info.append(el("span", "muted numerical", formatSize(attachment.file.size)));
+    node.append(info, remove);
     host.append(node);
   }
 }

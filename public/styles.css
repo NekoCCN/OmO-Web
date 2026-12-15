@@ -654,6 +654,8 @@ legend { padding-inline: var(--s1); font-size: var(--small); color: var(--muted)
 #attach { font-size: var(--small); }
 .attachment-file { flex: none; padding: var(--s1); color: var(--accent); background: var(--accent-tint); border-radius: var(--r1); font-size: var(--caption); }
 .attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--caption); }
+.attachment-info { display: grid; min-inline-size: 0; font-size: var(--caption); line-height: 1.35; }
+.attachment-info .attachment-name { font-weight: 600; }
 .attachment button { flex: none; inline-size: 44px; block-size: 44px; min-inline-size: 44px; padding: 0; font-size: var(--body); }
 .details-list { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); column-gap: var(--s4); row-gap: var(--s1); overflow-wrap: anywhere; }
 .details-list dt { color: var(--muted); }

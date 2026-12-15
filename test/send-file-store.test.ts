@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { link, mkdir, mkdtemp, open, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, open, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sessionKey } from "../src/protocol.ts";
@@ -8,6 +8,31 @@ import { AttachmentStore } from "../src/send-file.ts";
 const session = sessionKey.parse("11111111-1111-4111-8111-111111111111");
 const other = sessionKey.parse("22222222-2222-4222-8222-222222222222");
 const binding = { id: session, verify: async () => {} };
+
+test("new workspace uploads and private legacy uploads survive restart with quota and owner checks", async () => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), "omo-upload-restart-")));
+  const data = join(cwd, "data");
+  const store = new AttachmentStore(data), restart = new AttachmentStore(data, 1024);
+  try {
+    await store.load();
+    const file = await store.upload("notes.txt", new Response("x".repeat(1200)).body, { ...binding, cwd }, new AbortController().signal);
+    const id = crypto.randomUUID();
+    await writeFile(join(data, "attachments", `${id}.input.txt`), "old");
+    await writeFile(join(data, "attachments", `${id}.json`), JSON.stringify({ sessionId: session, input: true,
+      receipt: { omoWebAttachment: 1, name: "old.txt", id, size: 3 } }));
+    await store.close();
+    await restart.load();
+    expect(await (await restart.download(session, id, new Headers(), cwd)).text()).toBe("old");
+    expect(await (await restart.download(session, file.id, new Headers({ Range: "bytes=1-2" }), cwd)).text()).toBe("xx");
+    await expect(restart.inspect(other, file.id, cwd)).rejects.toMatchObject({ status: 404 });
+    await expect(restart.upload("extra.txt", new Response("x").body, { ...binding, cwd }, new AbortController().signal))
+      .rejects.toMatchObject({ code: "attachment_quota_exceeded" });
+  } finally {
+    await store.close();
+    await restart.close();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
 
 test("snapshots bytes immutably and persists them only for the owning Web session", async () => {
   const root = await mkdtemp(join(tmpdir(), "omo-web-attachment-store-"));

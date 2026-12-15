@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import type { Stats } from "node:fs";
-import { lstat, mkdir, open, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { Database } from "bun:sqlite";
@@ -14,7 +14,8 @@ const displayControls = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
 const nameSchema = z.string().min(1).max(255).refine(name => !displayControls.test(name) && !/[:/\\]/u.test(name));
 const receiptSchema = z.strictObject({ omoWebAttachment: z.literal(1), id: attachmentId, name: nameSchema,
   size: z.number().int().nonnegative() });
-const metadataSchema = z.strictObject({ sessionId: sessionKey, receipt: receiptSchema, input: z.literal(true).optional() });
+const metadataSchema = z.strictObject({ sessionId: sessionKey, receipt: receiptSchema, input: z.literal(true).optional(),
+  workspaceHash: z.string().regex(/^[a-f0-9]{64}$/).optional() });
 const registrationSchema = z.strictObject({ sessionId: z.string().min(1).max(200), sessionFile: z.string().min(1).max(4096),
   cwd: z.string().min(1).max(4096),
   path: z.string().min(1).max(4096) });
@@ -35,6 +36,23 @@ function inputFilename(id: string, name: string): string {
 function privateDirectory(info: Stats): boolean {
   return info.isDirectory() && (process.platform === "win32" ||
     (info.uid === process.getuid?.() && (info.mode & 0o077) === 0));
+}
+
+type UploadBinding = AttachmentBinding & { readonly cwd: string };
+
+async function uploadDirectory(cwd: string, id: string, create: boolean) {
+  if (!isAbsolute(cwd) || await realpath(cwd) !== cwd || !(await lstat(cwd)).isDirectory()) throw refused();
+  let directory = cwd;
+  for (const component of [".omo_web", "attach_file", id]) {
+    directory = join(directory, component);
+    if (create) await mkdir(directory, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+      if (component === id || error.code !== "EEXIST") throw refused();
+    });
+    const stat = await lstat(directory);
+    if (!stat.isDirectory() || await realpath(directory) !== directory ||
+        (component !== ".omo_web" && !privateDirectory(stat))) throw refused();
+  }
+  return directory;
 }
 
 export class AttachmentStore {
@@ -79,7 +97,15 @@ export class AttachmentStore {
       for (const entry of await readdir(this.#directory, { withFileTypes: true })) {
         if (!entry.isFile()) throw refused();
         if (this.#quota !== undefined) {
-          this.#used += (await lstat(join(this.#directory, entry.name), { bigint: true })).size;
+          const file = join(this.#directory, entry.name);
+          const size = (await lstat(file, { bigint: true })).size;
+          this.#used += size;
+          if (entry.name.endsWith(".json") && size <= 4096n) {
+            try {
+              const meta = metadataSchema.safeParse(JSON.parse(await readFile(file, "utf8")));
+              if (meta.success && meta.data.workspaceHash) this.#used += BigInt(meta.data.receipt.size);
+            } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+          }
         }
       }
       this.#identity = { dev: directory.dev, ino: directory.ino };
@@ -117,7 +143,7 @@ export class AttachmentStore {
     return operation;
   }
 
-  async upload(name: string, body: ReadableStream<Uint8Array> | null, binding: AttachmentBinding, signal: AbortSignal) {
+  async upload(name: string, body: ReadableStream<Uint8Array> | null, binding: UploadBinding, signal: AbortSignal) {
     if (!nameSchema.safeParse(name).success || name === "." || name === ".." || Buffer.byteLength(name) > 255) {
       throw new WebError(400, "invalid_upload_name", "文件名无效。");
     }
@@ -129,12 +155,14 @@ export class AttachmentStore {
     try { return await operation; } finally { this.#uploads--; }
   }
 
-  async #upload(name: string, body: ReadableStream<Uint8Array>, binding: AttachmentBinding, signal: AbortSignal) {
+  async #upload(name: string, body: ReadableStream<Uint8Array>, binding: UploadBinding, signal: AbortSignal) {
     signal.throwIfAborted();
     await binding.verify();
     await this.#verifyDirectory();
     const id = crypto.randomUUID();
-    const path = join(this.#directory, inputFilename(id, name));
+    const directory = await uploadDirectory(binding.cwd, id, true);
+    const path = join(directory, name);
+    const hash = createHash("sha256");
     const meta = join(this.#directory, `${id}.json`);
     let size = 0, created = false, createdMeta = false, committed = false;
     try {
@@ -151,6 +179,7 @@ export class AttachmentStore {
           size += value.byteLength;
           if (size > COMPOSER_FILE_BYTES) throw tooLarge();
           if (this.#quota !== undefined && this.#used + BigInt(size) > this.#quota) throw quotaExceeded();
+          hash.update(value);
           await file.writeFile(value);
         }
       } finally {
@@ -162,7 +191,8 @@ export class AttachmentStore {
       signal.throwIfAborted();
       if (!size) throw new WebError(400, "empty_upload", "文件为空。");
       const receipt = { omoWebAttachment: 1, id, name, size };
-      const metadata = JSON.stringify({ sessionId: binding.id, receipt, input: true });
+      await uploadDirectory(binding.cwd, id, false);
+      const metadata = JSON.stringify({ sessionId: binding.id, receipt, input: true, workspaceHash: hash.digest("hex") });
       const bytes = BigInt(size + Buffer.byteLength(metadata));
       if (this.#quota !== undefined && this.#used + bytes > this.#quota) throw quotaExceeded();
       await binding.verify();
@@ -181,10 +211,12 @@ export class AttachmentStore {
       }
       throw error;
     } finally {
-      if (!committed && (created || createdMeta)) {
+      if (!committed) {
         await this.#verifyDirectory();
         if (createdMeta) await unlink(meta);
+        await uploadDirectory(binding.cwd, id, false);
         if (created) await unlink(path);
+        await rmdir(directory);
       }
     }
   }
@@ -258,7 +290,7 @@ export class AttachmentStore {
     }
   }
 
-  async #read(sessionId: SessionKey, id: string) {
+  async #read(sessionId: SessionKey, id: string, cwd?: string) {
     await this.#verifyDirectory();
     const parsed = attachmentId.safeParse(id);
     if (!parsed.success) throw missing();
@@ -289,27 +321,50 @@ export class AttachmentStore {
     const meta = metadataSchema.safeParse(data);
     if (!meta.success || meta.data.sessionId !== sessionId || meta.data.receipt.id !== id) throw missing();
     await this.#verifyDirectory();
-    const { receipt, input } = meta.data;
-    const blob = join(this.#directory, input ? inputFilename(id, receipt.name) : `${id}.blob`);
+    const { receipt, input, workspaceHash } = meta.data;
+    let blob = join(this.#directory, input ? inputFilename(id, receipt.name) : `${id}.blob`);
+    if (workspaceHash) {
+      if (!cwd || !input || receipt.size > COMPOSER_FILE_BYTES || receipt.name === "." || receipt.name === "..") throw missing();
+      const directory = await uploadDirectory(cwd, id, false).catch(() => { throw missing(); });
+      blob = join(directory, receipt.name);
+      if (await realpath(blob).catch(() => undefined) !== blob) throw missing();
+    }
     const file = await open(blob, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") throw missing();
+      if (error.code === "ENOENT" || error.code === "ELOOP" || error.code === "ENOTDIR") throw missing();
       throw error;
     });
-    const info = await file.stat({ bigint: true }).finally(() => file.close());
-    if (!info.isFile() || info.nlink !== 1n || info.size !== BigInt(receipt.size)) throw missing();
-    return { blob, info, receipt, input };
+    try {
+      const info = await file.stat({ bigint: true });
+      if (!info.isFile() || info.nlink !== 1n || info.size !== BigInt(receipt.size)) throw missing();
+      let bytes: Buffer<ArrayBuffer> | undefined;
+      if (workspaceHash) {
+        bytes = Buffer.alloc(receipt.size);
+        for (let offset = 0; offset < bytes.length;) {
+          const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+          if (!bytesRead) throw missing();
+          offset += bytesRead;
+        }
+        if (createHash("sha256").update(bytes).digest("hex") !== workspaceHash) throw missing();
+      }
+      return { blob, info, receipt, input, bytes };
+    } finally { await file.close(); }
   }
 
-  async inputReferences(sessionId: SessionKey, ids: readonly string[]): Promise<string[]> {
+  async inspect(sessionId: SessionKey, id: string, cwd: string) {
+    const { receipt, input } = await this.#read(sessionId, id, cwd);
+    return { name: receipt.name, size: receipt.size, input: Boolean(input) };
+  }
+
+  async inputReferences(sessionId: SessionKey, ids: readonly string[], cwd: string): Promise<string[]> {
     return Promise.all([...new Set(ids)].map(async id => {
-      const { blob, receipt, input } = await this.#read(sessionId, id);
+      const { blob, receipt, input } = await this.#read(sessionId, id, cwd);
       if (!input) throw missing();
       return `- ${JSON.stringify(receipt.name)}: ${JSON.stringify(blob)}`;
     }));
   }
 
-  async download(sessionId: SessionKey, id: string, requestHeaders = new Headers()): Promise<Response> {
-    const { blob, info, receipt: { name, size } } = await this.#read(sessionId, id);
+  async download(sessionId: SessionKey, id: string, requestHeaders = new Headers(), cwd?: string): Promise<Response> {
+    const { blob, info, receipt: { name, size }, bytes } = await this.#read(sessionId, id, cwd);
     // A copy is never rewritten. Include its on-disk identity so even a
     // replaced blob cannot make a client splice bytes from two versions.
     const etag = `"${createHash("sha256")
@@ -331,6 +386,7 @@ export class AttachmentStore {
     headers.set("Content-Length", String(end - offset));
     if (range.kind === "partial") headers.set("Content-Range", `bytes ${offset}-${end - 1}/${size}`);
     if (offset === end) return new Response(null, { headers });
+    if (bytes) return new Response(bytes.subarray(offset, end), { status: range.kind === "partial" ? 206 : 200, headers });
     await this.#verifyDirectory();
     const current = await lstat(blob, { bigint: true });
     if (!current.isFile() || current.nlink !== 1n || current.dev !== info.dev || current.ino !== info.ino ||

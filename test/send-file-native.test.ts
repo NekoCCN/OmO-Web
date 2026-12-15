@@ -48,7 +48,9 @@ live("production Native exposes send_file to its model in an isolated Web sessio
         choices: [{ index: 0, delta, finish_reason }],
       })}\n\n`;
       requests++;
-      if (requests % 2 === 1) {
+    const last = body.messages?.at(-1);
+    if (last?.role === "user" && JSON.stringify(last.content).includes(`Send ${requestedPath}`) &&
+        body.tools?.some((tool: { function: { name: string } }) => tool.function.name === "send_file")) {
         return new Response(chunk({ role: "assistant", tool_calls: [{
           index: 0, id: `call_send_file_${requests}`, type: "function",
           function: { name: "send_file", arguments: JSON.stringify({ path: requestedPath }) },
@@ -92,6 +94,7 @@ live("production Native exposes send_file to its model in an isolated Web sessio
     const created = await post("/api/sessions", { cwd });
     expect(created.status).toBe(201);
     const session = (await created.json()).session;
+    let previousCount = 0;
     async function turn(path: string) {
       requestedPath = path;
       const events = await fetch(new URL("/api/events", server.url), {
@@ -129,6 +132,8 @@ live("production Native exposes send_file to its model in an isolated Web sessio
         { headers: { Authorization: authorization } })).json();
       const results = snapshot.messages.filter((message: { role: string; toolName?: string }) =>
         message.role === "toolResult" && message.toolName === "send_file");
+      expect(results.length, `Expected a fresh send_file receipt for ${path}`).toBe(previousCount + 1);
+      previousCount = results.length;
       return { wire, snapshot, result: results.at(-1) };
     }
     const { wire, snapshot, result } = await turn("example.txt");
@@ -145,7 +150,7 @@ live("production Native exposes send_file to its model in an isolated Web sessio
     expect(modelRequests.join("\n")).not.toContain("attachment fixture");
     for (const path of ["../outside.txt", "missing.txt", "large.txt"]) {
       const refusal = await turn(path);
-      expect(refusal.result?.isError).toBe(true);
+      expect(refusal.result?.isError, path).toBe(true);
       expect(JSON.stringify(refusal.result)).not.toContain("omoWebAttachment");
     }
     const another = await post("/api/sessions", { cwd });

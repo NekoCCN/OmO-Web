@@ -7,6 +7,7 @@ import { markdownRichLimit, prose } from "./markdown.ts";
 import type { InlineCard } from "./markdown.ts";
 import { parseGenuiSurface, genuiV2Limits } from "./genui-schema.ts";
 import { renderGenui } from "./genui.ts";
+import { uploadedFiles } from "./tool-attachment.ts";
 import { sessionDownloadBase } from "./path-download.ts";
 import type { SessionDownloadKind } from "./path-download.ts";
 import { parseSkillInput, skillInputInstructions, skillInputNames } from "../skill-input.ts";
@@ -153,7 +154,7 @@ const writingVisibility = new IntersectionObserver((entries, observer) => {
 });
 
 function renderMessage(message: Wire, live: boolean, renderCall: (part: Wire, index: number) => HTMLElement | undefined,
-  previous?: MessageView, downloadBase?: string, inline?: (index: number) => InlineCard | undefined): MessageView {
+  previous?: MessageView, downloadBase?: string, inline?: (index: number) => InlineCard | undefined, uploadSession?: string): MessageView {
   const role = roleOf(message);
   const before = previous?.role === role ? previous : undefined;
   const conversational = role === "user" || role === "assistant";
@@ -200,14 +201,15 @@ function renderMessage(message: Wire, live: boolean, renderCall: (part: Wire, in
   const rendered = messageParts(message).map((part, index): PartView => {
     if (part.type === "toolCall") return { part, node: renderCall(part, index) };
     const old = before?.parts[index];
-    if (old && (role !== "assistant" || part.type !== "text" || before?.downloadBase === downloadBase)) {
+    if (old && (part.type !== "text" || before?.downloadBase === downloadBase)) {
       const keys = Object.keys(part);
       if (old.part === part || (keys.length === Object.keys(old.part).length && keys.every(key => Object.hasOwn(old.part, key) && part[key] === old.part[key]))) return old;
     }
     const oldNode = old?.part.type === part.type ? old?.node : undefined;
-    const current = part.type === skillInstructions ? renderSkill(part, oldNode)
+    const upload = role === "user" && part.type === "text" ? uploadedFiles(str(part.text), uploadSession) : undefined;
+    const current = upload ?? (part.type === skillInstructions ? renderSkill(part, oldNode)
       : renderPart(part, role === "assistant" ? "markdown" : "plain", oldNode, downloadBase,
-        role === "assistant" && part.type === "text" ? inline?.(index) : undefined);
+        role === "assistant" && part.type === "text" ? inline?.(index) : undefined));
     if (current instanceof HTMLDetailsElement && oldNode instanceof HTMLDetailsElement) current.open = oldNode.open;
     return { part, node: current };
   });
@@ -741,7 +743,8 @@ export class Transcript {
     const live = Boolean(row.live);
     const previous = this.cache.get(key);
     if (!hasCalls && previous && previous.message === message && previous.live === live && previous.view.downloadBase === downloadBase) return previous.view.node;
-    const view = renderMessage(message, live, renderCall, previous?.view, downloadBase, index => this.inlineCard(key, index));
+    const view = renderMessage(message, live, renderCall, previous?.view, downloadBase, index => this.inlineCard(key, index),
+      this.downloadKind === "web" ? this.latest?.sessionId : undefined);
     if (previous && view.node !== previous.view.node) previous.view.node.remove();
     if (!previous) {
       const open = this.openFolds.get(key);

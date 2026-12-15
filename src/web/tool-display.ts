@@ -1,7 +1,7 @@
 import { codeBlock, el, list, notice, object, pretty, str } from "./dom.ts";
 import type { Wire } from "./dom.ts";
 import { tr } from "./locale.ts";
-import { attachmentLink } from "./tool-attachment.ts";
+import { attachmentLink, attachmentReceipt } from "./tool-attachment.ts";
 import { linkReceipt, renderLink } from "./tool-link.ts";
 import type { Api } from "./api.ts";
 import { projectToolCard, renderToolCard } from "./tool-card.ts";
@@ -86,6 +86,7 @@ export class ToolDisplay {
   private fileRawArgs: unknown;
   private group?: ToolGroupView;
   private attachment?: HTMLAnchorElement;
+  private attachmentKey?: string;
   private link?: HTMLElement;
   private linkKey?: string;
   private genui?: HTMLElement;
@@ -180,7 +181,7 @@ export class ToolDisplay {
     const reported = toolState(call, trace, result);
     const state = kind === "modify" && reported === "success" && (!attributed || result?.isError !== false) ? "unknown" : reported;
     const attachment = name === "send_file" && state === "success" && attributed && result?.isError === false
-      ? attachmentLink(sessionId, result.content) : undefined;
+      ? attachmentReceipt(sessionId, result.content) : undefined;
     const link = this.linkApi && name === "send_link" && state === "success" && attributed && result?.isError === false
       ? linkReceipt(sessionId, result.content) : undefined;
     const linkKey = link && JSON.stringify(link);
@@ -190,10 +191,12 @@ export class ToolDisplay {
       this.link = link && this.linkApi ? renderLink(this.linkApi, link) : undefined;
       if (this.link) this.node.append(this.link);
     }
-    if (attachment?.href !== this.attachment?.href || attachment?.textContent !== this.attachment?.textContent) {
+    const attachmentKey = attachment && JSON.stringify(attachment);
+    if (attachmentKey !== this.attachmentKey) {
       this.attachment?.remove();
-      this.attachment = attachment;
-      if (attachment) this.node.append(attachment);
+      this.attachmentKey = attachmentKey;
+      this.attachment = attachment && attachmentLink(attachment);
+      if (this.attachment) this.node.append(this.attachment);
     }
     const stateLabel = state === "unknown" && result ? tr("状态未知", "Unknown status") : states[state].label;
     const kindChanged = this.details.dataset.toolKind !== kind;
@@ -235,8 +238,8 @@ export class ToolDisplay {
       else delete this.details.dataset.toolMotion;
     }
     if (this.status.textContent !== stateLabel) this.status.textContent = stateLabel;
-    const displayLabel = link ? tr("交互链接", "Interactive link") : label;
-    this.kindIcon.setAttribute("d", toolGlyphs[link ? "web" : kind]);
+    const displayLabel = attachment ? tr("发送文件", "Send file") : link ? tr("交互链接", "Interactive link") : label;
+    this.kindIcon.setAttribute("d", attachment ? "M5 3h10l4 4v14H5ZM14 3v5h5M12 10v7m-3-3 3 3 3-3" : toolGlyphs[link ? "web" : kind]);
     if (this.label.textContent !== displayLabel) this.label.textContent = displayLabel;
     notice(this.operation, operation);
     notice(this.target, target);

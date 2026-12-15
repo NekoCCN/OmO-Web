@@ -214,12 +214,12 @@ export class Sessions {
     return this.authorizeAttachment(id);
   }
 
-  composerAttachmentBinding(id: SessionKey): AttachmentBinding {
+  composerAttachmentBinding(id: SessionKey): AttachmentBinding & { readonly cwd: string } {
     const row = this.#row(id);
     const live = this.#binding(id);
     const current = () => !this.#stopping && this.engine.status.online && this.#live.get(id) === live &&
       !this.#rows.get(id)?.archived && !this.#releasing.has(id);
-    return { id, verify: async () => {
+    return { id, cwd: row.cwd, verify: async () => {
       if (!current()) throw sessionChanged();
       await this.#requireRowWorkspace(row);
       if (!current()) throw sessionChanged();
@@ -1806,7 +1806,7 @@ export class Sessions {
         let message = action.message;
         if (action.files?.length) {
           if (!attachments || row.archived) throw new WebError(409, "upload_unavailable", "此会话不能发送文件。");
-          const references = await attachments.inputReferences(id, action.files);
+          const references = await attachments.inputReferences(id, action.files, row.cwd);
           message += `${message ? "\n\n" : ""}Attached files on this machine (read the indicated path to access each file):\n${references.join("\n")}`;
           await this.#requireRowWorkspace(row);
         }

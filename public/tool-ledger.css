@@ -58,14 +58,14 @@
 
 .tool-attachment {
   display: grid;
-  grid-template: "name action" auto "size action" auto / minmax(0, 1fr) auto;
+  grid-template: "format name action" auto "format size action" auto / auto minmax(0, 1fr) auto;
   align-items: center;
   column-gap: var(--s3);
   min-block-size: var(--touch);
   max-inline-size: calc(100% - 2 * var(--s2));
-  inline-size: fit-content;
+  inline-size: min(30rem, calc(100% - 2 * var(--s2)));
   margin: var(--s1) var(--s2);
-  padding: var(--s1) var(--s2);
+  padding: var(--s3);
   border: var(--stroke) solid var(--line);
   border-radius: var(--r1);
   color: var(--ink);
@@ -76,7 +76,22 @@
   overflow-wrap: anywhere;
 }
 
-.tool-attachment-name { grid-area: name; font-weight: 650; }
+.uploaded-files { min-inline-size: 0; }
+#messages > .message--user > .message-body:has(> .uploaded-files) { inline-size: min(100%, 32rem); }
+.uploaded-files .tool-attachment { margin-inline: 0; max-inline-size: 100%; background: var(--surface); }
+.tool-attachment-format {
+  grid-area: format;
+  display: grid;
+  place-items: center;
+  inline-size: 3.1rem;
+  block-size: 3.4rem;
+  clip-path: polygon(0 0, 74% 0, 100% 24%, 100% 100%, 0 100%);
+  border-radius: var(--r1);
+  background: var(--accent-tint);
+  color: var(--accent);
+  font: 700 var(--caption) var(--mono);
+}
+.tool-attachment-name { grid-area: name; font-weight: 650; font-size: var(--small); }
 .tool-attachment-size { grid-area: size; color: var(--muted); font-size: var(--caption); }
 .tool-attachment-action {
   grid-area: action;
@@ -85,8 +100,20 @@
   text-decoration: underline;
   text-underline-offset: 0.16em;
 }
-.tool-attachment:is(:hover, :active) { background: var(--hover); }
+.tool-attachment[href]:is(:hover, :active) { background: var(--hover); }
+.tool-attachment:not([href]) :is(.tool-attachment-action, .tool-attachment-format) { color: var(--muted); text-decoration: none; }
+.tool-attachment[data-status="missing"] { border-style: dashed; }
+.tool-attachment[data-status="missing"] .tool-attachment-action { display: none; }
+@media (max-width: 480px) {
+  .tool-attachment { column-gap: var(--s2); padding: var(--s2); grid-template: "format name name" auto "format size action" auto / auto minmax(0, 1fr) auto; }
+  .tool-attachment-format { inline-size: 2.6rem; block-size: 3rem; }
+}
 .tool-attachment:focus-visible { outline: var(--focus) solid var(--accent); }
+.tool-attachment:has(.attachment-preview) { grid-template-rows: auto auto auto; grid-template-areas: "preview preview preview" "format name action" "format size action"; }
+.attachment-preview { grid-area: preview; min-inline-size: 0; margin-block-end: var(--s2); }
+.local-image-host { display: block; margin-block: var(--s2); }
+:is(.local-image-host, .attachment-preview) img.local-image { display: block; max-inline-size: 100%; max-block-size: 65dvh; object-fit: contain; border-radius: var(--r1); }
+.local-image-missing { display: block; padding: var(--s2); border: var(--stroke) dashed var(--line); border-radius: var(--r1); }
 
 .tool-link, .link-header, .link-actions {
   display: flex;

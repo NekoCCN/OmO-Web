@@ -72,6 +72,7 @@ test("download authorizes only its target workspace without starting Native", as
     expect(await download.text()).toBe("target bytes");
     expect(exact.mock.calls.map(call => call[0])).toEqual([first]);
     const endpoint = new URL(`/api/sessions/${id}/attachments/${receipt.id}`, app.url);
+    expect(await (await fetch(`${endpoint}?probe=1`)).json()).toMatchObject({ name: receipt.name, size: 12, input: false });
     const etag = download.headers.get("etag");
     expect(etag).toMatch(/^"[^"]+"$/u);
     expect(download.headers.get("accept-ranges")).toBe("bytes");
@@ -95,6 +96,8 @@ test("download authorizes only its target workspace without starting Native", as
     expect((await fetch(new URL(`/api/sessions/${other}/attachments/${receipt.id}`, app.url),
       { headers: { Range: "bytes=7-" } })).status).toBe(404);
     expect(exact.mock.calls.map(call => call[0])).toEqual([second]);
+    await rm(join(data, "attachments", `${receipt.id}.blob`));
+    expect((await fetch(`${endpoint}?probe=1`)).status).toBe(404);
     await rename(first, `${first}-moved`);
     expect((await fetch(new URL(`/api/sessions/${id}/attachments/${receipt.id}`, app.url))).status).toBe(404);
   } finally {

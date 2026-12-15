@@ -884,8 +884,11 @@ export async function startApp(settings: AppSettings) {
       const attachment = /^\/api\/sessions\/([a-z0-9-]+)\/attachments\/([a-f0-9-]+)$/u.exec(pathname);
       if (request.method === "GET" && attachment?.[2] && sendFile) {
         const id = sessionKey.parse(attachment[1]);
-        await sessions.authorizeAttachment(id);
-        return await sendFile.store.download(id, attachment[2], request.headers);
+        const cwd = await sessions.downloadWorkspace(id);
+        if (searchParams.get("probe") === "1" && searchParams.size === 1) {
+          return json(await sendFile.store.inspect(id, attachment[2], cwd));
+        }
+        return await sendFile.store.download(id, attachment[2], request.headers, cwd);
       }
       const inputAttachment = /^\/api\/sessions\/([a-z0-9-]+)\/attachments$/u.exec(pathname);
       if (request.method === "POST" && inputAttachment) {
@@ -903,9 +906,12 @@ export async function startApp(settings: AppSettings) {
       const download = /^\/api\/downloads\/(web|history|overview|live)\/([a-z0-9-]+)$/u.exec(pathname);
       if (download?.[1] && download?.[2]) {
         if (request.method !== "GET") throw new WebError(405, "method_not_allowed", "此入口只支持 GET。");
-        if (searchParams.size !== 1) throw new WebError(400, "invalid_request", "请求参数不正确。");
-        const path = searchParams.get("path");
-        if (path === null) throw new WebError(400, "invalid_request", "请求参数不正确。");
+        const probe = searchParams.get("probe") === "1";
+        const paths = searchParams.getAll("path");
+        if (!paths.length || searchParams.size !== paths.length + Number(probe) ||
+          (probe ? paths.length > 16 || url.search.length > 8193 : paths.length !== 1)) {
+          throw new WebError(400, "invalid_request", "请求参数不正确。");
+        }
         const scope = download[1];
         const rawId = download[2];
         let workspace: string;
@@ -921,7 +927,20 @@ export async function startApp(settings: AppSettings) {
         } else {
           workspace = await terminals.downloadWorkspace(rawId);
         }
-        return await downloadWorkspaceFile(workspace, path, request.headers);
+        if (probe) {
+          const available: string[] = [];
+          for (const path of new Set(paths)) {
+            request.signal.throwIfAborted();
+            try {
+              await downloadWorkspaceFile(workspace, path, request.headers, true);
+              available.push(path);
+            } catch (error) {
+              if (!(error instanceof WebError) || ![400, 403, 404].includes(error.status)) throw error;
+            }
+          }
+          return json({ available });
+        }
+        return await downloadWorkspaceFile(workspace, paths[0], request.headers);
       }
       const route = /^\/api\/sessions\/([a-z0-9-]+)(?:\/(options|model-preview|details|queue|tree|branch-runtime|instructions|capabilities|activity|native-runtime(?:\/dag-history)?|todo-history|workbench-status|actions|acp|extra|branch-options|branches|handoff|last-assistant|transcript(?:\/content)?))?$/i.exec(pathname);
       if (route) {

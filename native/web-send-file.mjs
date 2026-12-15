@@ -8,7 +8,8 @@ export default function (pi) {
     pi.registerTool({
       name: "send_file",
       label: "Send file",
-      description: "Send a workspace file as a downloadable attachment when the user asks for a file, rather than returning a host path.",
+      description: "Send a workspace file as a downloadable attachment. PNG, JPEG, GIF and WebP files also preview directly in the Web conversation.",
+      promptGuidelines: ["For a local illustration inside Web prose use ![description](./relative/path.png) on its own line between paragraphs. Only reference actual accessible image files. Use send_file for a downloadable snapshot; do not duplicate the same image."],
       promptSnippet: "Send a workspace file to the Web conversation as a downloadable attachment",
       parameters: {
         type: "object",
