@@ -82,9 +82,19 @@ export function genuiState(surface: GenuiV2Surface, identity: GenuiIdentity) {
         }
         break;
       case "tabs": rules.set(path, (value): value is string => block.tabs.some(tab => tab.id === value)); break;
+      case "layers": case "cycle": case "gallery": case "glossary": rules.set(path, indexRule(block.items.length)); break;
+      case "cloze": rules.set(path, indexRule(3)); break;
+      case "misconception": rules.set(path, indexRule(2)); break;
+      case "coordinate": rules.set(path, indexRule(block.points.length)); break;
+      case "bitfield": rules.set(path, indexRule(block.fields.length)); break;
+      case "waveform": rules.set(path, indexRule(block.signals[0].bits.length)); break;
+      case "worked-example":
+      case "sequence":
       case "derivation": rules.set(path, indexRule(block.steps.length)); break;
       case "flowchart": rules.set(path, (value): value is string => block.nodes.some(node => node.id === value)); break;
+      case "snapshot":
       case "algorithm-trace": rules.set(path, indexRule(block.frames.length)); break;
+      case "experiment": rules.set(path, indexRule(block.samples.length)); break;
       case "quiz": rules.set(path, (value): value is string => block.options.some(option => option.id === value)); break;
       case "flashcard":
       case "section": rules.set(path, (value): value is boolean => typeof value === "boolean"); break;

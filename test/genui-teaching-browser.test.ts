@@ -5,7 +5,26 @@ import { teachingCatalog } from "./genui-teaching-fixture.ts";
 
 const chrome = process.env.BUN_CHROME_PATH ?? Bun.which("chromium") ?? Bun.which("google-chrome-stable");
 const evidence = process.env.OMO_GENUI_TEACHING_EVIDENCE;
-const variants = ["math", "derivation", "flowchart", "algorithm-trace", "quiz", "flashcard"];
+const families = ["relations", "studio", "practice", "diagrams"];
+const styles = families.map(family => `/genui-${family}.css`);
+const variants = ["math", "derivation", "flowchart", "algorithm-trace", "quiz", "flashcard", "sequence", "snapshot", "experiment"];
+const lessons = { ...teachingCatalog, blocks: [...teachingCatalog.blocks,
+  { type: "sequence", id: "cache", title: "What happens on a cache miss?", participants: ["Client", "Cache", "Origin"], steps: [
+    { from: "Client", to: "Cache", label: "Read item", explanation: "Check the nearest copy first." },
+    { from: "Cache", to: "Origin", label: "Miss", explanation: "Only a miss reaches the origin." },
+    { from: "Origin", to: "Cache", label: "Fill cache", explanation: "Save the item for reuse." },
+    { from: "Cache", to: "Client", label: "Reply", explanation: "Return the new copy." },
+  ] },
+  { type: "snapshot", id: "queue", title: "FIFO queue · head moves right", labels: ["Slot 0", "Slot 1", "Slot 2"], frames: [
+    { label: "Before dequeue", values: ["A", "B", "C"], active: [0], explanation: "A arrived first." },
+    { label: "Remove A", values: ["Empty", "B", "C"], active: [1], explanation: "B is now at the head. No item moved." },
+  ] },
+  { type: "experiment", id: "area", title: "Double the side of a square", parameter: "Side (cm)", outputs: ["Area (cm²)", "Perimeter (cm)"], samples: [
+    { input: 1, values: [1, 4], explanation: "Start with a unit square." },
+    { input: 2, values: [4, 8], explanation: "Four unit squares fit inside." },
+    { input: 4, values: [16, 16], explanation: "Area quadruples again. Perimeter only doubles." },
+  ] },
+] };
 const block = (type: string) => `.genui-lesson[data-lesson=${type}]`;
 
 test.skipIf(!chrome || typeof Bun.WebView !== "function")("Chrome explores and reloads the Teaching Lab without a submission or network write", async () => {
@@ -17,10 +36,11 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")("Chrome explores and r
     requests.push(`${request.method} ${path}`);
     if (request.method !== "GET") return new Response(null, { status: 405 });
     if (path === "/transcript.js") return new Response(build.outputs[0], { headers: { "Content-Type": "text/javascript" } });
-    if (["/styles.css", "/workbench.css", "/tool-ledger.css"].includes(path)) return new Response(Bun.file(`public${path}`));
+    if (["/styles.css", "/workbench.css", "/tool-ledger.css", ...styles].includes(path)) return new Response(Bun.file(`public${path}`));
     if (path !== "/") return new Response(null, { status: 404 });
     return new Response(`<!doctype html><html lang="en" data-theme="light"><meta name="viewport" content="width=device-width,initial-scale=1">
       <link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/workbench.css"><link rel="stylesheet" href="/tool-ledger.css">
+      ${styles.map(path => `<link rel="stylesheet" href="${path}">`).join("")}
       <main class="main"><div id="conversation"><div id="transcript" class="transcript" tabindex="-1"><div class="conversation">
         <section id="active-session"><div class="messages" id="messages"></div><p hidden></p></section>
       </div></div></div></main>
@@ -41,9 +61,10 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")("Chrome explores and r
     await browser.navigate(server.url.href);
     await browser.evaluate(`window.view ? true : new Promise(resolve => addEventListener('load', () => resolve(true), { once: true }))`);
   };
-  const expected = parseGenuiV2Surface(teachingCatalog);
+  const expected = parseGenuiV2Surface(lessons);
+  expect(expected).toBeDefined();
   const fallback = expected ? genuiV2Fallback(expected) : "Readable lesson fallback";
-  const paint = async (session = "lab", payload: unknown = teachingCatalog, callId = "lesson", live = false) => {
+  const paint = async (session = "lab", payload: unknown = lessons, callId = "lesson", live = false) => {
     const name = "render_genui";
     const content = [{ type: "text", text: fallback }];
     const call = { key: "call", message: { role: "assistant", content: [{ type: "toolCall", name, id: callId }] } };
@@ -73,7 +94,7 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")("Chrome explores and r
   };`);
 
   await mount();
-  await paint("lab", teachingCatalog, "lesson", true);
+  await paint("lab", lessons, "lesson", true);
   const defaults = { math: 2, step: "0", node: "opened", frame: "0", code: "mid ← floor((lo + hi) / 2)", result: "", reveal: false };
   expect(await snapshot()).toEqual(defaults);
   const navigationEnd = requests.length;
@@ -164,6 +185,14 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")("Chrome explores and r
   const edited = { math: 2, step: "2", node: "merge", frame: "2", code: "if a[mid] = target: return mid",
     result: "Correct. The slope is 2x, so at x = 3 it equals 6.", reveal: true };
   expect(await snapshot()).toEqual(edited);
+  const explore = () => run(`return ['sequence','snapshot','experiment'].map(type =>
+    document.querySelector('[data-lesson='+type+'] .genui-lesson-work').innerText);`);
+  for (const type of ["sequence", "snapshot", "experiment"]) {
+    await focus(`${block(type)} input`);
+    await browser.press("End");
+  }
+  const explored = [expect.stringContaining("Return the new copy"), expect.stringContaining("Empty"), expect.stringContaining("16")];
+  expect(await explore()).toEqual(explored);
   for (const type of variants.slice(1)) await capture(`edited-${type}`, block(type));
   expect(requests.slice(navigationEnd)).toEqual([]);
   expect(await run(`return [window.attempts, window.submits, document.querySelector('textarea').value, document.querySelectorAll('.genui-lesson [type=submit]').length];`))
@@ -171,12 +200,13 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")("Chrome explores and r
 
   await paint("other");
   expect(await snapshot()).toEqual(defaults);
-  await paint("lab", teachingCatalog, "another-call");
+  await paint("lab", lessons, "another-call");
   expect(await snapshot()).toEqual(defaults);
-  await paint("lab", { ...teachingCatalog, summary: "A different payload" });
+  await paint("lab", { ...lessons, summary: "A different payload" });
   expect(await snapshot()).toEqual(defaults);
   await mount();
   await paint();
+  expect(await explore()).toEqual(explored);
   expect(await snapshot()).toEqual(edited);
   expect(await run(`return [document.querySelector('${flow} .genui-flow-shape[data-selected=true]')?.dataset.node,
     document.querySelector('${flow} .genui-flow-current')?.textContent];`)).toEqual(["merge", "4. Ready to merge"]);
@@ -195,5 +225,76 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")("Chrome explores and r
   await capture("light-320-long-math", block("math"));
   await paint("lab", { ...teachingCatalog, blocks: [{ ...formula, latex: String.raw`\href{/api/messages}{Click}` }] });
   expect(await run(`return !!document.querySelector('.genui-card');`)).toBe(false);
+  const prose = async (text: string, role = "assistant", session = "inline") => {
+    await run(`window.view.render([{key:'answer',message:{role:${JSON.stringify(role)},content:${JSON.stringify(text)}}}],
+      'answer',new Map(),false,undefined,undefined,${JSON.stringify(session)});`);
+    await ready();
+  };
+  const fence = (payload: unknown) => "```genui\n" + JSON.stringify(payload) + "\n```";
+  const example = fence({ version: 2, title: "Inline", summary: "Example", blocks: [teachingCatalog.blocks[5]] });
+  for (const text of [example.slice(0, -3), "````markdown\n" + example + "\n````", fence({ version: 2 }), example.replace("genui", "json")]) {
+    await prose(text);
+    expect(await run(`return document.querySelectorAll('.genui-card').length`)).toBe(0);
+  }
+  await prose(example, "user");
+  expect(await run(`return document.querySelectorAll('.genui-card').length`)).toBe(0);
+  await prose(`Before\n\n${example}`);
+  await click(`${card} summary`);
+  await prose(`Before\n\n${example}\n\nBetween\n\n${example}\n\nAfter`);
+  expect(await run(`return [...document.querySelector('.message--assistant .prose').children].map(x=>x.matches('.genui-card') ? x.querySelector('details').open : x.innerText)`))
+    .toEqual(["Before", true, "Between", false, "After"]);
+  await prose(`Before\n\n${example}`, "assistant", "other-inline");
+  expect(await run(`return document.querySelector('.genui-card details').open`)).toBe(false);
+  await prose(Array(5).fill(example).join("\n\n"));
+  expect(await run(`return [document.querySelectorAll('.genui-card').length,document.querySelectorAll('.language-genui').length]`)).toEqual([4, 1]);
+  await prose(example.replace('{', '{' + ' '.repeat(16384)));
+  expect(await run(`return !!document.querySelector('.language-genui')`)).toBe(true);
+  for (const family of families) {
+    const payload = await Bun.file(`docs/genui-${family}.json`).json();
+    await prose(`示例\n\n${fence(payload)}\n\n结束`);
+    for (const width of [320, 1440]) {
+      await browser.cdp("Emulation.setDeviceMetricsOverride", { width, height: 850, mobile: width < 760, deviceScaleFactor: 1 });
+      await run(`document.documentElement.dataset.theme='${width === 320 ? "light" : "dark"}'`);
+      await ready();
+      expect(await run(`return [...document.querySelectorAll('[data-atlas]')].map(x=>x.dataset.atlas)`))
+        .toEqual(payload.blocks.map((b: { type: string }) => b.type));
+      for (const { type } of payload.blocks) {
+        const selector = `[data-atlas="${type}"]`;
+        await capture(`atlas-${width}-${type}`, selector);
+        expect(await run(`const x=document.querySelector('${selector}');return x.scrollWidth<=x.clientWidth+1 &&
+          document.documentElement.scrollWidth<=innerWidth && [...x.querySelectorAll('button')].every(b=>b.offsetHeight>=44)`), `${width} ${type}`).toBe(true);
+      }
+    }
+    for (const { type } of payload.blocks) {
+      const selector = `[data-atlas="${type}"] button[aria-pressed=false]`;
+      if (type === "matching" || !await run(`return !!document.querySelector('${selector}')`)) continue;
+      await focus(selector);
+      await browser.press("Enter");
+      expect(await run(`return document.activeElement.getAttribute('aria-pressed')`), type).toBe("true");
+    }
+    if (family === "practice") {
+      const ordering = payload.blocks.find((b: { type: string }) => b.type === "ordering");
+      const matching = payload.blocks.find((b: { type: string }) => b.type === "matching");
+      expect(await run(`const order=document.querySelector('[data-atlas=ordering]');
+        const pairs=document.querySelector('[data-atlas=matching]');
+        const status=root=>root.querySelector('[role=status]').dataset.result;
+        const results=[];
+        for(const root of [order,pairs]) {root.querySelector('.button--primary').click();results.push(status(root));}
+        ${JSON.stringify(ordering.items)}.forEach((label,i)=>{
+          const rows=order.querySelector('ol').children;
+          const at=[...rows].findIndex(row=>row.querySelector('span').textContent===label);
+          for(let j=at;j>i;j--)rows[j].querySelector('button').click();
+        });
+        const [left,right]=pairs.querySelector('.practice-board').children;
+        ${JSON.stringify(matching.pairs)}.forEach(({right:answer},i)=>{
+          left.children[i].click();[...right.children].find(b=>b.textContent.endsWith('· '+answer)).click();
+        });
+        for(const root of [order,pairs]) {
+          const check=root.querySelector('.button--primary');check.click();results.push(status(root));
+          check.nextElementSibling.click();check.click();results.push(status(root));
+        }
+        return results;`)).toEqual(["incorrect", "incorrect", "correct", "incorrect", "correct", "incorrect"]);
+    }
+  }
   expect(requests.filter(request => request.startsWith("POST "))).toEqual([]);
 }, 90_000);

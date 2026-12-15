@@ -1,0 +1,55 @@
+{
+  "version": 2,
+  "title": "《岛屿来信》春季号设计稿",
+  "summary": "本期记录渡船进港前的半小时。封面、用色和内页插图都取自甲板上看见的景物。",
+  "blocks": [
+    {
+      "type": "cover",
+      "title": "雾散之前",
+      "eyebrow": "岛屿来信　春季号 / 07",
+      "subtitle": "从东堤出发，坐第一班船去看日出。",
+      "theme": "ocean"
+    },
+    {
+      "type": "palette",
+      "title": "从舷窗里取色",
+      "colors": [
+        { "label": "深水", "hex": "#193750" },
+        { "label": "潮线", "hex": "#387C87" },
+        { "label": "晨雾", "hex": "#B9D5D4" },
+        { "label": "帆布", "hex": "#F3EBD8" },
+        { "label": "浮标", "hex": "#D96037" }
+      ]
+    },
+    {
+      "type": "specimen",
+      "title": "扉页试排",
+      "sample": "海面先亮，岸上还没醒。",
+      "caption": "用宋体排船长的口述，保留他在两句话之间的停顿。",
+      "face": "serif"
+    },
+    {
+      "type": "poster",
+      "title": "离靠岸还有",
+      "value": "30",
+      "unit": "分钟",
+      "caption": "船员收起跳板，码头的灯向后退去。"
+    },
+    {
+      "type": "gallery",
+      "title": "航程插图",
+      "items": [
+        { "label": "灯轨", "motif": "orbit", "detail": "雾灯绕着塔顶转，光圈一层叠一层。" },
+        { "label": "尾浪", "motif": "wave", "detail": "太阳刚露出水面，船尾的浪把倒影分成细条。" },
+        { "label": "渔排", "motif": "grid", "detail": "一排排浮筒在远处收拢，像铺在海上的方格纸。" },
+        { "label": "山脊", "motif": "peak", "detail": "岛上的两座山峰从雾里浮出来，右边那座更高。" }
+      ]
+    },
+    {
+      "type": "verse",
+      "title": "靠岸",
+      "lines": ["缆绳落在木桩上，", "船轻轻地回了一下头。", "刚才还在远处的山，", "现在遮住了太阳。"],
+      "credit": "《岛屿来信》编辑部 · 船上手记"
+    }
+  ]
+}

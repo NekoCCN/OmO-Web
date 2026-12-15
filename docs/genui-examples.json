@@ -2,6 +2,32 @@
   "description": "OmO Web GenUI (render_genui) 可复制示例集合，所有 payload 均对应 native/web-genui-schema.mjs 的合法输入。",
   "examples": [
     {
+      "id": "cache-lesson",
+      "title": "缓存命中如何影响平均耗时",
+      "payload": {
+        "version": 2,
+        "title": "为什么第二次读取更快？",
+        "summary": "教学假设：命中耗时 1 ms，未命中共耗时 21 ms。平均耗时 = 21 − 20 × 命中率。",
+        "blocks": [
+          { "type": "sequence", "id": "read", "title": "首次读取", "participants": ["应用", "缓存", "数据库"], "steps": [
+            { "from": "应用", "to": "缓存", "label": "读取 A", "explanation": "先查缓存。" },
+            { "from": "缓存", "to": "数据库", "label": "未命中", "explanation": "缓存中还没有 A。" },
+            { "from": "数据库", "to": "缓存", "label": "返回 A", "explanation": "缓存保存副本。" },
+            { "from": "缓存", "to": "应用", "label": "返回 A", "explanation": "下次直接返回即可。" }
+          ] },
+          { "type": "snapshot", "id": "slots", "title": "缓存内容", "labels": ["槽位 0", "槽位 1"], "frames": [
+            { "label": "读取前", "values": ["空", "B"], "active": [], "explanation": "只有 B。" },
+            { "label": "读取后", "values": ["A", "B"], "active": [0], "explanation": "A 占用空位，不必移除 B。" }
+          ] },
+          { "type": "experiment", "id": "latency", "title": "改变命中率", "parameter": "命中率 (%)", "outputs": ["平均耗时 (ms)"], "samples": [
+            { "input": 0, "values": [21], "explanation": "每次都要读取数据库。" },
+            { "input": 50, "values": [11], "explanation": "一半命中，平均为 (1 + 21) ÷ 2。" },
+            { "input": 100, "values": [1], "explanation": "所有请求都走缓存。" }
+          ] }
+        ]
+      }
+    },
+    {
       "id": "quick-rollout-check",
       "title": "快速发布检查（极简入门）",
       "payload": {

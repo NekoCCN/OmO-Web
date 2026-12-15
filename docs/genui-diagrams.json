@@ -1,0 +1,59 @@
+{
+  "version": 2,
+  "title": "校园气象站的一个清晨",
+  "summary": "跟着值班同学查看气温、定位测点，再读懂传感器发回的数据和电源余量。",
+  "blocks": [
+    {
+      "type": "number-line",
+      "title": "清晨气温（°C）",
+      "min": -5,
+      "max": 10,
+      "points": [
+        { "label": "草坪", "value": -2.5 },
+        { "label": "水的冰点", "value": 0 },
+        { "label": "屋顶", "value": 2 },
+        { "label": "温室", "value": 8.5 }
+      ]
+    },
+    {
+      "type": "fraction",
+      "title": "整点读数回收率",
+      "numerator": 9,
+      "denominator": 12,
+      "caption": "12 个测点中有 9 个按时回传，回收率为 75%。"
+    },
+    {
+      "type": "coordinate",
+      "title": "以值班室为原点，向东为 x 正向，向北为 y 正向（米）",
+      "points": [
+        { "label": "草坪", "x": -40, "y": 20 },
+        { "label": "屋顶", "x": 10, "y": -15 },
+        { "label": "温室", "x": 60, "y": 45 }
+      ]
+    },
+    {
+      "type": "bitfield",
+      "title": "草坪探头的状态字节",
+      "fields": [
+        { "label": "结霜预警", "bits": "1", "detail": "最高位为 1，表示探头已触发结霜预警。" },
+        { "label": "电量等级", "bits": "101", "detail": "二进制 101 对应第 5 级，满量程为第 7 级。" },
+        { "label": "测点编号", "bits": "0011", "detail": "低四位为 0011，对应 3 号测点。" }
+      ]
+    },
+    {
+      "type": "waveform",
+      "title": "读取状态字节时的逻辑电平",
+      "signals": [
+        { "label": "使能", "bits": "0111111110" },
+        { "label": "数据", "bits": "0110100110" }
+      ]
+    },
+    {
+      "type": "balance",
+      "title": "昨日发电量与耗电量（瓦时）",
+      "left": [{ "label": "太阳能板", "value": 36 }],
+      "right": [{ "label": "探头", "value": 12 }, { "label": "网关", "value": 18 }],
+      "caption": "不计充放电损耗，昨天有 6 瓦时可用于补充蓄电池。"
+    }
+  ]
+}

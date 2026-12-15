@@ -7,15 +7,34 @@
 | 项目 | 当前实现规格 |
 | --- | --- |
 | 工具名 | `render_genui`（接收 JSON 对象 `{ version, title, summary, blocks }`） |
-| `version: 2`（推荐） | **36 种** `block.type`（含 6 种教学与专业表达块）、**5 种** `chart.chart` 模式、**11 种**表单字段类型、**2 种**表单模式（草稿表单与 `previewOnly: true` 仅本地预览表单） |
+| `version: 2`（推荐） | **63 种** `block.type`、**5 种** `chart.chart` 模式、**11 种**表单字段类型、**2 种**表单模式（草稿表单与 `previewOnly: true` 仅本地预览表单） |
 | `version: 1`（历史兼容） | **4 种**顶层块：`text`、`table`、`progress`、`choices`（不支持嵌套） |
 | 序列化体积上限 | 原始 JSON 输入 **≤ 16 KiB（16,384 字节，UTF-8）** |
 
 ## 快速上手
 
+### 正文内嵌（Web 助手）
+
+助手可以直接在两个段落之间放卡片，无需调用工具。以下展示源格式：
+
+````markdown
+一张纸均分成四份，涂其中一份。
+
+```genui
+{"version":2,"title":"四分之一","summary":"观察涂色部分。","blocks":[{"type":"fraction","title":"等分","numerator":1,"denominator":4,"caption":"1 ÷ 4 = 25%"}]}
+```
+
+如果再涂一份，涂色面积就会翻倍。
+````
+
+只有 Web 助手正文中完整闭合的顶层三反引号 `genui` 围栏会被识别。每个文本片段最多识别前四个，每个 JSON 上限 16 KiB。无效输入、未写完的围栏和超出数量限制的块保留代码显示；展示源码时请用 `json`。用户消息、工具输出和引用示例不触发内嵌。独立工具卡片仍可使用同一份声明，无需重复输出。
+
 ### Web 用户怎么向助手要卡片
 
 在 Web 聊天框直接用自然语言描述想要的视图即可，例如：
+
+- **缓存与性能**：「为什么第二次读取会更快？带我看一次缓存未命中的过程，再让我调整命中率，看平均耗时如何变化。」这类问题不用点名 GenUI。参见示例库 `cache-lesson`。
+- **跨学科试验**：「正方形边长翻倍，周长与面积各变化多少？让我切换边长 1、2、4 厘米对比。」
 
 - **公式与分步推导**：「用 GenUI 讲一下 x² 的导数：先给出极限定义公式，再做分步推导，最后配一道单选小测核对斜率。」
 - **算法轨迹与闪卡**：「用 GenUI 演示二分查找在 `[2, 5, 7, 11, 19]` 里找 `11` 的伪代码与每一步变量状态，再附一张循环不变量闪卡。」
@@ -36,7 +55,7 @@
 ### 卡片交互预期
 
 - **全部交互本地即时生效**：切换标签页、展开折叠区或行详情、搜索／排序表格、勾选核对清单、拖动滑块、填写预览表单，以及切换推导步骤、点击流程图分支、拖动算法轨迹帧、作答单选小测、展开／收起闪卡答案，均在当前浏览器完成，**不会发送消息、不会调用模型、不会执行代码，也不会发起外部请求**。
-- **永不自动发送**：只有 `version: 2` 带 `submitLabel` 的表单（显式点击提交或按回车）以及 `version: 1` 的 `choices`，会把格式化文本**追加到当前会话草稿**；消息仍需你亲自核对并点击**发送**。6 种教学与专业表达块均不含提交动作。
+- **永不自动发送**：只有 `version: 2` 带 `submitLabel` 的表单（显式点击提交或按回车）以及 `version: 1` 的 `choices`，会把格式化文本**追加到当前会话草稿**；消息仍需你亲自核对并点击**发送**。教学块均不含提交动作。
 
 ## 组件目录
 
@@ -49,7 +68,7 @@
 - `summary`：非空纯文本，≤ 1,000 UTF-16 字符
 - `blocks`：顶层块数组，1–12 项
 
-在 `version: 2` 中，除已声明必填 `id` 的 8 种块（`section`、`tabs`、`form`、`derivation`、`flowchart`、`algorithm-trace`、`quiz`、`flashcard`）外，其余 28 种块（含 `math`）均支持两个公共可选键（必填 `id` 的块除 `form` 外同样支持 `visibleWhen?`）：
+在 `version: 2` 中，`section`、`tabs`、`form` 和「教学与专业表达」表中除 `math` 外的 8 种块须带 `id`。其余块均支持两个公共可选键（必填 `id` 的块除 `form` 外同样支持 `visibleWhen?`）：
 
 - `id?`：块标识符，须匹配 `^[A-Za-z][A-Za-z0-9_-]{0,47}$`（以 ASCII 字母开头，仅含字母／数字／`_`／`-`，最长 48），拒绝保留名 `constructor`、`prototype`；整张卡片内所有块 `id` 必须唯一。
 - `visibleWhen?`：`{ fieldId, op, value }`，按表单字段实时显隐该块（详见[表单字段与联动](#表单字段与联动)）。
@@ -95,9 +114,20 @@
 | `schedule`（新增） | `title`, `items`（1–12 × `{ date, time?, label, detail? }`）；`date` 须为真实公历 `YYYY-MM-DD`（不能以 `0000` 开头），`time` 可选且为 24 小时制 `HH:mm` | 自动按日期与时间升序排列并本地化显示；缺 `time` 标为**全天**，不做时区换算，也不修改外部日历 |
 | `timeline` | `title`, `items`（1–12 × `{ label, detail?, status? }`）；`status` 为 `"pending" \| "active" \| "done" \| "error"` | 有序状态时间线，带中文／英文状态标签 |
 
-### 教学与专业表达（6 种）
+### 图解、视觉与练习（24 种）
 
-以下 6 种块均支持可选 `visibleWhen?`，不含任何提交动作，不写草稿、不执行代码或数学求值；除 `math` 外均须声明卡片内唯一的 `id`。
+以下四组均要求 `title`，`id` 可选。点击示例查看完整字段和取值。
+
+| 示例 | 适合表达什么 |
+| --- | --- |
+| [屋顶滴灌系统](genui-relations.json) | `tree` 单根树，按先序从深度 0 开始，最深 5；`layers` 分层结构；`cycle` 闭环；`cause-effect` 多因一果；`analogy` 对应关系与类比局限；`venn` 两集合的独有项与交集，三组不重复 |
+| [岛屿来信](genui-studio.json) | `cover` 图形封面；`palette` 十六进制色板；`specimen` 字体样张；`poster` 大字海报；`gallery` 可切换的内置图形；`verse` 分行排版。适合设计稿、主题介绍、摘录，无需外链图片 |
+| [车票与百分比](genui-practice.json) | `cloze` 提示与填空；`ordering` 排序；`matching` 配对；`misconception` 误区辨析；`worked-example` 例题；`glossary` 术语与例子。排序和配对按正确答案提供 2–10 项，浏览器打乱供练习，当前作答不跨刷新保留 |
+| [校园气象站](genui-diagrams.json) | `number-line` 数轴；`fraction` 分数条（0 至 1，分母最多 36）；`coordinate` 坐标读点；`bitfield` 位字段（总长 ≤64）；`waveform` 数字信号（等长 2–24 位）；`balance` 正数总量比较 |
+
+### 教学与专业表达（9 种）
+
+以下块均支持可选 `visibleWhen?`，不含任何提交动作，不写草稿、不执行代码或数学求值；除 `math` 外均须声明卡片内唯一的 `id`。
 
 | `block.type` | 必填 / 可选键与数据约束 | Web 渲染与交互 |
 | --- | --- | --- |
@@ -107,6 +137,9 @@
 | `algorithm-trace`（新增） | `id`（必填）, `title`, `pseudocode`（1–16 条单行文本，每条 1–256 且禁止 `\r`/`\n`）, `frames`（1–16 × `{ label, line, state, explanation }`）；`line` 为 1 基行号（`1..pseudocode.length`）；`state` 为 1–8 × `{ label, value }`，单帧内 `label` 唯一；`value` 为标量（0–256 字符串、`±10¹²` 有限数、布尔值）或 0–16 项同类标量的扁平数组 | 原生滑块与「上一步」／「下一步」切换轨迹帧，高亮对应伪代码行并展示当前变量快照与说明；仅回放静态声明快照，**代码永不实际执行**；当前帧本地记忆 |
 | `quiz`（新增） | `id`（必填）, `title`, `question`（≤ 256）, `options`（2–8 × `{ id, label }`，选项 `id` 与可见 `label` 各自唯一）, `answerId`（须匹配某选项 `id`）, `explanation`（≤ 256） | 单题单选本地即时核对：点击选项后按 `answerId` 显示「答对了」或「还差一点（附正确答案）」与解析，可反复改选重试；不包含多题计分、成绩汇总或服务端提交；所选答案本地记忆 |
 | `flashcard`（新增） | `id`（必填）, `title`, `prompt`（≤ 256）, `answer`（≤ 256） | 展示题面与原生折叠披露控件（「显示答案」／「隐藏答案」）；开合状态本地记忆 |
+| `sequence` | `id`, `title`, `participants`（2–6 个不同名称），`steps`（1–24 × `{from,to,label,explanation}`，起点和终点须使用声明的名称） | 按消息顺序查看发送方、接收方和原因，点击任意一步或拖动滑块回看 |
+| `snapshot` | `id`, `title`, `labels`（1–16 个不同名称），`frames`（1–24 × `{label,values,active,explanation}`）。每格对应一个字符串，`active` 是不重复的零基下标数组，可为空 | 逐帧查看各位置，标出关注格和相对上一帧的值变化 |
+| `experiment` | `id`, `title`, `parameter`, `outputs`（1–6 个不同名称），`samples`（2–24 × `{input,values,explanation}`）。数值输入严格递增，每个输出对应一个数值 | 切换预先给定的样本，不插值、不执行表达式；在标签中写明单位，并说明假设 |
 
 ### 布局与容器（4 种）
 
@@ -163,7 +196,7 @@
 
 ## 可复制示例画廊
 
-以下示例均已通过仓库原生解析器（`native/web-genui-schema.mjs`）和 `render_genui` 工具执行检查，可直接作为 `render_genui` 参数使用。完整 10 组示例（覆盖全部 36 种 v2 块、5 种图表、11 种表单字段、2 种表单模式与 4 种 v1 兼容块）同时收录于 [genui-examples.json](genui-examples.json)；完整单卡联合测试夹具另见 [genui-catalog-fixture.ts](../test/genui-catalog-fixture.ts) 与教学夹具 [genui-teaching-fixture.ts](../test/genui-teaching-fixture.ts)。
+以下示例可直接作为 `render_genui` 参数使用。[genui-examples.json](genui-examples.json) 的 11 组示例与上方四个独立示例合计覆盖全部 63 种 v2 块、5 种图表、11 种表单字段、2 种表单模式与 4 种 v1 兼容块。
 
 ### 示例 1：快速发布检查（`callout` + `checklist` + `gauge`）
 
@@ -788,7 +821,7 @@
   - 在 `math.latex` 与 `derivation.steps[].latex` 中，还额外拦截活跃 TeX 宏（`\href`、`\url`、`\includegraphics`、`\htmlClass`、`\htmlId`、`\htmlStyle`、`\htmlData`、`\def`、`\gdef`、`\edef`、`\xdef`、`\let`、`\futurelet`、`\global`、`\newcommand`、`\renewcommand`、`\providecommand`、`\csname`、`\endcsname`），命中即整卡拒绝。前端使用 KaTeX 以 `output: "mathml"`、`trust: false`、`maxExpand: 128`、`maxSize: 20` 渲染；符合安全策略但存在普通 LaTeX 语法错误时，仅退化显示字面源码，不提升信任级别。
 - **绝不自动发送消息或调用工具**：
   - 只有 **v2 草稿表单（带 `submitLabel`）显式提交**和 **v1 `choices` 点击**会把文本追加到当前激活 Web 会话的草稿；若当前会话未激活、正在切换、输入框不可用、处于命令模式或草稿超过 200,000 字符上限，会安全拒绝并提示「未填入草稿」。
-  - **v2 `previewOnly: true` 表单**、**`checklist`**、**v2 `choices`** 与全部 **6 种教学块（`math`、`derivation`、`flowchart`、`algorithm-trace`、`quiz`、`flashcard`）** 永远不会写入草稿，更不会自动发送或发起 API 写入。
+  - **v2 `previewOnly: true` 表单**、**`checklist`**、**v2 `choices`** 与全部教学块永远不会写入草稿，更不会自动发送或发起 API 写入。
 
 ### 浏览器本地状态恢复与隔离
 

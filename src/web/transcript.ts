@@ -4,6 +4,9 @@ import type { Api } from "./api.ts";
 import { tr, uiLocale } from "./locale.ts";
 import { motionTime } from "./motion.ts";
 import { markdownRichLimit, prose } from "./markdown.ts";
+import type { InlineCard } from "./markdown.ts";
+import { parseGenuiSurface, genuiV2Limits } from "./genui-schema.ts";
+import { renderGenui } from "./genui.ts";
 import { sessionDownloadBase } from "./path-download.ts";
 import type { SessionDownloadKind } from "./path-download.ts";
 import { parseSkillInput, skillInputInstructions, skillInputNames } from "../skill-input.ts";
@@ -74,13 +77,13 @@ function renderSkill(part: Wire, previous?: HTMLElement): HTMLDetailsElement {
   return node;
 }
 
-function renderPart(part: Wire, kind: "markdown" | "plain" | "tool", previous?: HTMLElement, downloadBase?: string): HTMLElement | undefined {
+function renderPart(part: Wire, kind: "markdown" | "plain" | "tool", previous?: HTMLElement, downloadBase?: string, inline?: InlineCard): HTMLElement | undefined {
   if (kind === "tool" && part.type !== "text" && part.type !== "image" && part.type !== "image_placeholder" && part.type !== "imagePlaceholder") return;
   switch (part.type) {
     case "text": {
       const text = str(part.text);
       if (!text) return;
-      return kind === "markdown" ? prose(text, previous, downloadBase) : kind === "tool" ? codeBlock(text) : el("p", "plain", text);
+      return kind === "markdown" ? prose(text, previous, downloadBase, inline) : kind === "tool" ? codeBlock(text) : el("p", "plain", text);
     }
     case "thinking": {
       const thinking = str(part.thinking);
@@ -150,7 +153,7 @@ const writingVisibility = new IntersectionObserver((entries, observer) => {
 });
 
 function renderMessage(message: Wire, live: boolean, renderCall: (part: Wire, index: number) => HTMLElement | undefined,
-  previous?: MessageView, downloadBase?: string): MessageView {
+  previous?: MessageView, downloadBase?: string, inline?: (index: number) => InlineCard | undefined): MessageView {
   const role = roleOf(message);
   const before = previous?.role === role ? previous : undefined;
   const conversational = role === "user" || role === "assistant";
@@ -203,7 +206,8 @@ function renderMessage(message: Wire, live: boolean, renderCall: (part: Wire, in
     }
     const oldNode = old?.part.type === part.type ? old?.node : undefined;
     const current = part.type === skillInstructions ? renderSkill(part, oldNode)
-      : renderPart(part, role === "assistant" ? "markdown" : "plain", oldNode, downloadBase);
+      : renderPart(part, role === "assistant" ? "markdown" : "plain", oldNode, downloadBase,
+        role === "assistant" && part.type === "text" ? inline?.(index) : undefined);
     if (current instanceof HTMLDetailsElement && oldNode instanceof HTMLDetailsElement) current.open = oldNode.open;
     return { part, node: current };
   });
@@ -598,7 +602,7 @@ export class Transcript {
           const pagedSkill = skillHost && str(object(message.historyContent).skillNames);
           // Text cursors read from the start of the original, not from the end of the preview.
           if (textParts.length === 1 && textParts[0]?.node) textParts[0].node.hidden = !pagedSkill && Boolean(content?.chunks.length);
-          this.renderHistoryContent(messageView.body, pagedSkill ? undefined : content, message.role === "assistant" && textParts.length === 1, downloadBase);
+          this.renderHistoryContent(messageView.body, pagedSkill ? undefined : content, message.role === "assistant" && textParts.length === 1, downloadBase, row.key);
           if (skillHost) this.renderHistoryContent(skillHost, pagedSkill ? content : undefined);
         }
         if (groupedElsewhere && node.classList.contains("message--tool-only") && !this.cache.get(row.key)?.view.body.childElementCount) {
@@ -646,7 +650,23 @@ export class Transcript {
     if (!expand && active === this.older && this.older.hidden) this.scroller.focus({ preventScroll: true });
   }
 
-  private renderHistoryContent(host: HTMLElement, content?: HistoryContent, markdown = false, downloadBase?: string): void {
+  private inlineCard(key: string, part: number): InlineCard | undefined {
+    const sessionId = this.latest?.sessionId;
+    if (this.downloadKind !== "web" || !sessionId) return;
+    return { key: JSON.stringify([sessionId, key, part]), render: (source, index) => {
+      const json = source.trim();
+      if (json.length > genuiV2Limits.bytes || new TextEncoder().encode(json).length > genuiV2Limits.bytes) return;
+      let raw: unknown;
+      try { raw = JSON.parse(json); } catch { return; }
+      const surface = parseGenuiSurface(raw);
+      if (!surface) return;
+      const select = this.selectGenui;
+      return renderGenui(surface, { sessionId, callId: JSON.stringify(["inline", key, part, index]), payload: JSON.stringify(surface) },
+        select && (value => this.latest?.sessionId === sessionId && select(sessionId, value, surface.version === 2 ? "form" : undefined)));
+    } };
+  }
+
+  private renderHistoryContent(host: HTMLElement, content?: HistoryContent, markdown = false, downloadBase?: string, rowKey?: string): void {
     let view = this.contentViews.get(host);
     if (view && (!content || view.key !== content.key)) {
       const focused = view.node.contains(document.activeElement);
@@ -679,7 +699,7 @@ export class Transcript {
       const previousLength = view.length;
       view.length += additions.reduce((size, chunk) => size + chunk.length, 0);
       if (markdown && view.length <= markdownRichLimit) {
-        prose(content.chunks.join(""), view.output, downloadBase);
+        prose(content.chunks.join(""), view.output, downloadBase, rowKey ? this.inlineCard(rowKey, 0) : undefined);
         target = view.output;
       } else {
         const beyond = markdown && previousLength <= markdownRichLimit;
@@ -693,7 +713,7 @@ export class Transcript {
         target = chunks.find(chunk => chunk.textContent);
       }
     } else if (markdown && view.count && view.length <= markdownRichLimit && view.downloadBase !== downloadBase) {
-      prose(content.chunks.join(""), view.output, downloadBase);
+      prose(content.chunks.join(""), view.output, downloadBase, rowKey ? this.inlineCard(rowKey, 0) : undefined);
     }
     view.downloadBase = downloadBase;
     view.count = content.chunks.length;
@@ -721,7 +741,7 @@ export class Transcript {
     const live = Boolean(row.live);
     const previous = this.cache.get(key);
     if (!hasCalls && previous && previous.message === message && previous.live === live && previous.view.downloadBase === downloadBase) return previous.view.node;
-    const view = renderMessage(message, live, renderCall, previous?.view, downloadBase);
+    const view = renderMessage(message, live, renderCall, previous?.view, downloadBase, index => this.inlineCard(key, index));
     if (previous && view.node !== previous.view.node) previous.view.node.remove();
     if (!previous) {
       const open = this.openFolds.get(key);

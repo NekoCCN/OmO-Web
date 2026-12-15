@@ -37,7 +37,9 @@ const maxDecorated = 64 * 1024;
 const markdownIt = new MarkdownIt({ html: false, linkify: true, maxNesting: 24 });
 const escape = markdownIt.utils.escapeHtml;
 let nextDocument = 0;
-type MarkdownState = { readonly id: string; readonly text: string; readonly downloadBase?: string };
+export type InlineCard = { key: string; render: (source: string, index: number) => HTMLElement | undefined };
+type MarkdownState = { readonly id: string; readonly text: string; readonly downloadBase?: string; readonly inlineKey?: string };
+const inlineSources = new WeakMap<Element, string>();
 const state = new WeakMap<HTMLElement, MarkdownState>();
 const markup = new WeakMap<Element, string>();
 const undecorated = new WeakMap<Element, string>();
@@ -151,6 +153,14 @@ const originalFence = markdownIt.renderer.rules.fence;
 markdownIt.renderer.rules.fence = (tokens, index, options, env, renderer) => {
   const token = tokens[index];
   const name = token.info.trim().split(/\s+/, 1)[0] ?? "";
+  // A Markdown fence can also end implicitly at EOF. Only an explicit closing
+  // line opts into rendering, and quoted/list examples remain ordinary code.
+  if (token.info.trim() === "genui" && token.level === 0 && token.markup === "```" && token.map &&
+      Array.isArray(env?.cardLines) && Array.isArray(env.cardSources) && env.cardSources.length < 4 && token.map[1] > token.map[0] + 1 &&
+      /^ {0,3}`{3,}[ \t]*$/.test(env.cardLines[token.map[1] - 1])) {
+    const index = env.cardSources.push(token.content) - 1;
+    return `<div data-inline-card="${index}"></div>\n`;
+  }
   return name === "math" && originalFence
     ? originalFence(tokens, index, options, env, renderer) : renderCode(token.content, name, env);
 };
@@ -256,13 +266,14 @@ function updateBlock(node: HTMLElement, child: Element, index: number): void {
     .find(link => link.getAttribute("href") === href)?.focus({ preventScroll: true });
 }
 
-export function prose(text: string, node: HTMLElement = el("div", "prose"), downloadBase?: string): HTMLElement {
+export function prose(text: string, node: HTMLElement = el("div", "prose"), downloadBase?: string, inline?: InlineCard): HTMLElement {
   const before = state.get(node);
-  if (before?.text === text && before.downloadBase === downloadBase) return node;
+  if (before?.text === text && before.downloadBase === downloadBase && before.inlineKey === inline?.key) return node;
   const id = before?.id ?? `omo-markdown-${++nextDocument}`;
   if (!before) addCopyHandler(node);
   const linkBase = text.length <= markdownRichLimit ? downloadBase : undefined;
   const fragment = document.createDocumentFragment();
+  const cardSources: string[] = [];
   if (text.length > markdownRichLimit) {
     fragment.append(el("p", "small muted", tr("正文过长，按纯文本显示。", "Long message displayed as plain text.")),
       el("div", "plain break", text));
@@ -270,7 +281,8 @@ export function prose(text: string, node: HTMLElement = el("div", "prose"), down
     const template = el("template");
     // Raw HTML is disabled. Only Markdown-it's escaped output and the
     // fixed, bounded highlighter/MathML renderers enter the template.
-    template.innerHTML = markdownIt.render(text, { docId: id, remaining: maxDecorated, downloadBase });
+    const cardLines = inline && text.includes("genui") ? text.split(/\r\n?|\n/) : undefined;
+    template.innerHTML = markdownIt.render(text, { docId: id, remaining: maxDecorated, downloadBase, cardLines, cardSources });
     scopeHeadings(template.content, id);
     fragment.append(template.content);
   }
@@ -279,6 +291,21 @@ export function prose(text: string, node: HTMLElement = el("div", "prose"), down
   const children = [...fragment.children];
   for (const [index, child] of children.entries()) {
     const current = node.children[index];
+    if (inline && child.hasAttribute("data-inline-card")) {
+      const slot = Number(child.getAttribute("data-inline-card"));
+      const source = cardSources[slot];
+      if (current && before?.inlineKey === inline.key && inlineSources.get(current) === source) continue;
+      let card = inline.render(source, slot);
+      if (!card) {
+        const template = el("template");
+        template.innerHTML = renderCode(source, "genui", undefined);
+        card = template.content.firstElementChild as HTMLElement;
+      }
+      inlineSources.set(card, source);
+      if (current) current.replaceWith(card);
+      else node.append(card);
+      continue;
+    }
     if (!linkBase) {
       updateBlock(node, child, index);
       if (node.children[index]) undecorated.delete(node.children[index]);
@@ -291,6 +318,6 @@ export function prose(text: string, node: HTMLElement = el("div", "prose"), down
     if (node.children[index]) undecorated.set(node.children[index], source);
   }
   while (node.childElementCount > children.length) node.lastElementChild?.remove();
-  state.set(node, { id, text, downloadBase });
+  state.set(node, { id, text, downloadBase, inlineKey: inline?.key });
   return node;
 }

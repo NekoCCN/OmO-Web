@@ -1,0 +1,112 @@
+.genui-relations { container-type: inline-size; --relation-link: var(--stroke) solid var(--edge); }
+.genui-relations :is(.relation-tree, .relation-causes, .relation-steps) { margin: 0; padding: 0; list-style: none; }
+.genui-relations li { position: relative; }
+.genui-relations .relation-tree .genui-entry-body { padding-block: var(--s1); }
+.genui-relations > .relation-tree > li > .genui-entry-body { color: var(--accent); }
+.genui-relations .relation-tree ul { margin-inline-start: var(--s1); }
+.genui-relations .relation-tree ul > li { padding-inline-start: var(--s3); }
+.genui-relations .relation-tree ul > li::before,
+.genui-relations .relation-tree ul > li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-inline-start: var(--relation-link);
+}
+.genui-relations .relation-tree ul > li::before {
+  block-size: var(--s4);
+  inline-size: var(--s2);
+  border-block-end: var(--relation-link);
+  border-end-start-radius: var(--s1);
+}
+.genui-relations .relation-inspect { align-items: start; }
+.genui-relations .relation-pick {
+  inline-size: 100%;
+  justify-content: start;
+  text-align: start;
+  border-color: var(--line);
+  border-radius: var(--r1);
+  padding: var(--s2) var(--s3);
+}
+.genui-relations .relation-pick .numerical { font: 700 var(--small) var(--mono); color: var(--accent); }
+.genui-relations .relation-pick[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-tint);
+  border-color: var(--accent);
+  box-shadow: inset var(--s1) 0 var(--accent);
+}
+.genui-relations[data-atlas="layers"] .relation-steps li + li { margin-block-start: var(--s2); }
+.genui-relations[data-atlas="layers"] .relation-pick { border-block-end-width: var(--s1); }
+.genui-relations[data-atlas="cycle"] .relation-steps {
+  position: relative;
+  padding-inline-end: var(--s6);
+}
+.genui-relations[data-atlas="cycle"] .relation-steps::after {
+  content: "";
+  position: absolute;
+  inset: var(--s5) 0 var(--s5) auto;
+  inline-size: var(--s6);
+  border: var(--focus) solid var(--accent);
+  border-inline-start: 0;
+  border-radius: 0 var(--r2) var(--r2) 0;
+}
+.genui-relations[data-atlas="cycle"] li:first-child::before {
+  content: "";
+  position: absolute;
+  inset: calc(var(--s5) - var(--s1)) calc(-1 * var(--s3)) auto auto;
+  inline-size: var(--s2);
+  block-size: var(--s2);
+  border: var(--focus) solid var(--accent);
+  border-width: 0 0 var(--focus) var(--focus);
+  transform: rotate(45deg);
+}
+.genui-relations[data-atlas="cycle"] li + li::before {
+  content: "↓";
+  display: block;
+  line-height: var(--s5);
+  text-align: center;
+  color: var(--accent);
+}
+.genui-relations .relation-causes li { padding: var(--s2) 0 var(--s2) var(--s8); }
+.genui-relations .relation-causes li::before,
+.genui-relations .relation-causes li::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 var(--s3);
+  border-inline-start: var(--relation-link);
+}
+.genui-relations .relation-causes li:first-child::before { inset-block-start: 50%; }
+.genui-relations .relation-causes li::after {
+  inset-block-start: 50%;
+  inline-size: var(--s3);
+  border-block-start: var(--relation-link);
+}
+.genui-relations .relation-effect {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  margin-block-start: calc(-1 * var(--s2));
+  padding: var(--s2);
+  color: var(--accent);
+  background: var(--accent-tint);
+  border-radius: var(--r1);
+}
+.genui-relations .relation-effect span { flex: none; }
+.genui-relations .relation-effect span::before { content: "↓ "; }
+.genui-relations .relation-pairs { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.genui-relations .relation-pairs :is(th, td) { padding: var(--s2); text-align: start; border-block-end: var(--stroke) solid var(--line); }
+.genui-relations .relation-pairs th { color: var(--accent); background: var(--accent-tint); }
+.genui-relations .relation-pairs th:last-child { color: var(--success); background: var(--success-tint); }
+.genui-relations .relation-pairs + div { padding-inline-start: var(--s2); border-inline-start: var(--focus) solid var(--warning-edge); }
+.genui-relations[data-atlas="venn"] svg { width: min(100%, var(--rail-width)); height: auto; justify-self: center; }
+.genui-relations[data-atlas="venn"] circle { stroke: var(--accent); fill: var(--accent); fill-opacity: .15; stroke-width: var(--focus); }
+.genui-relations[data-atlas="venn"] circle + circle { stroke: var(--success); fill: var(--success); }
+.genui-relations[data-atlas="venn"] text { fill: var(--ink); font: 700 var(--h3) var(--mono); text-anchor: middle; dominant-baseline: central; }
+.genui-relations .relation-sets { display: grid; gap: var(--s2); font-size: var(--small); }
+.genui-relations .relation-sets > div { padding-block-start: var(--s2); border-block-start: var(--focus) solid var(--edge); }
+.genui-relations .relation-sets > div:first-child { border-color: var(--accent); color: var(--accent); }
+.genui-relations .relation-sets > div:last-child { border-color: var(--success); color: var(--success); }
+.genui-relations .relation-sets ul { padding-inline-start: var(--s4); color: var(--ink); }
+@container (min-width: 28rem) {
+  .genui-relations .relation-inspect { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); }
+  .genui-relations .relation-sets { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}

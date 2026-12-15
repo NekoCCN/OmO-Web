@@ -50,7 +50,7 @@ OmO Web 为本机 [OmO Native](https://github.com/code-yeongyu/oh-my-openagent) 
   <tr>
     <td width="50%" valign="top">
       <strong>GenUI v2 互动卡片</strong><br/>
-      支持 36 种块类型、5 种图表模式、11 种表单字段与教学模块（KaTeX 公式、分步推导、SVG 流程图、算法轨迹等），全部交互仅在浏览器本地执行。 <a href="#genui-互动卡片">查看详情</a>
+      支持 63 种块类型、5 种图表模式、11 种表单字段与互动教学，全部交互仅在浏览器本地执行。 <a href="#genui-互动卡片">查看详情</a>
     </td>
     <td width="50%" valign="top">
       <strong>移动端、主题与后台服务</strong><br/>
@@ -286,11 +286,13 @@ Native RPC 调用方可通过 `prompt` 发送带 `--json` 的斜杠命令并解�
 
 <p align="center"><sub>浅色模式下的 GenUI 互动流程图：沿失败分支查看修复步骤，再在卡片内直接跳回检查节点。</sub></p>
 
-GenUI v2（`render_genui`，仅在 OmO Web 会话提供，普通 CLI 不加载）让助手直接在回复里渲染结构化互动卡片，在单次 16 KiB UTF-8 JSON 体积上限内提供 **36 种块类型**、**5 种图表模式**（`bar`、`line`、`area`、`stacked-bar`、`scatter`）、**11 种表单字段类型**与 **10 组已校验示例**：
+GenUI v2 提供 **63 种块类型**、**5 种图表模式**、**11 种表单字段**与 **15 组示例**。Web 助手可直接在段落之间写 `genui` JSON 代码块，也可调用 `render_genui`（每张卡片上限 16 KiB）。
 
 | 场景分类 | 包含的块类型 |
 | --- | --- |
+| **视觉讲解** | [结构与关系](docs/genui-relations.json)、[视觉排版](docs/genui-studio.json)、[互动练习](docs/genui-practice.json)、[数理和计算机图解](docs/genui-diagrams.json)。 |
 | **教学与技术讲解** | 离线 KaTeX MathML 公式（`math`）、分步推导（`derivation`）、交互式 SVG 流程图（`flowchart`，支持连线、回环与分支跳转）、算法轨迹（`algorithm-trace`）、单选小测（`quiz`）与闪卡（`flashcard`）。 |
+| **互动探索** | 用 `sequence` 追踪消息顺序，用 `snapshot` 查看状态变化，用 `experiment` 切换参数样本并对比结果。 |
 | **数据分析与决策** | `metrics`、`chart`、`donut`、`heatmap`、`score-matrix`、`histogram`、`range`、`gauge`、`progress`、支持搜索/排序/筛选的 `table`、`comparison`、`callout`、`facts`、`ranked-list`、`quote`、`code`、`diff` 与实时回显 `preview`。 |
 | **工作流、布局与表单** | `stepper`、`checklist`、`kanban`、`schedule`、`timeline`、响应式 `columns`、`tabs`、`section`、`group`，以及草稿表单（`submitLabel`）、仅本地试算表单（`previewOnly: true`）与 `choices`。 |
 
@@ -386,7 +388,7 @@ bun run test           # 使用本地夹具运行，不调用模型
 | --- | --- |
 | [使用详解](docs/usage.md) | 工作区与文件浏览、环境变量、密码/HTTPS/代理配置、CLI 互操作、命令与排查 |
 | [Extra OmO Extension 与 ACP](docs/extra-omo-extension.md) | 一方能力、Extra 与仅限终端边界、启动自动启用、上下文组成采样与 ACP 配置 |
-| [GenUI 说明](docs/genui.md) 与 [示例 JSON](docs/genui-examples.json) | 36 种 v2 块类型、11 种表单字段、教学块、校验限制与已校验示例 |
+| [GenUI 说明](docs/genui.md) 与 [示例 JSON](docs/genui-examples.json) | 63 种 v2 块类型、11 种表单字段、教学块、校验限制与已校验示例 |
 | [用户服务管理](docs/service.md) 与 [Windows 实机验收](docs/windows-acceptance.md) | 服务命令、配置与升级步骤；实测范围与复跑命令 |
 | [安装与发版](docs/install-release.md) 与 [分发选型](docs/distribution.md) | 源码、GitHub Releases、npm 启动器、各分发渠道权衡与维护者发版流程 |
 | [Web API](docs/web-api.md) 与 [对话分页说明](docs/transcript-paging.md) | 内部 HTTP / SSE 接口、认证 token 与有界历史分页 |

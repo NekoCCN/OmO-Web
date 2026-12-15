@@ -50,7 +50,7 @@ OmO Web gives [OmO Native](https://github.com/code-yeongyu/oh-my-openagent) a fu
   <tr>
     <td width="50%" valign="top">
       <strong>Interactive GenUI v2 cards</strong><br/>
-      Render 36 block types, 5 chart modes, 11 form field types, and teaching blocks like KaTeX math, stepped derivations, and SVG flowcharts locally in the browser. <a href="#interactive-genui-cards">Read more</a>
+      Render 63 block types, 5 chart modes, 11 form field types, and interactive lessons locally in the browser. <a href="#interactive-genui-cards">Read more</a>
     </td>
     <td width="50%" valign="top">
       <strong>Mobile, themes, and background service</strong><br/>
@@ -285,11 +285,13 @@ Native RPC callers invoke the same commands with `--json` via `prompt` and read 
 
 <p align="center"><sub>Interactive GenUI flowchart in light mode: follow branches, inspect node details, and trigger local state transitions inside the reply.</sub></p>
 
-GenUI v2 (`render_genui`, exclusive to Web sessions and not loaded in ordinary CLI runs) renders structured interactive cards inline with **36 block types**, **5 chart modes** (`bar`, `line`, `area`, `stacked-bar`, `scatter`), **11 form field types**, and **10 checked example payloads** within a 16 KiB UTF-8 JSON budget:
+GenUI v2 supports **63 block types**, **5 chart modes**, **11 form field types** and **15 examples**. Web assistants can embed a `genui` JSON fence between paragraphs or call `render_genui` (16 KiB per card).
 
 | Domain | Included blocks |
 | --- | --- |
+| **Visual explanations** | [Relationships](docs/genui-relations.json), [editorial visuals](docs/genui-studio.json), [practice](docs/genui-practice.json) and [technical diagrams](docs/genui-diagrams.json). |
 | **Teaching & technical** | Offline KaTeX MathML `math`, stepped `derivation`, interactive SVG `flowchart` (edges, loop markers, branch jumps), `algorithm-trace`, single-question `quiz`, and `flashcard`. |
+| **Interactive exploration** | Follow messages with `sequence`, inspect state changes with `snapshot`, or compare discrete samples with `experiment`. |
 | **Data & decisions** | `metrics`, `chart`, `donut`, `heatmap`, `score-matrix`, `histogram`, `range`, `gauge`, `progress`, searchable/sortable/filterable `table`, `comparison`, `callout`, `facts`, `ranked-list`, `quote`, `code`, `diff`, and live `preview`. |
 | **Workflows, layouts & forms** | `stepper`, `checklist`, `kanban`, `schedule`, `timeline`, responsive `columns`, `tabs`, `section`, `group`, draft-filling forms (`submitLabel`), local-only forms (`previewOnly: true`), and `choices`. |
 
@@ -385,7 +387,7 @@ Set `OMO_EXTERNAL_SUBAGENTS_TEST_SOURCE` to an installed `omo-ai` package direct
 | --- | --- |
 | [Usage reference](docs/usage.md) | Workspaces, environment variables, password/HTTPS/proxy setup, CLI interoperability, commands, troubleshooting |
 | [Extra OmO Extension &amp; ACP](docs/extra-omo-extension.md) | First-party vs. Extra vs. terminal-only boundaries, startup auto-install, context sampling, ACP setup |
-| [GenUI guide](docs/genui.md) &amp; [examples](docs/genui-examples.json) | All 36 v2 block types, 11 form fields, teaching blocks, validation rules, and checked payloads |
+| [GenUI guide](docs/genui.md) &amp; [examples](docs/genui-examples.json) | All 63 v2 block types, 11 form fields, teaching blocks, validation rules, and checked payloads |
 | [Background service](docs/service.md) &amp; [Windows acceptance](docs/windows-acceptance.md) | Service commands, settings and upgrades; on-device evidence and rerun commands |
 | [Install, upgrade &amp; release](docs/install-release.md) &amp; [Distribution](docs/distribution.md) | Source, GitHub Releases archive, npm launcher, packaging trade-offs, maintainer release steps |
 | [Web API](docs/web-api.md) &amp; [Transcript paging](docs/transcript-paging.md) | Internal HTTP/SSE endpoints, auth tokens, and bounded transcript paging |

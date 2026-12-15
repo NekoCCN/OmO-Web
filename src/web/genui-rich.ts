@@ -11,6 +11,11 @@ import { genuiStructured } from "./genui-structured.ts";
 import { genuiDerivation, genuiMath } from "./genui-lesson-math.ts";
 import { genuiFlowchart } from "./genui-lesson-flow.ts";
 import { genuiTrace } from "./genui-lesson-trace.ts";
+import { genuiExplore } from "./genui-lesson-explore.ts";
+import { genuiRelations } from "./genui-relations.ts";
+import { genuiStudio } from "./genui-studio.ts";
+import { genuiPractice } from "./genui-practice.ts";
+import { genuiDiagrams } from "./genui-diagrams.ts";
 import { genuiFlashcard, genuiQuiz } from "./genui-lesson-recall.ts";
 
 const numbers = new Intl.NumberFormat(uiLocale, { maximumSignificantDigits: 15 });
@@ -36,6 +41,14 @@ export function genuiRich(card: HTMLElement, surface: GenuiV2Surface, identity: 
 
   function blockView(block: GenuiV2Block, path: string): HTMLElement {
     switch (block.type) {
+      case "tree": case "layers": case "cycle": case "cause-effect": case "analogy": case "venn":
+        return genuiRelations(block, path, state);
+      case "cover": case "palette": case "specimen": case "poster": case "gallery": case "verse":
+        return genuiStudio(block, path, state);
+      case "cloze": case "ordering": case "matching": case "misconception": case "worked-example": case "glossary":
+        return genuiPractice(block, path, state);
+      case "number-line": case "fraction": case "coordinate": case "bitfield": case "waveform": case "balance":
+        return genuiDiagrams(block, path, state);
       case "text": return el("p", "plain", block.text);
       case "callout": {
         const note = el("aside", "genui-callout");
@@ -56,6 +69,9 @@ export function genuiRich(card: HTMLElement, surface: GenuiV2Surface, identity: 
       case "derivation": return genuiDerivation(block, path, state);
       case "flowchart": return genuiFlowchart(block, path, state);
       case "algorithm-trace": return genuiTrace(block, path, state);
+      case "sequence":
+      case "snapshot":
+      case "experiment": return genuiExplore(block, path, state);
       case "quiz": return genuiQuiz(block, path, state);
       case "flashcard": return genuiFlashcard(block, path, state);
       case "donut":

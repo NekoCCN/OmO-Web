@@ -29,10 +29,40 @@ export type GenuiV2Field =
 type WithBlocks = { readonly blocks: readonly GenuiV2Block[] };
 type Series<T> = readonly { readonly label: string; readonly values: readonly T[] }[];
 type Entry = { readonly label: string; readonly detail?: string };
+type AtlasItem = Required<Entry>;
+type Pair = { readonly left: string; readonly right: string };
+type Weight = { readonly label: string; readonly value: number };
+type AtlasBlock = { readonly title: string } & (
+  | { readonly type: "tree"; readonly nodes: readonly (AtlasItem & { readonly depth: number })[] }
+  | { readonly type: "layers"; readonly items: readonly AtlasItem[] }
+  | { readonly type: "cycle"; readonly items: readonly AtlasItem[] }
+  | { readonly type: "cause-effect"; readonly effect: string; readonly causes: readonly AtlasItem[] }
+  | { readonly type: "analogy"; readonly source: string; readonly target: string; readonly pairs: readonly Pair[]; readonly limit: string }
+  | { readonly type: "venn"; readonly left: string; readonly right: string; readonly leftOnly: readonly string[]; readonly both: readonly string[]; readonly rightOnly: readonly string[] }
+  | { readonly type: "cover"; readonly eyebrow: string; readonly subtitle: string; readonly theme: "ocean" | "forest" | "ember" }
+  | { readonly type: "palette"; readonly colors: readonly { readonly label: string; readonly hex: string }[] }
+  | { readonly type: "specimen"; readonly sample: string; readonly caption: string; readonly face: "serif" | "sans" | "mono" }
+  | { readonly type: "poster"; readonly value: string; readonly unit: string; readonly caption: string }
+  | { readonly type: "gallery"; readonly items: readonly (AtlasItem & { readonly motif: "orbit" | "wave" | "grid" | "peak" })[] }
+  | { readonly type: "verse"; readonly lines: readonly string[]; readonly credit: string }
+  | { readonly type: "cloze"; readonly before: string; readonly after: string; readonly answer: string; readonly hint: string; readonly explanation: string }
+  | { readonly type: "ordering"; readonly items: readonly string[]; readonly explanation: string }
+  | { readonly type: "matching"; readonly pairs: readonly Pair[]; readonly explanation: string }
+  | { readonly type: "misconception"; readonly claim: string; readonly correction: string; readonly reason: string }
+  | { readonly type: "worked-example"; readonly problem: string; readonly steps: readonly AtlasItem[]; readonly result: string }
+  | { readonly type: "glossary"; readonly items: readonly (AtlasItem & { readonly example: string })[] }
+  | { readonly type: "number-line"; readonly min: number; readonly max: number; readonly points: readonly Weight[] }
+  | { readonly type: "fraction"; readonly numerator: number; readonly denominator: number; readonly caption: string }
+  | { readonly type: "coordinate"; readonly points: readonly { readonly label: string; readonly x: number; readonly y: number }[] }
+  | { readonly type: "bitfield"; readonly fields: readonly (AtlasItem & { readonly bits: string })[] }
+  | { readonly type: "waveform"; readonly signals: readonly { readonly label: string; readonly bits: string }[] }
+  | { readonly type: "balance"; readonly left: readonly Weight[]; readonly right: readonly Weight[]; readonly caption: string }
+);
 export type GenuiV2Block = {
   readonly id?: string;
   readonly visibleWhen?: GenuiV2Condition;
 } & (
+  | AtlasBlock
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "callout"; readonly title: string; readonly text: string; readonly tone: "info" | "success" | "warning" | "error" }
   | { readonly type: "facts"; readonly title: string; readonly items: readonly { readonly label: string; readonly value: string | number }[] }
@@ -84,6 +114,12 @@ export type GenuiV2Block = {
   | { readonly type: "quiz"; readonly id: string; readonly title: string; readonly question: string; readonly explanation: string;
       readonly options: readonly { readonly id: string; readonly label: string }[]; readonly answerId: string }
   | { readonly type: "flashcard"; readonly id: string; readonly title: string; readonly prompt: string; readonly answer: string }
+  | { readonly type: "sequence"; readonly id: string; readonly title: string; readonly participants: readonly string[];
+      readonly steps: readonly { readonly from: string; readonly to: string; readonly label: string; readonly explanation: string }[] }
+  | { readonly type: "snapshot"; readonly id: string; readonly title: string; readonly labels: readonly string[];
+      readonly frames: readonly { readonly label: string; readonly values: readonly string[]; readonly active: readonly number[]; readonly explanation: string }[] }
+  | { readonly type: "experiment"; readonly id: string; readonly title: string; readonly parameter: string; readonly outputs: readonly string[];
+      readonly samples: readonly { readonly input: number; readonly values: readonly number[]; readonly explanation: string }[] }
   | { readonly type: "code"; readonly title?: string; readonly text: string }
   | { readonly type: "diff"; readonly title?: string; readonly text: string }
   | ({ readonly type: "form"; readonly id: string; readonly title: string; readonly fields: readonly GenuiV2Field[] } & (

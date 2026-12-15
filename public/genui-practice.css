@@ -1,0 +1,54 @@
+.genui-practice :is(.practice-detail, .genui-quiz-result):empty { display: none; }
+.genui-practice .practice-detail {
+  padding: var(--s2) var(--s3);
+  border-inline-start: var(--focus) solid var(--accent);
+  background: var(--accent-tint);
+}
+.genui-practice .practice-detail strong { color: var(--accent); }
+.genui-practice .practice-blank {
+  margin-inline: var(--s1);
+  padding-inline: var(--s2);
+  border-block-end: var(--focus) solid;
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+.genui-practice .practice-options { gap: var(--s1); }
+.genui-practice .button {
+  min-inline-size: var(--touch);
+  padding-inline: var(--s2);
+  border-radius: var(--r1);
+  overflow-wrap: anywhere;
+}
+.genui-practice .button[aria-pressed="true"] {
+  border-color: var(--accent-bg);
+  background: var(--accent-bg);
+  color: var(--accent-on);
+  text-decoration: underline;
+  text-underline-offset: var(--s1);
+}
+.genui-practice .practice-order { margin: 0; padding-inline-start: var(--s6); }
+.genui-practice .practice-order li::marker {
+  font-family: var(--mono);
+  color: var(--accent);
+}
+.genui-practice .practice-item {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) repeat(2, var(--touch));
+  gap: var(--s1);
+  padding-block: var(--s1);
+}
+.genui-practice .practice-order li + li { border-block-start: var(--stroke) solid var(--line); }
+.genui-practice .practice-item .button { background: var(--inset); color: var(--accent); }
+.genui-practice .practice-item .button:disabled { background: var(--surface); border-color: var(--line); color: var(--muted); }
+.genui-practice .practice-board {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s2);
+}
+.genui-practice .practice-board > div { display: grid; gap: var(--s1); }
+.genui-practice .practice-board .button {
+  justify-content: start;
+  text-align: start;
+  font-variant-numeric: tabular-nums;
+}

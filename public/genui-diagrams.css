@@ -1,0 +1,55 @@
+.genui-diagram { grid-template-columns: minmax(0, 1fr); }
+.genui-diagram .diagram-row, .genui-diagram .diagram-key {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s1) var(--s3);
+}
+.genui-diagram .diagram-key { justify-content: start; flex-wrap: wrap; color: var(--accent); }
+.genui-diagram .diagram-total { color: var(--accent); font-size: var(--h2); }
+.genui-diagram svg {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
+  fill: var(--accent-bg);
+  background: var(--inset);
+  border-radius: var(--r1);
+}
+.genui-diagram svg path, .genui-diagram .diagram-ring {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: var(--focus);
+  vector-effect: non-scaling-stroke;
+}
+.genui-diagram svg .diagram-guide { stroke: var(--edge); stroke-dasharray: var(--s1); }
+.genui-diagram svg text { fill: var(--ink); font: 600 var(--body) var(--mono); }
+.genui-diagram[data-atlas="coordinate"] svg,
+.genui-diagram[data-atlas="number-line"] :is(svg, .diagram-row) {
+  inline-size: min(100%, var(--dialog-width));
+  margin-inline: auto;
+}
+.genui-diagram[data-atlas="coordinate"] .button { padding-inline: var(--s1); font-size: var(--small); }
+.genui-diagram[data-atlas="number-line"] svg { background: transparent; }
+.genui-diagram .diagram-fraction {
+  display: flex;
+  border: var(--stroke) solid var(--edge);
+  border-radius: var(--r1);
+  overflow: hidden;
+  background: var(--inset);
+}
+.genui-diagram .diagram-fraction > span { flex: 1; block-size: var(--touch); }
+.genui-diagram .diagram-fraction > span + span { box-shadow: inset var(--stroke) 0 var(--edge); }
+.genui-diagram .diagram-fraction .diagram-filled { background: var(--accent-bg); }
+.genui-diagram .diagram-fraction .diagram-filled + .diagram-filled { box-shadow: inset var(--stroke) 0 var(--accent-on); }
+.genui-diagram .diagram-bits { font-family: var(--mono); overflow-wrap: anywhere; }
+.genui-diagram[data-atlas="bitfield"] .button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex-basis: calc(4 * var(--s8));
+  gap: var(--s1);
+  padding: var(--s2);
+}
+.genui-diagram[data-atlas="waveform"] svg { block-size: var(--s8); background: var(--surface); border-radius: 0; }
+.genui-diagram[data-atlas="waveform"] svg rect { fill: var(--running-surface); }
+.genui-diagram[data-atlas="waveform"] .button { flex: none; min-inline-size: var(--touch); padding-inline: var(--s1); }
+.genui-diagram[data-atlas="balance"] svg { block-size: var(--s3); }
+.genui-diagram[data-atlas="balance"] svg:last-of-type rect { fill: var(--muted); }

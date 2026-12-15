@@ -5,7 +5,12 @@ const encoder = new TextEncoder();
 const cutoff = "\n\n[More data in the GenUI card]";
 const display = value => Array.isArray(value) ? value.join(", ") || "—" : value === undefined || value === "" ? "—" : String(value);
 const entry = item => `${item.label}${item.detail ? ` — ${item.detail}` : ""}`;
-const teachingTypes = new Set(["math", "derivation", "flowchart", "algorithm-trace", "quiz", "flashcard"]);
+const teachingTypes = new Set([
+  "math", "derivation", "flowchart", "algorithm-trace", "quiz", "flashcard",
+  "sequence", "snapshot", "experiment",
+  "tree", "layers", "cycle", "cause-effect", "analogy", "venn", "cover", "palette", "specimen", "poster", "gallery", "verse",
+  "cloze", "ordering", "matching", "misconception", "worked-example", "glossary", "number-line", "fraction", "coordinate", "bitfield", "waveform", "balance",
+]);
 
 function hasTeaching(blocks) {
   return blocks.some(block => teachingTypes.has(block.type) || (block.blocks && hasTeaching(block.blocks)) ||
@@ -17,6 +22,29 @@ function* blockText(blocks, state) {
   // The fallback is a static inventory, including all tabs and conditional content.
   for (const block of blocks) {
     switch (block.type) {
+      case "tree": yield [block.title, ...block.nodes.map(n => "  ".repeat(n.depth) + entry(n))].join("\n"); break;
+      case "layers": case "cycle": case "gallery": yield [block.title, ...block.items.map(entry),
+        ...(block.type === "cycle" ? [`↺ ${block.items[0].label}`] : [])].join("\n"); break;
+      case "cause-effect": yield [block.title, ...block.causes.map(entry), `→ ${block.effect}`].join("\n"); break;
+      case "analogy": yield [block.title, `${block.source} ↔ ${block.target}`, ...block.pairs.map(p => `${p.left} ↔ ${p.right}`), block.limit].join("\n"); break;
+      case "venn": yield [block.title, `${block.left}: ${display(block.leftOnly)}`, `∩ ${display(block.both)}`, `${block.right}: ${display(block.rightOnly)}`].join("\n"); break;
+      case "cover": yield [block.eyebrow, block.title, block.subtitle].join("\n"); break;
+      case "palette": yield [block.title, ...block.colors.map(c => `${c.label}: ${c.hex}`)].join("\n"); break;
+      case "specimen": yield [block.title, block.face, block.sample, block.caption].join("\n"); break;
+      case "poster": yield [block.title, `${block.value} ${block.unit}`, block.caption].join("\n"); break;
+      case "verse": yield [block.title, ...block.lines, block.credit].join("\n"); break;
+      case "cloze": yield [block.title, `${block.before} [${block.answer}] ${block.after}`, block.hint, block.explanation].join("\n"); break;
+      case "ordering": yield [block.title, block.items.join(" → "), block.explanation].join("\n"); break;
+      case "matching": yield [block.title, ...block.pairs.map(p => `${p.left} ↔ ${p.right}`), block.explanation].join("\n"); break;
+      case "misconception": yield [block.title, `✗ ${block.claim}`, `✓ ${block.correction}`, block.reason].join("\n"); break;
+      case "worked-example": yield [block.title, block.problem, ...block.steps.map(entry), block.result].join("\n"); break;
+      case "glossary": yield [block.title, ...block.items.map(i => `${entry(i)} (${i.example})`)].join("\n"); break;
+      case "number-line": yield [block.title, `${block.min} … ${block.max}`, ...block.points.map(p => `${p.label}: ${p.value}`)].join("\n"); break;
+      case "fraction": yield [block.title, `${block.numerator}/${block.denominator}`, block.caption].join("\n"); break;
+      case "coordinate": yield [block.title, ...block.points.map(p => `${p.label}: (${p.x}, ${p.y})`)].join("\n"); break;
+      case "bitfield": yield [block.title, ...block.fields.map(f => `${entry(f)}: ${f.bits}`)].join("\n"); break;
+      case "waveform": yield [block.title, ...block.signals.map(s => `${s.label}: ${s.bits}`)].join("\n"); break;
+      case "balance": yield [block.title, ...[block.left, block.right].map(side => side.map(i => `${i.label}: ${i.value}`).join(" + ")), block.caption].join("\n"); break;
       case "text": yield block.text; break;
       case "callout": yield `[${block.tone}] ${block.title}\n${block.text}`; break;
       case "facts": yield [block.title, ...block.items.map(item => `${item.label}: ${item.value}`)].join("\n"); break;
@@ -73,6 +101,16 @@ function* blockText(blocks, state) {
       case "quiz": yield [block.title, block.question, ...block.options.map((option, index) => `${index + 1}. ${option.label}`),
         `Answer: ${block.options.find(option => option.id === block.answerId)?.label}`, block.explanation].join("\n"); break;
       case "flashcard": yield [block.title, block.prompt, `Answer: ${block.answer}`].join("\n"); break;
+      case "sequence": yield [block.title, `Participants: ${block.participants.join(", ")}`,
+        ...block.steps.flatMap((step, index) => [`${index + 1}. ${step.from} → ${step.to}: ${step.label}`, step.explanation])].join("\n"); break;
+      case "snapshot": yield [block.title, block.labels.join(" | "),
+        ...block.frames.flatMap((frame, index) => {
+          const active = new Set(frame.active);
+          return [`${index + 1}. ${frame.label}`, block.labels.map((label, cellIndex) =>
+            `${label}: ${display(frame.values[cellIndex])}${active.has(cellIndex) ? " [active]" : ""}`).join(" | "), frame.explanation];
+        })].join("\n"); break;
+      case "experiment": yield [block.title, [block.parameter, ...block.outputs].join(" | "),
+        ...block.samples.flatMap(sample => [[sample.input, ...sample.values].join(" | "), sample.explanation])].join("\n"); break;
       case "form": yield [block.title, ...block.fields.map(field => {
         const selected = value => field.options?.find(option => option.value === value)?.label ?? value;
         const suggested = Array.isArray(field.default) ? field.default.map(selected) : selected(field.default);

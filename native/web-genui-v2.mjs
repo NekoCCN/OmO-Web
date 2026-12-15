@@ -170,6 +170,16 @@ function validFlowchart({ nodes, edges }) {
 function validBlock(block, fields) {
   if (block.visibleWhen && !validCondition(block.visibleWhen, fields)) return false;
   switch (block.type) {
+    case "tree": return block.nodes.every((node, i) => i === 0 ? node.depth === 0 : node.depth > 0 && node.depth <= block.nodes[i - 1].depth + 1);
+    case "venn": return block.left !== block.right && unique([...block.leftOnly, ...block.both, ...block.rightOnly]);
+    case "ordering": return unique(block.items);
+    case "matching": return unique(block.pairs.map(pair => pair.left)) && unique(block.pairs.map(pair => pair.right));
+    case "cloze": return Boolean(block.before || block.after);
+    case "glossary": return unique(block.items.map(item => item.label));
+    case "number-line": return block.min < block.max && block.points.every(point => within(point.value, block));
+    case "fraction": return block.numerator <= block.denominator;
+    case "bitfield": return block.fields.reduce((n, f) => n + f.bits.length, 0) <= 64;
+    case "waveform": return unique(block.signals.map(s => s.label)) && block.signals.every(s => s.bits.length === block.signals[0].bits.length);
     case "table": {
       const { columns, rows, rowDetails, filter } = block;
       if (rows.some(row => row.length !== columns.length) || (rowDetails && rowDetails.length !== rows.length)) return false;
@@ -197,6 +207,18 @@ function validBlock(block, fields) {
     case "algorithm-trace": return block.frames.every(frame => frame.line <= block.pseudocode.length && unique(frame.state.map(value => value.label)));
     case "quiz": return unique(block.options.map(option => option.id)) && unique(block.options.map(option => option.label)) &&
       block.options.some(option => option.id === block.answerId);
+    case "sequence": {
+      const participants = new Set(block.participants);
+      return participants.size === block.participants.length &&
+        block.steps.every(step => participants.has(step.from) && participants.has(step.to));
+    }
+    case "snapshot":
+      return unique(block.labels) && block.frames.every(frame =>
+        frame.values.length === block.labels.length && unique(frame.active) &&
+        frame.active.every(index => index < block.labels.length));
+    case "experiment":
+      return unique(block.outputs) && block.samples.every((sample, index) =>
+        sample.values.length === block.outputs.length && (index === 0 || block.samples[index - 1].input < sample.input));
     default: return true;
   }
 }
