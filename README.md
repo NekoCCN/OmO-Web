@@ -1,402 +1,401 @@
-<div align="center">
+<h1 align="center">OmO Web</h1>
 
-# OmO Web & Extra OmO Extension
+<p align="center"><strong>A self-hosted workspace for OmO Native</strong><br>Resume terminal sessions, coordinate agents, and review running applications from a browser.</p>
 
-**Browser workbench and extension suite for [OmO Native](https://github.com/code-yeongyu/oh-my-openagent) (targeting `5.1.108`).**
-Continue terminal sessions in your browser, manage prompts, modes, compaction, subagent routes, and ACP backends from dedicated panels, and inspect live DAGs or interactive GenUI cards across desktop and mobile.
+<p align="center">
+  <a href="https://www.npmjs.com/package/omo-web"><img alt="npm version" src="https://img.shields.io/npm/v/omo-web?style=flat-square&amp;logo=npm&amp;color=cb3837"></a>
+  <a href="https://github.com/NekoCCN/OmO-Web/releases/latest"><img alt="Latest GitHub release" src="https://img.shields.io/github/v/release/NekoCCN/OmO-Web?style=flat-square&amp;logo=github&amp;color=3468b5"></a>
+  <a href="#installation"><img alt="Bun 1.3 or later" src="https://img.shields.io/badge/Bun-1.3%2B-f2ceab?style=flat-square&amp;logo=bun"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-137c70?style=flat-square"></a>
+</p>
 
-[![npm version](https://img.shields.io/npm/v/omo-web?style=flat-square&logo=npm)](https://www.npmjs.com/package/omo-web)
-[![GitHub release](https://img.shields.io/github/v/release/NekoCCN/OmO-Web?style=flat-square&logo=github)](https://github.com/NekoCCN/OmO-Web/releases/latest)
-[![Extra OmO Extension](https://img.shields.io/badge/Extra-NekoCCN%2Fextra--omo--extension-0f766e?style=flat-square&logo=github)](https://github.com/NekoCCN/extra-omo-extension)
-[![License: MIT](https://img.shields.io/badge/license-MIT-2f81f7?style=flat-square)](LICENSE)
-[![Bun >= 1.3](https://img.shields.io/badge/Bun-%E2%89%A51.3-fbf0df?style=flat-square&logo=bun&logoColor=14151a)](https://bun.sh)
-[![Platforms: Linux | Windows](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-57606a?style=flat-square)](#supported-platforms)
+<p align="center"><a href="#installation"><strong>Quick start</strong></a> · <a href="#features">Features</a> · <a href="#contents">Contents</a> · <a href="#development">Development</a> · <a href="README.zh-CN.md">简体中文</a></p>
 
-**English** · [简体中文](README.zh-CN.md)
-
-[Quick start](#quick-start) · [Architecture](#architecture-and-boundaries) · [Session handoff](#session-continuity) · [Workbench](#omo-web-workbench) · [Extra guide](#extra-omo-extension-guide) · [GenUI](#interactive-genui-cards) · [Mobile](#mobile-workspace) · [Service & remote](#background-service-and-remote-access) · [Platforms](#supported-platforms) · [Docs](#documentation-and-development)
-
-</div>
-
-![OmO Web desktop workbench in dark mode: workspace-grouped sessions on the left, the Release readiness conversation in the center with a succeeded render_genui call showing a MathML limit formula and step 2 of a stepped derivation, the composer with model, thinking, send mode, and Prompt library controls below, and the docked Run details panel on the right showing Context usage, Context composition text sizes, and Auto-compaction controls](docs/images/readme-v040-overview.webp)
-
-<p align="center"><sub>OmO Web desktop workbench: workspace-grouped sessions on the left, live chat and GenUI in the center, and Run details with Extra controls on the right.</sub></p>
-
-OmO Web gives [OmO Native](https://github.com/code-yeongyu/oh-my-openagent) a full browser workbench, while [Extra OmO Extension](https://github.com/NekoCCN/extra-omo-extension) adds prompt management, session modes, per-model compaction thresholds, subagent route editing, ACP backend management, and TUI layout tools. Together, they keep models, credentials, tool permissions, and session journals on your local machine while giving you clean visual panels in the browser and matching commands in the terminal.
-
-## At a glance
-
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <strong>Sessions that travel</strong><br/>
-      Pick up a CLI session in the browser with <b>Continue in Web</b>, watch or control live Linux terminals with <b>Follow CLI</b> and <b>CLI live</b>, hand back with <b>Continue in CLI</b>, or branch via <b>Fork</b> and <b>Clone</b>. <a href="#session-continuity">Read more</a>
-    </td>
-    <td width="50%" valign="top">
-      <strong>Extra: 7 selected of 8 packaged</strong><br/>
-      OmO Web selects 7 of Extra's 8 extensions (omitting <code>herdr-status</code>): 5 map directly to workbench panels via structured RPC, while 2 focus on terminal UI with read-only queries. <a href="#extra-omo-extension-guide">Read more</a>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <strong>Projects, files, and live turns</strong><br/>
-      Group sessions by workspace, page older history, attach up to 4 images, download files via <code>send_file</code>, steer or queue turns mid-stream, and answer Native questions inline. <a href="#omo-web-workbench">Read more</a>
-    </td>
-    <td width="50%" valign="top">
-      <strong>Subagents, routing, and mixed DAGs</strong><br/>
-      Edit Native roles and categories, configure ACP bindings and Thinking overrides, build mixed Native + ACP DAGs, and read subagent Markdown output beside the chat. <a href="#subagents-model-routing-and-dags">Read more</a>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <strong>Interactive GenUI v2 cards</strong><br/>
-      Render 63 block types, 5 chart modes, 11 form field types, and interactive lessons locally in the browser. <a href="#interactive-genui-cards">Read more</a>
-    </td>
-    <td width="50%" valign="top">
-      <strong>Mobile, themes, and background service</strong><br/>
-      Use overlay drawers on phones, pick from 5 palettes and light/dark/system themes, and run per-user background services via <code>systemd --user</code> or Windows Task Scheduler. <a href="#background-service-and-remote-access">Read more</a>
-    </td>
-  </tr>
+<table align="center" width="100%">
+<tr>
+<td width="33%" align="center"><a href="#working-across-sessions"><strong>Sessions</strong></a><br>One history across CLI and Web</td>
+<td width="34%" align="center"><a href="#parallel-execution"><strong>Agent graphs</strong></a><br>Native and ACP tasks in one DAG</td>
+<td width="33%" align="center"><a href="#development-server-previews"><strong>Live previews</strong></a><br>Local apps on a second device</td>
+</tr>
 </table>
 
-## Architecture and boundaries
+![A patch for a search race, its regression tests, and the graph of work in progress](docs/images/tour-en-desktop.webp)
 
-![Three-layer architecture diagram showing Browser Workbench, Bun Local Web Service with Private Stdio Host, and OmO Native target 5.1.108 with Extra 7-of-8 extension layering](docs/images/readme-architecture-en.svg)
+## Features
 
-<p align="center"><sub>Three-layer architecture: browser UI in OmO Web, private stdio RPC host in the Bun server, and local models, permissions, and Extra extensions under OmO Native.</sub></p>
+An OmO Web session brings the proposed change, the work behind it, and the running application into one view. A reviewer can trace a patch back to an individual agent, inspect the tests it ran, and open the development build from a second device.
 
-## Quick start
+**Sessions and history**
 
-### Prerequisites
+- [Workspace index](#working-across-sessions). Search by title or path, preview native logs, and manage selections across repositories.
+- [Session tree](#working-across-sessions). Recover a previous prompt for revision or clone the context to compare two implementations independently.
+- [CLI handoff](#workspace-selection-and-terminal-access). Move between the terminal and browser without copying history. Linux also supports read-only following and live control.
+- [In-flight requests](#messages-and-commands). Answer permission prompts, correct a running task, or queue a follow-up for the next turn.
 
-- **[Bun 1.3+](https://bun.sh/docs/installation)** (`>=1.3.0`) to run the OmO Web server.
-- **[OmO Native](https://github.com/code-yeongyu/oh-my-openagent)** (`omo` Native CLI, not the legacy OpenCode plugin; currently targeting **5.1.108**) installed with at least one configured model.
-- **Node.js 18+** if you install the global npm launcher (`omo-web`).
+**Agents and execution**
 
-### 1. Install and launch OmO Web
+- [Subagent controls](#parallel-execution). Inspect the output and effective model of each worker, send it a message, or cancel its task independently.
+- [DAG editor](#dispatch-and-monitoring). Combine native and ACP workers in one dependency graph and review the execution order of parallel branches.
+- [Background jobs](#dispatch-and-monitoring). Track servers, test processes, and event monitors alongside current and historical task lists.
+- [Tool history](#messages-and-commands). Review grouped searches and file reads, then inspect the arguments and result of an individual call.
+
+**Models and context**
+
+- [ACP routing](#acp-and-context-management). Bind a role or category to a backend and model, with per-task overrides that leave the saved route intact.
+- [Prompt library](#model-selection-and-project-instructions). Apply project instructions on every turn or at session start and after compaction.
+- [Session modes](#acp-and-context-management). Choose `omo` for orchestration guidance, `standard` for base instructions, or `bot` for delegated execution.
+- [Context budgets](#acp-and-context-management). Set model-specific compaction thresholds and compare token usage, cache hit rates, and estimated cost.
+
+**Results and remote access**
+
+- [File exchange](#files-and-interactive-results). Upload test inputs, preview local images inline, and retrieve reports or build artifacts with `send_file`.
+- [Development previews](#development-server-previews). Use `send_link` to reach local and LAN applications through one authenticated origin, with deep links, WebSockets, SSE, and Vite hot updates.
+- [GenUI](#genui). Combine 63 block types into interactive reports, forms, sequence diagrams, and stepwise algorithm traces.
+- [Mobile review](#mobile-layout-and-appearance). Inspect patches and running tasks on a phone. Choose from five palettes, light and dark modes, and English or Simplified Chinese.
+- [Self-hosting](#deployment). Serve HTTPS directly or behind a reverse proxy, with persistent user services on Linux and Windows.
+
+## Contents
+
+| Area | Sections |
+| --- | --- |
+| Getting started | [Installation](#installation) · [Release archives](#release-archives) · [Source checkout](#development) |
+| Workspace | [Session history](#working-across-sessions) · [Terminal access](#workspace-selection-and-terminal-access) · [Commands](#messages-and-commands) |
+| Execution | [Parallel agents](#parallel-execution) · [Graph editor and jobs](#dispatch-and-monitoring) · [Project instructions](#model-selection-and-project-instructions) · [ACP and context](#acp-and-context-management) |
+| Review | [Application previews](#development-server-previews) · [Origin grants](#origin-grants-and-expiration) · [Files](#files-and-interactive-results) · [GenUI](#genui) · [Mobile](#mobile-layout-and-appearance) |
+| Operations | [Deployment](#deployment) · [TLS](#direct-https) · [Reverse proxy](#reverse-proxy) · [Service lifecycle](#service-lifecycle) · [Environment](#configuration-reference) |
+| Contributors | [Development](#development) · [Source map](#source-map) · [HTTP and SSE](#http-and-events) · [Checks and packaging](#checks-and-packaging) · [Troubleshooting](#troubleshooting) |
+
+## Installation
+
+Install Bun 1.3 or later and configure a model in the OmO Native CLI (`omo`). The npm launcher requires Node.js 18 or later.
 
 ```sh
 npm install -g omo-web
-cd /path/to/your/project
 omo-web
 ```
 
-Pick a workspace in the launcher and select **Start web**, then open the printed URL (usually `http://127.0.0.1:4317`). Use `omo-web tui` to open the interactive menu explicitly, or `omo-web serve` in scripts to configure host, port, and workspaces from environment variables.
+Run `omo-web` from a project directory. The launcher configures the workspace and access policy. The default listener is [127.0.0.1:4317](http://127.0.0.1:4317). For unattended startup with environment variables, use `omo-web serve`.
 
-Want to run from a source checkout or download a verified Bun-only `.tar.gz` release archive? See [Install, upgrade, and release](docs/install-release.md) and [Distribution options](docs/distribution.md).
+Open a project and select an existing session or start a new one. A useful first request is to identify the project's test commands without modifying files. The inspector records the model and tool calls used to produce the answer. Model credentials remain in the native profile, separate from the password for browser access.
 
-### 2. Enable Extra OmO Extension
+### Release archives
 
-You have two ways to use Extra depending on whether you start in the browser or the terminal:
-
-- **Automatic in OmO Web:** At startup, OmO Web checks your Native profile directory (`OMO_WEB_CLI_AGENT_DIR`, then `OMO_CODING_AGENT_DIR`, `SENPI_CODING_AGENT_DIR`, `PI_CODING_AGENT_DIR`, or `~/.omo/agent`). If a verified `NekoCCN/extra-omo-extension` checkout is already there, Web reuses it without duplicating files or changing CLI extension filters. When none is present, Web only tries to install the [pinned revision `cc9331c`](https://github.com/NekoCCN/extra-omo-extension/tree/cc9331cdfb1e5aca9e4bf77cdf8b5219893cff1b) within an ~22s startup budget; it does not auto-install a newer ACP adapter.
-- **Standalone in OmO CLI / TUI:** Run the command below, then restart OmO or run `/reload` in an idle session to load all 8 extensions from [`package.json`](https://github.com/NekoCCN/extra-omo-extension/blob/main/package.json):
+The [release page](https://github.com/NekoCCN/OmO-Web/releases) provides a compressed distribution and a matching checksum. The archive includes the browser assets and server bundle. The following Linux example uses version 0.1.45 and assumes an existing project directory at `$HOME/projects`.
 
 ```sh
-omo install git:github.com/NekoCCN/extra-omo-extension
+VERSION=0.1.45
+ARCHIVE="omo-web-$VERSION.tar.gz"
+sha256sum -c "$ARCHIVE.sha256" &&
+tar xzf "$ARCHIVE" &&
+OMO_WEB_WORKSPACES="$HOME/projects" bun --no-env-file "omo-web-$VERSION/dist/server.js"
 ```
 
-To load only specific extensions in the CLI, list their paths under `extensions` in your Native `settings.json`:
+For the interactive launcher without registry access, verify the `.tgz` asset and install it locally with `npm install -g ./omo-web-0.1.45.tgz`.
 
-```json
-{
-  "packages": [
-    {
-      "source": "git:github.com/NekoCCN/extra-omo-extension",
-      "extensions": ["extensions/agent-detail-style/index.js"]
-    }
-  ]
-}
-```
+## Working across sessions
 
-> [!NOTE]
-> If offline flags (`OMO_OFFLINE`, `SENPI_OFFLINE`, or `PI_OFFLINE`) are set, another instance holds `web-extra-install.lock`, provenance checks fail, or installation times out, OmO Web still starts normally without Extra panels. Core Web features (sessions, files, context composition sampling, and GenUI) work without Extra.
+A workspace identifies a directory on the host. An OmO profile supplies model configuration and session history. Multiple workspaces can share one profile, and a single repository can have separate conversations for implementation, review, and testing.
 
-## Session continuity
+The session overview groups native logs by directory. Removing a session from the Web sidebar leaves its log intact. Removing the CLI record moves a verified idle log to `.omo-web-trash/` alongside the original logs.
 
-![Workflow diagram comparing Terminal-to-Browser session handoff and ACP staged dispatch boundaries](docs/images/readme-continuity-acp-en.svg)
+![Session history with cross-directory selection and a read-only preview](docs/images/tour-en-sessions.webp)
 
-OmO Web shares the same Native session journal directory as your local CLI whenever both point to the same OmO profile:
-
-1. Run `omo-web`, select a working directory, review **Access settings**, and choose **Start web** (or register a background instance under **Background service** on Linux and Windows).
-2. Open the printed URL, go to **Sessions** in the sidebar, pick the project folder and CLI record, and click **Continue in Web** (quit that session in its terminal first so Native ownership checks pass). Click **New session** to start a fresh thread.
-3. To return to the terminal, wait for the active turn and any pending questions to finish, then select **Manage session -> Continue in CLI** and run the printed command.
-
-| Goal | Action | Behavior |
-| --- | --- | --- |
-| Move a terminal session into the browser | **Continue in Web** | Takes over the shared session journal; quit the session in its terminal first so Native ownership checks succeed. |
-| Watch a running terminal session on Linux | **Follow CLI** | Read-only view of the active terminal conversation from an authorized workspace. |
-| Control a live terminal session on Linux | **CLI live** | Attach to a TUI with Native control enabled to view replies, send messages, or stop the current turn. Private prompts stay in the terminal. |
-| Branch without touching the original | **Fork / Clone** | Fork from an earlier message or clone the current branch into a separate Web session while keeping the source intact. |
-
-Finish the active turn and answer pending questions before handing a session off. Custom `sessionDir` overrides outside the default profile workspace layout aren't supported for shared discovery.
-
-## OmO Web workbench
-
-### History, workspaces, and files
-
-- **Find the conversation you need:** The sidebar groups sessions by workspace. **Sessions** lists actual CLI records so duplicate titles stay separate. Preview a transcript before resuming, or click **Load older messages** to page backward through long sessions.
-- **Clean up the rail or CLI history:** **Pause** stops the active turn and clears its queue while preserving your draft. **Remove from Web** removes a thread from the sidebar and leaves its journal untouched. On Linux and x64 Windows with local NTFS, **Delete from CLI** moves selected idle journals to `.omo-web-trash/` for recovery.
-- **Work with local files:** Use **Open directory** to browse folders, then **Use for sessions** to add a project root to the workbench. Attach up to 4 PNG, JPEG, GIF, or WebP images per message (about 2 MiB each). Ask the assistant to send artifacts with `send_file` for clickable, HTTP range-resumable workspace downloads.
-- **Preview a trusted HTTP service:** With password protection enabled, set `OMO_WEB_LINK_ORIGINS` to exact local or private IPv4 origins such as `http://127.0.0.1:5173`. Ask for a [`send_link`](docs/usage.md#临时网页-send_link) preview in chat. This grants access to the entire configured origin, including writes. Off by default; restarting OmO Web invalidates all links.
-- **Readable transcripts:** Replies render Markdown, TeX math, syntax-highlighted code, tables, footnotes, and task lists. Consecutive read-only lookups collapse into a grouped inspection card that expands to show each tool's arguments and result.
-
-<table align="center">
-  <tr><th>History preview</th><th>Context &amp; threshold</th><th>Background jobs</th></tr>
-  <tr>
-    <td><img src="docs/images/readme-session-preview.webp" width="250" alt="Session history preview with a Load older messages button" /></td>
-    <td><img src="docs/images/readme-context-threshold.webp" width="250" alt="Context usage bar and auto-compaction threshold slider with numeric entry" /></td>
-    <td><img src="docs/images/readme-background-jobs.webp" width="250" alt="Background jobs panel showing shell and monitor states" /></td>
-  </tr>
-</table>
-
-<details>
-<summary>See grouped tool ledger &amp; todo rendering</summary>
-
-<p align="center"><img src="docs/images/tool-ledger.webp" width="420" alt="Grouped inspection tool calls, Todo summary, and Bash output in the OmO Web transcript" /></p>
-
-</details>
-
-### Live runtime, context, and commands
-
-Replies stream in real time. While a turn is running, **Steer** redirects the active turn and **Queue** schedules your message right after it; if the turn has already stopped or the session is idle, sending with either mode selected starts a normal turn. Inline cards handle Native confirmations, choices, text inputs, and structured questions, while private credential or approval prompts stay in the local CLI. OmO Web doesn't override tool permissions; OmO Native enforces your policy.
-
-| Where to open | What you'll find |
+| Task | Operation |
 | --- | --- |
-| **Options** in composer | Model, thinking level, send mode, and **Prompt library** (sits inline beside model controls on wide screens). |
-| **Manage session -> Run settings** | Live session mode, fast mode for supported models, session auto-compaction toggle, and manual compaction. |
-| **Run details -> Overview** | Context window percentage, compaction trigger bar, expandable **Context composition** (sampled UTF-8 text sizes, entry counts, active tool count; not per-item token billing), and Extra **Auto-compaction** threshold controls. |
-| **Run details -> Agents / DAG** | Browse Native and ACP routes, launch ACP agents, read subagent output beside chat, inspect wave graphs, or build a new mixed DAG. |
-| **Run details -> Todo / Jobs** | View current and past todos, shell jobs, monitors, branch memory, and the project's `AGENTS.md`. |
-| **Run details -> Tools** | Inspect commands, extensions, and MCP servers loaded in this session, or manage ACP backends. |
+| Revisit a decision | Inspect the session tree with `/tree` |
+| Revise an earlier request | Use `/fork` to recover the text as a draft |
+| Compare alternative implementations | Use `/clone` to continue independently from the same context |
+| Resume in a terminal | Move the session to the CLI and run the command supplied by the host |
 
-Type `/` or `$` in an empty composer to search commands and skills, then press Enter or Tab to fill your draft. For the full picker or command mode, open **Manage session -> CLI compatibility**.
+During a run, a correction can reach the active turn or wait in the input queue. Each browser keeps its own unsent drafts. Permission requests and questions remain visible separately from the tool summaries.
 
-<details>
-<summary>Built-in slash shortcuts in the composer</summary>
+### Workspace selection and terminal access
 
-| Goal | Commands |
+Search the sidebar by title or path. The host directory browser accepts absolute paths, creates folders, and handles batches of up to 16 files. Persistent roots use `:` as the separator on Linux and `;` on Windows.
+
+The directory browser lists files on the host, including folders outside the browser device. Adding a workspace affects future sessions. Existing sessions retain their working directories. Set `OMO_WEB_WORKSPACES` to retain a list of projects across restarts.
+
+![Host directory browser with folder creation and batch uploads](docs/images/tour-en-workspace.webp)
+
+On Linux, Follow provides a read-only view of a local CLI session. Live control allows messages and cancellation while the terminal retains ownership, provided the CLI has native control enabled. A full handoff requires the previous owner to release the session first.
+
+### Messages and commands
+
+Long sessions load recent messages first. Scrolling back retrieves earlier pages. Consecutive searches and file reads appear as a group with the arguments and output of each call available for inspection. Responses support syntax highlighting, Markdown tables, task lists, footnotes, and TeX. Pausing a session stops the current turn and clears queued input while retaining the draft.
+
+Use `/` to search commands and `$` to search skills. A selection fills the composer. Prefix a slash with a space to submit it as ordinary text.
+
+| Commands | Operation |
 | --- | --- |
-| Start, resume, or rename sessions | `/new`, `/resume`, `/rename` (`/name`) |
-| Inspect session info or branch tree | `/session`, `/tree` |
-| Branch or duplicate from here | `/fork`, `/clone` |
-| Switch model, thinking level, fast mode, or compact | `/model`, `/thinking`, `/fast`, `/compact` |
-| Open current session settings or copy reply | `/settings` (`/setting`), `/copy` |
-| View todos, subagents, DAGs, or project rules | `/todo`, `/tasks`, `/dag`, `/rules` |
-| Open command and hotkey reference | `/help`, `/hotkeys` |
+| `/new`, `/resume`, `/rename` | Manage session identity and history |
+| `/session`, `/tree`, `/fork`, `/clone` | Inspect a session or continue from earlier work |
+| `/model`, `/thinking`, `/fast` | Select a model, reasoning effort, or fast mode |
+| `/settings`, `/compact` | Adjust run settings or compact context |
+| `/tasks`, `/dag`, `/todo`, `/rules` | Inspect agents, graphs, plans, or project instructions |
+| `/copy`, `/help`, `/hotkeys` | Copy the last answer or look up available controls |
 
-</details>
+[Contents](#contents)
 
-### Subagents, model routing, and DAGs
+## Parallel execution
 
-<table align="center">
-  <tr><th>Native and ACP routes</th><th>Mixed DAG editor</th><th>Subagent output reader</th></tr>
-  <tr>
-    <td><img src="docs/images/readme-acp-routes.webp" width="250" alt="Roles and categories showing Native models beside ACP bindings" /></td>
-    <td><img src="docs/images/readme-dag-editor.webp" width="250" alt="DAG editor assigning different routes and models to ACP and Native nodes" /></td>
-    <td><img src="docs/images/readme-agent-reader.webp" width="250" alt="Floating subagent reader with final answer and recorded tool activity" /></td>
-  </tr>
-</table>
+In a regression run, a browser test and a type check can start independently. A reporting task that requires both results has two incoming edges. The graph records these dependencies explicitly, including the route and effective model for each node.
 
-<details>
-<summary>See a live two-wave DAG beside grouped tool output</summary>
+![Execution waves and dependencies for a selected browser test](docs/images/tour-en-agents.webp)
 
-![OmO Web capture showing grouped tool output beside a running two-wave runtime DAG](docs/images/readme-desktop.webp)
+Each subagent has an activity log. A reviewer can inspect the test source, send a revised reproduction case to the browser agent, or cancel that task without interrupting unrelated work.
 
-</details>
+![Browser regression code in the activity log of an individual subagent](docs/images/tour-en-files.webp)
 
-- **Choose routes and models:** Under **Run details -> Agents -> Roles and categories**, search Native roles and categories alongside ACP bindings. Edit Native models, Thinking levels, or descriptions, configure ACP bindings, or add a custom role/category with **New route**.
-- **Compose mixed DAGs:** Under **Run details -> DAG -> New DAG**, set a route, model, task brief, and dependencies per node. Mix Native and ACP nodes in one graph without touching your main session model or chat draft. Routes that don't support overrides inherit their saved route model.
-- **Inspect while busy, dispatch when idle:** While a turn runs, you can inspect Overview, Context composition, Roles, ACP agents, and even fill out a New DAG draft. Saves, clears, and dispatches wait until the session is idle.
-- **Read subagent output inline:** Launch an external agent from **ACP agents** or open any subagent run to read its Markdown output and tool activity in the floating reader.
+### Dispatch and monitoring
 
-## Extra OmO Extension guide
+One-off dispatch accepts a role, category, or ACP backend. A model override applies to the dispatched task without changing the saved route.
 
-### 7 selected vs. 8 packaged, and management vs. terminal UI
+![One-off dispatch and the available agent routes](docs/images/tour-en-subagents.webp)
 
-![Diagram of all 8 extensions in Extra OmO Extension showing 7 selected by OmO Web vs 1 omitted, split into 5 Web workbench management extensions, 2 terminal UI extensions with read-only queries, and 1 terminal-only Herdr theme](docs/images/readme-extra-matrix-en.svg)
+The DAG editor supports native and ACP nodes in the same graph. While one graph runs, its definition stays fixed. Another graph can be drafted and validated before the session becomes idle.
 
-`extra-omo-extension` ships **8 extensions** in its `package.json`. At startup, OmO Web selects **7** of them (`acpagent`, `agent-detail-style`, `auto-compact`, `planning-guide`, `prompts`, `sidebar-density`, `subagent-model`) and omits `herdr-status`. Within those 7, **5 management extensions** expose full controls inside Web panels via structured Native RPC (`omo.web.extra` and Web ACP/Extra bridges), while **2 terminal UI extensions** keep their `pi-tui` visual rendering in the CLI because Web provides its own browser layout.
+![Dependency selection for a graph with native and ACP nodes](docs/images/tour-en-dag-editor.webp)
 
-| Extension | Web startup | Layer & role | In OmO Web | In OmO TUI / `omo-ext` CLI |
-| --- | --- | --- | --- | --- |
-| `prompts` | Selected | **Management (RPC)** | Composer -> **Prompt library** (under **Options** on narrow screens) | `/prompts` TUI manager & `omo-ext prompts` |
-| `planning-guide` | Selected | **Management (RPC)** | **Manage session -> Run settings -> Session mode** (`omo`/`standard`/`bot`; CLI notice for restricted modes) | `/mode`, `omo-ext mode`, and `omo-session --session-mode` |
-| `auto-compact` | Selected | **Management (RPC)** | **Run details -> Overview -> Auto-compaction** slider & preview | `/auto-compact` picker & `omo-ext auto-compact` |
-| `subagent-model` | Selected | **Management (RPC)** | **Run details -> Agents -> Roles and categories** (edit, New route, ACP bindings) | `/subagent-model` menu & `omo-ext subagent-model` |
-| `acpagent` | Selected | **Management (RPC)** | **Run details -> Tools -> ACP backends**, **Agents -> ACP agents**, and **DAG** model selection | `/acp-model` (`模型列表`), `acp_models` tool, & `omo-ext acp-model` |
-| `agent-detail-style` | Selected | **Terminal UI + Read-only** | Native floating subagent reader & collapsible tool groups; `/agent-detail` read-only via CLI compatibility | Scrollable **AGENTS** popup & separate reply/tool-group folding in `pi-tui` |
-| `sidebar-density` | Selected | **Terminal UI + Read-only** | Native sidebar & **Todo / Jobs** tabs; `/actions` and `/background` read-only via CLI compatibility | Compact tool/TODO rows, up to 8 **AGENTS**, **BACKGROUND** & `/actions` popups |
-| `herdr-status` | **Not selected** | **Terminal UI only** | Not loaded (`webModules` excludes it; Herdr status in Web is read-only snapshot display only) | Applies installed `sakura-nocturne` theme inside Herdr when `HERDR_ENV=1` |
+The background panel tracks shell processes and monitors separately from agent tasks. It records the command, start time, and state of each process. The task list retains both current and previous plans.
 
-### Prompt library (`prompts` / `/prompts`)
+![A development server, a test runner, and their monitors](docs/images/tour-en-jobs.webp)
 
-- **Shared per profile:** Saved in `prompts.json` inside your agent home, so prompts follow your OmO profile across repositories rather than living inside one Git repo.
-- **Disabled by default & two schedules:** New prompts save disabled. Enable an entry for `start-and-compact` (first normal turn and first normal turn after compaction) or `always` (every normal turn). Workers and background delivery turns don't receive these prompts.
-- **Clean boundaries:** `prompts` appends enabled text to the host system prompt without modifying `AGENTS.md`, granting permissions, or invoking any model to manage the library. It stays completely independent of `planning-guide` (`/mode`).
+[Contents](#contents)
 
-### Session modes and restricted launch modes (`planning-guide` / `/mode`)
+## Model selection and project instructions
 
-Switch live session behavior between **`omo`** (planning checkpoint and orchestration), **`standard`** (plain instructions without planning overlay), and **`bot`** (delegate workspace edits and shell commands to native tasks) from **Run settings -> Session mode** or `/mode`.
+The main session and its workers have separate model settings. A role can use a native model or bind to a particular model on an ACP backend. This allows a project to use different agents for code review and browser testing without changing the model responsible for coordination.
 
-Four additional restricted modes require launching a separate dedicated process (`omo-session --session-mode <mode>` or `omo --session-mode <mode>`). They bypass the ACP overlay and automatic user extensions, disable OmO's optional plugin, and use a private copy of startup settings. In OmO Web, selecting one displays its CLI launch command instead of changing the active Web session:
+![Role bindings for review, browser testing, and design](docs/images/tour-en-bindings.webp)
 
-| Restricted mode | Allowed agent tools | Startup restrictions |
-| --- | --- | --- |
-| `liner` | Normal built-in tools except `eval`; no native Task, DAG, workpool, or ACP dispatch | No command hooks or rule hooks; native MCP and ordinary skills stay available |
-| `chat` | Read/search only (`read`, `grep`, `find`, `ls`, `web_search`, `webfetch` where registered); direct shell input refused | Native hooks, MCP, and ordinary skills can load |
-| `pure` | Ordinary built-in coding tools, including shell and editing | No MCP, skills, command hooks, or rule hooks |
-| `purechat` | Same read/search ceiling and shell refusal as `chat` | Same startup restrictions as `pure` |
+The prompt library associates an insertion policy with each instruction. A short convention can accompany every ordinary turn. Longer project instructions can appear at session start and again on the first turn after context compaction.
 
-### Per-model auto-compaction (`auto-compact` / `/auto-compact`)
+![Project instructions and their insertion policies](docs/images/tour-en-prompts.webp)
 
-Inspect the current model's adaptive baseline and set a custom threshold between `40%` and that baseline using the slider or numeric input under **Run details -> Overview**. Preview reserve tokens, save to user settings (using Native file locks), or reset to default. Saving never triggers immediate compaction, and project settings can still take precedence. In Web, this sits directly beneath **Context composition**, which samples UTF-8 text sizes across system prompt, messages, and tool results on the active branch.
+Entries reside in `prompts.json` in the native profile and require explicit activation. Subagents and background deliveries skip these instructions. The library is next to the composer on desktop and under Options on smaller screens.
 
-### Subagent routing, ACP backends, and one-shot dispatch (`subagent-model` & `acpagent`)
+### ACP and context management
 
-- **Manifest enablement vs. native role registration:** Enabling or disabling a backend in **Tools -> ACP backends** (`/acp-model`) edits `disabledBackends` in the ACP manifest and stays separate from `omo.json` role registration. A disabled backend stays registered in the manifest, so direct external roles (`external-*`) and bound native roles/categories **fail closed** instead of falling back to Native routing. `/subagent-model` blocks new bindings to disabled backends while letting you inspect or clear existing ones.
-- **Three independent routing layers:**
-  1. **Direct external role defaults (`managedModels`):** Managed via `/acp-model` `set` (for opted-in roles) or **ACP backends**.
-  2. **Explicit per-role & per-category bindings (`roleBindings`, `categoryBindings`):** Managed via `/subagent-model` or **Agents -> Roles and categories**, including optional per-model ACP Thinking overrides.
-  3. **One-shot Task / DAG model selection:** Pass `model: "acp:<external-role>/<exact-model-id>"` on a single Task, batch Task item, or DAG node (or pick a model in Web's **ACP agents** / **DAG editor**). Slashes and colons in model IDs are preserved verbatim, mismatched saved Thinking is dropped, defaults aren't overwritten, and nothing is added to the main `/model` list.
-- **Discovery & `acp_models`:** In the TUI, `/acp-model` opens a searchable cross-backend catalogue (`模型列表`). In sessions, `acp_models` (`runs: "brain"`) lets the model inspect advertised models when asked. Only models advertised by the adapter during preflight appear; ACP models never enter the main session's model selector.
-- **Free preflight vs. confirmed verification:** `list`, `models`, `acp_models`, and default `health` send zero model requests. Only explicit **Verify** (`verify: true` with `confirm: true` in RPC/CLI, or confirming the dialog in Web/TUI) sends one real prompt and may incur cost.
-- **Restart required for manifest changes:** Saved manifest edits return `scope: "next_staged_runtime"` and `restartRequired: true`. Running sessions and active tasks keep their startup routes until you restart the staged OmO runtime.
-- **Presets & staged ACP runtime:** Extra includes presets for Qoder CLI, Qoder CLI CN, and terminal CodeBuddy Code (not the WorkBuddy desktop client; omit `prompt` on direct external roles). For actual ACP dispatch, prepare a compatible staged runtime and `OMO_EXTERNAL_SUBAGENTS_MANIFEST` per the [Extra and ACP setup guide](docs/extra-omo-extension.md). The pinned `cc9331c` package supports Native `5.1.108`. External ACP dispatch still requires a staged runtime and a manifest. Web automatically reuses a matching verified TUI ACP runtime under `~/.omo/agent` when unconfigured, or lets you pick the launcher and manifest under `omo-web tui` -> **Native runtime** (`OMO_WEB_BIN` / `OMO_WEB_NATIVE_SCRIPT` for `omo-web serve`).
+For an existing ACP installation, specify the native launcher and manifest in the runtime settings. The capabilities panel controls backend availability and default models. Role and category definitions set the description, model, and reasoning effort. Disabling a backend retains its bindings without rerouting work to a different provider. Restart the affected runtime after a manifest change.
 
-### Headless CLI (`omo-ext`) and Native RPC
+The capabilities panel reports available ACP backends, extensions, skills, and MCP tools. Catalog queries and default health checks do not invoke a model. Live verification makes a model request. Binding changes require an idle session and do not alter tasks already in progress.
 
-From an `extra-omo-extension` checkout with dependencies installed, run the same management and read-only queries without opening a TUI:
+![Backend availability and registered extensions](docs/images/tour-en-backends.webp)
+
+The inspector reports token use, recent and cumulative cache hit rates, tool calls, and estimated cost. Automatic compaction is enabled per session, with a threshold for each model. Changing the threshold does not compact the current context. `/compact` accepts instructions about what to retain.
+
+![Context budget and automatic compaction threshold](docs/images/tour-en-context.webp)
+
+`omo` includes planning and orchestration guidance. `standard` uses the base instructions. In `bot` mode, the parent delegates editing and shell access to workers and retains inspection and reporting tools.
+
+![Session mode, compaction settings, and terminal handoff](docs/images/tour-en-modes.webp)
+
+[Contents](#contents)
+
+## Development server previews
+
+A browser on a phone resolves `127.0.0.1` to the phone itself. With `send_link`, OmO Web makes the upstream connection from the workstation. A development server can therefore remain bound to loopback while a second device inspects the application through the existing HTTPS endpoint.
+
+![A build monitor running inside the conversation](docs/images/tour-en-preview.webp)
+
+### Origin grants and expiration
+
+Enable password protection and specify the trusted origins in the service environment. For example:
 
 ```sh
-node bin/omo-ext.js mode
-node bin/omo-ext.js prompts --data '{"action":"list"}' --json
-node bin/omo-ext.js auto-compact --data '{"action":"preview","percent":45}'
-node bin/omo-ext.js subagent-model --data '{"kind":"external"}' --json
-node bin/omo-ext.js acp-model --data '{"action":"models"}' --json
-node bin/omo-ext.js acp-model --data '{"action":"health","role":"external-example"}' --json
+export OMO_WEB_LINK_ORIGINS='http://127.0.0.1:5173,http://192.168.1.20:8080'
 ```
 
-Native RPC callers invoke the same commands with `--json` via `prompt` and read `OMO_EXT_V1 ` notifications. See Extra's [interface reference](https://github.com/NekoCCN/extra-omo-extension/blob/main/docs/interfaces.md) for schemas, receipts, and error codes.
+Each grant covers an entire HTTP origin, including writes. The address must be an IPv4 loopback or private network address. Previews support forms, WebSockets, server-sent events, and Vite hot module replacement.
 
-## Interactive GenUI cards
+![Preview card with expiry and revocation controls](docs/images/tour-en-link.webp)
 
-![OmO Web desktop transcript in light mode showing the interactive GenUI flowchart titled Can we release?: an SVG diagram with Open change, Checks pass?, Fix failures (checked) with a dashed Rerun loop, and Ready to merge, followed by interactive node cards and the selected Fix failures detail box with the Rerun action button](docs/images/readme-v040-genui-flow.webp)
+The standalone route `/link/<UUID>/` preserves nested paths, queries, and fragments. A signed-in user can open the same route on another device. A link expires after 30 minutes. First access and explicit renewal each start a new 30-minute interval, subject to an eight-hour maximum from creation. Revoking a link or restarting OmO Web removes access without stopping the upstream server.
 
-<p align="center"><sub>Interactive GenUI flowchart in light mode: follow branches, inspect node details, and trigger local state transitions inside the reply.</sub></p>
+For example, ask the assistant to share `http://127.0.0.1:5173/settings` with `send_link`. Copying the link from the card preserves the original entry point. Copying the browser address preserves the current route. Returning to the conversation leaves the preview active.
 
-GenUI v2 supports **63 block types**, **5 chart modes**, **11 form field types** and **15 examples**. Web assistants can embed a `genui` JSON fence between paragraphs or call `render_genui` (16 KiB per card).
+## Files and interactive results
 
-| Domain | Included blocks |
+Uploads retain their original filenames in separate `.omo_web/attach_file/<UUID>/` directories under the workspace. The CLI receives a path; the browser displays an attachment. The reverse operation, `send_file`, preserves a copy of the artifact at the time it was sent.
+
+![An uploaded request trace and the resulting PDF report](docs/images/tour-en-attachments.webp)
+
+Paths in replies become download links after the host verifies access. Local PNG, JPEG, GIF, and WebP images can appear between paragraphs. Missing files retain a visible reference in the conversation.
+
+| Channel | Handling |
 | --- | --- |
-| **Visual explanations** | [Relationships](docs/genui-relations.json), [editorial visuals](docs/genui-studio.json), [practice](docs/genui-practice.json) and [technical diagrams](docs/genui-diagrams.json). |
-| **Teaching & technical** | Offline KaTeX MathML `math`, stepped `derivation`, interactive SVG `flowchart` (edges, loop markers, branch jumps), `algorithm-trace`, single-question `quiz`, and `flashcard`. |
-| **Interactive exploration** | Follow messages with `sequence`, inspect state changes with `snapshot`, or compare discrete samples with `experiment`. |
-| **Data & decisions** | `metrics`, `chart`, `donut`, `heatmap`, `score-matrix`, `histogram`, `range`, `gauge`, `progress`, searchable/sortable/filterable `table`, `comparison`, `callout`, `facts`, `ranked-list`, `quote`, `code`, `diff`, and live `preview`. |
-| **Workflows, layouts & forms** | `stepper`, `checklist`, `kanban`, `schedule`, `timeline`, responsive `columns`, `tabs`, `section`, `group`, draft-filling forms (`submitLabel`), local-only forms (`previewOnly: true`), and `choices`. |
+| Image input | Up to four pasted images per message, passed to the model |
+| File upload | Up to 8 MiB per file. Exclude `.omo_web/attach_file/` in `.gitignore` to keep uploads out of commits |
+| Inline image | Local preview up to 12 MiB. Remote images do not load automatically |
+| Returned artifact | Resumable downloads and an availability check when the window regains focus |
 
-Try this prompt in an OmO Web chat:
+### GenUI
 
-> Build a GenUI release review from the latest test results. Start with the pass and fail counts, then give me a filterable table by platform and a release checklist. Keep the checklist local. In a separate draft form, let me select a platform and add a follow-up note for review before I send it.
+GenUI supports 63 block types. A performance report can combine a time series with a table of per-route latency percentiles. The chart shows the trend, while the table preserves individual measurements for comparison.
 
-Tabs, filters, checklists, derivations, flowcharts, quizzes, and `previewOnly` forms run locally in the browser without executing code or sending messages. A draft form appends formatted answers to your composer so you can review them before clicking **Send**.
+![Build times and route latency percentiles in a single report](docs/images/tour-en-lesson.webp)
 
-<p align="center"><img src="docs/images/readme-genui-charts.webp" width="580" alt="GenUI release review with tabs, a weekly throughput area chart, and stacked release progress bars" /></p>
+For an execution trace, a sequence diagram exposes the sender, receiver, and result of each step. Moving through the trace requires no further model calls. The same renderer accepts `render_genui` results and inline `genui` fences.
 
-Full schemas, validation limits, and copy-ready payloads live in the [GenUI guide](docs/genui.md) and [genui-examples.json](docs/genui-examples.json).
+![A stepwise trace of a cache miss](docs/images/tour-en-genui.webp)
 
-## Mobile workspace
+An assistant can embed a declaration directly in a response. This example displays a fraction:
 
-<div align="center">
-<table>
-  <tr>
-    <th align="center">Interactive card &amp; compact composer (light)</th>
-    <th align="center">Session drawer over dimmed chat (dark)</th>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/images/readme-v040-mobile-genui.webp" width="300" alt="OmO Web on mobile in light mode showing the Can we release? GenUI flowchart with stacked node controls and compact composer" /></td>
-    <td align="center"><img src="docs/images/readme-v040-mobile-sessions.webp" width="300" alt="OmO Web on mobile in dark mode with the session drawer open over dimmed conversation" /></td>
-  </tr>
-</table>
-</div>
+````markdown
+```genui
+{"version":2,"title":"One quarter","summary":"One of four equal parts.","blocks":[{"type":"fraction","title":"Equal parts","numerator":1,"denominator":4,"caption":"1/4 = 25%"}]}
+```
+````
 
-<p align="center"><sub>Mobile viewport captures (390x920 CSS px at 2x DPR, touch emulation) showing the same session in light and dark mode.</sub></p>
+Only complete top-level fences in assistant text render as cards. A text segment accepts up to four cards of 16 KiB each. Invalid declarations remain visible as code. Forms support conditional sections with `visibleWhen` and local filtering with `table.filter`. They can prepare a draft or operate in preview mode without submitting a message.
 
-On phones and narrow layouts, sidebars fold behind top header buttons so the transcript keeps full width, and **Run details** opens as an overlay drawer. **Model**, **Thinking level**, **Send mode**, and **Prompt library** (when Extra is active) group inside composer **Options** on narrow screens and move inline on wide desktops. Light/dark/system appearance, 5 color palettes, and English / 简体中文 language switching live in the header's **Appearance and language** popover.
+## Mobile layout and appearance
 
-## Background service and remote access
+On a narrow display the conversation occupies a single column. The run inspector opens from the bottom, leaving the active session in place.
 
-### Per-user background service
+![A patch and its test results on a phone](docs/images/tour-en-phone.webp)
 
-With the npm CLI installed, register OmO Web as a user-level background service without `root` or administrator privileges:
+Five color palettes support light, dark, and system appearance. Browsers connected to the same instance share the palette and interface language. The English and Simplified Chinese interfaces retain the original command names and paths.
+
+![Palette, language, and motion settings](docs/images/tour-en-appearance.webp)
+
+[Contents](#contents)
+
+## Deployment
+
+The browser can initiate commands on the host. For remote access, use password protection and HTTPS, preferably over a private network or VPN. Binding to `0.0.0.0` selects all IPv4 interfaces. It does not establish a network route or configure DNS.
+
+Ordinary sessions last up to 12 hours. Remembered sessions can survive service restarts for up to seven days with the same password and data directory. Separate ports on one host have independent sign-ins. Preview links always expire on restart.
+
+### Direct HTTPS
+
+The launcher's access settings support interface selection, password management, and generation of a 90-day self-signed certificate with OpenSSL 1.1.1 or later. Specify the hostname or IP that clients will use. Verify the public certificate before trusting it on a second device. Keep the private key on the server.
+
+For scripted startup, run `omo-web password-file "$HOME/.omo-web-password"` once to create a private password file. Substitute the actual hostname and certificate paths in this example:
 
 ```sh
-omo-web service register    # register, start immediately, and auto-start at user login
-omo-web service start       # start an already registered service
-omo-web service status      # check OS service registration and running state
-omo-web service restart     # reload saved launcher settings or an in-place upgrade
-omo-web service stop        # stop without deleting registration or user data
-omo-web service unregister  # remove registration; preserves OMO_WEB_DATA and OmO profile
+OMO_WEB_HOST=0.0.0.0 \
+OMO_WEB_PORT=8443 \
+OMO_WEB_ORIGIN=https://omo.example.net:8443 \
+OMO_WEB_PASSWORD_FILE="$HOME/.omo-web-password" \
+OMO_WEB_TLS_CERT="$HOME/cert.pem" \
+OMO_WEB_TLS_KEY="$HOME/key.pem" \
+omo-web serve
 ```
 
-Linux uses `systemd --user`. Windows uses Task Scheduler and starts newly registered services without opening a console window. Clicking **Restart OmO** in the browser restarts only the Native engine child process, while `omo-web service restart` restarts the web server and reloads launcher settings. If an older Windows task still launches `node.exe` directly, [register it again after upgrading](docs/service.md#修改配置与版本升级) to switch to the windowless launcher.
+### Reverse proxy
 
-### Access from another device
-
-By default, OmO Web listens only on `127.0.0.1:4317`. To connect from a phone or another machine, choose a listening interface in **Access settings**, set a password, and pick direct HTTPS or a reverse proxy. Generate a private password file with `omo-web password-file <path>`, or set `OMO_WEB_PROXY_ORIGIN` behind a reverse proxy (or `OMO_WEB_ORIGIN`, `OMO_WEB_TLS_CERT`, and `OMO_WEB_TLS_KEY` for direct TLS). See [remote access setup](docs/usage.md#密码与远程访问) for full examples. Model keys and tool permissions always stay on the host.
-
-## Supported platforms
-
-| Platform | Target &amp; recorded on-device evidence |
-| --- | --- |
-| **Native target** | Current OmO Native target is **5.1.108** (Senpi `2026.12.12`). Web's first-run Extra auto-install pins `cc9331c`, which supports staging for Native `5.1.108`. See [Extra and ACP setup](docs/extra-omo-extension.md) for details and `bwrap` live test commands. |
-| **Linux** | Interactive launcher, session handoff, **CLI live** &amp; **Follow CLI**, `systemd --user`, bulk journal trash cleanup, and GenUI. Confirmed on Native `5.1.108` / Senpi `2026.12.12`: live context composition sampling, ordinary native tasks, Extra management panels, and mixed `Native -> ACP -> Native` DAG execution when paired with an updated matching adapter (local mock backend; vendor accounts not certified). |
-| **Windows 11 x64** | Recorded end-to-end acceptance on baseline `0.1.41` (`a654bbe`) with OmO Native `5.1.99` / Senpi `2026.12.5`: npm launcher, windowless Task Scheduler service, first Native session, streaming, restart &amp; CLI handoff, and 163 passing Chrome regression cases across sessions, workspace browsing, attachments/downloads, run details, agents, DAGs, GenUI, and desktop/mobile layouts. See [Windows test notes](docs/windows-acceptance.md). |
-| **Extra historical baseline** | Earlier TUI extensions (`agent-detail-style`, `sidebar-density`, `subagent-model`, `auto-compact`, `planning-guide`, `herdr-status`) tested on OmO Native `5.1.81` / Senpi `2026.11.19-5`; `/prompts`, ACP staging, Web Extra management, context sampling, and Task/DAG verified on isolated Native `5.1.99` / Senpi `2026.12.5` with local test backends. |
-
-## Documentation and development
-
-### Build and test from source
-
-**OmO Web:**
+When a proxy on the same host terminates TLS, keep OmO Web on loopback and specify the public origin independently of the local port:
 
 ```sh
+OMO_WEB_PROXY_ORIGIN=https://web.example.net \
+OMO_WEB_PASSWORD_FILE="$HOME/.omo-web-password" \
+omo-web serve
+```
+
+Forward the site root to `http://127.0.0.1:4317`. Preserve `Host`, `Authorization`, and `X-OmO-Token`. Disable buffering and allow long-lived connections for `/api/events`. The public origin contains the scheme, host, and optional port, with no path or trailing slash.
+
+### Service lifecycle
+
+For persistent operation, stop any foreground instance using the same data directory and register the service from the project directory:
+
+```sh
+omo-web service register
+omo-web service status
+```
+
+Registration starts the process and schedules it at user login through systemd on Linux or Task Scheduler on Windows. Use `omo-web service stop` and `omo-web service start` for temporary shutdowns. `omo-web service unregister` removes the registration and retains user data.
+
+To upgrade an npm installation, run `npm install -g omo-web@latest` followed by `omo-web service restart`. Preserve the Web data directory and the native profile when replacing a release archive. The browser restart action affects only the native engine.
+
+### Configuration reference
+
+The launcher stores access settings under `OMO_WEB_DATA/launcher/`. Registered services reload these settings on startup. The `omo-web serve` entry point reads the environment instead.
+
+| Variable | Purpose or default |
+| --- | --- |
+| `OMO_WEB_HOST`, `OMO_WEB_PORT` | `127.0.0.1`, `4317`. Port `0` requests a free port without TLS |
+| `OMO_WEB_WORKSPACES` | Project roots, initially the launch directory |
+| `OMO_WEB_DATA` | One instance per directory, default `~/.omo-web` |
+| `OMO_WEB_CLI_AGENT_DIR` | Native profile, normally `~/.omo/agent`. An empty value disables CLI data access |
+| `OMO_WEB_BIN`, `OMO_WEB_NATIVE_SCRIPT` | Native executable (`omo`) and optional launcher script |
+| `OMO_EXTERNAL_SUBAGENTS_MANIFEST` | ACP backend manifest |
+| `OMO_WEB_PASSWORD_FILE` | Private password file outside the workspace |
+| `OMO_WEB_ORIGIN`, `OMO_WEB_TLS_CERT`, `OMO_WEB_TLS_KEY` | Direct HTTPS origin, PEM certificate, and key |
+| `OMO_WEB_PROXY_ORIGIN` | Public HTTPS origin served by the proxy |
+| `OMO_WEB_ALLOW_UNAUTHENTICATED` | `1` permits remote access without a configured password. It does not override a password |
+| `OMO_WEB_LINK_ORIGINS` | Comma-separated HTTP origins for previews, disabled by default |
+| `OMO_WEB_ATTACHMENT_QUOTA_BYTES` | Optional storage limit. Existing attachments remain available when the limit is reached |
+
+[Contents](#contents)
+
+## Development
+
+```sh
+git clone https://github.com/NekoCCN/OmO-Web.git
+cd OmO-Web
 bun install --frozen-lockfile
-bun run check          # TypeScript type-check
-bun test               # regression test suite
-bun run build          # browser bundle (dist/app.js)
-bun run serve          # start without rebuilding
+bun start
 ```
 
-Package artifacts with `bun run release:pack` (Bun-only `.tar.gz` + `.sha256`) or `bun run npm:pack` (installable `.tgz` under `dist/npm/`). Keep `OMO_WEB_DATA` (default `~/.omo-web`) and your OmO profile when upgrading.
+`bun start` builds the browser bundles before running `src/main.ts`. For server-only changes, `bun run serve` reuses an existing build. Rebuild after editing browser code under `src/web/`.
 
-On Windows, run `pwsh -NoProfile -File scripts/verify-windows-installed.ps1` after `bun run npm:pack` to verify the installed launcher, Task Scheduler lifecycle, and first Native session against a disposable profile (`omo.exe` on `PATH`, zero model requests).
-
-**Extra OmO Extension (from a local checkout):**
+To run a checkout alongside an installed service, use a separate data directory and let the OS allocate a port. Open the address printed at startup.
 
 ```sh
-bun install
-bun run test           # local fixture suite without calling models
+OMO_WEB_DATA="$HOME/.omo-web-dev" \
+OMO_WEB_WORKSPACES="$PWD" \
+OMO_WEB_PORT=0 bun start
 ```
 
-Set `OMO_EXTERNAL_SUBAGENTS_TEST_SOURCE` to an installed `omo-ai` package directory to include Native staging and RPC integration tests.
+This separates the Web indexes and private logs. Both instances still use the same native session history unless configured with different OmO profiles.
 
-### Documentation map
+### Source map
 
-| Document | Covers |
+| Area | Entry points |
 | --- | --- |
-| [Usage reference](docs/usage.md) | Workspaces, environment variables, password/HTTPS/proxy setup, CLI interoperability, commands, troubleshooting |
-| [Extra OmO Extension &amp; ACP](docs/extra-omo-extension.md) | First-party vs. Extra vs. terminal-only boundaries, startup auto-install, context sampling, ACP setup |
-| [GenUI guide](docs/genui.md) &amp; [examples](docs/genui-examples.json) | All 63 v2 block types, 11 form fields, teaching blocks, validation rules, and checked payloads |
-| [Background service](docs/service.md) &amp; [Windows acceptance](docs/windows-acceptance.md) | Service commands, settings and upgrades; on-device evidence and rerun commands |
-| [Install, upgrade &amp; release](docs/install-release.md) &amp; [Distribution](docs/distribution.md) | Source, GitHub Releases archive, npm launcher, packaging trade-offs, maintainer release steps |
-| [Web API](docs/web-api.md) &amp; [Transcript paging](docs/transcript-paging.md) | Internal HTTP/SSE endpoints, auth tokens, and bounded transcript paging |
-| [CLI parity matrix](docs/parity/local-cli-web-matrix.md) &amp; [Interface conventions](DESIGN.md) | Local CLI-to-Web capability audit and UI design specifications |
-| [Extra interfaces](https://github.com/NekoCCN/extra-omo-extension/blob/main/docs/interfaces.md) &amp; [ACP bridge](https://github.com/NekoCCN/extra-omo-extension/blob/main/extensions/external-subagents/README.md) | `omo-ext` CLI, Native RPC receipts, restricted modes, `/acp-model`, `acp_models`, and one-shot dispatch |
-| [Release notes](https://github.com/NekoCCN/OmO-Web/releases/latest) | Version history and downloadable release assets |
+| HTTP, authentication, and event delivery | [server.ts](src/server.ts), [web-access.ts](src/web-access.ts) |
+| Session lifecycle and native processes | [sessions.ts](src/sessions.ts) |
+| Browser application and message rendering | [app.ts](src/web/app.ts), [transcript.ts](src/web/transcript.ts) |
+| Preview grants and standalone navigation | [send-link.ts](src/send-link.ts), [link-page.ts](src/web/link-page.ts) |
 
-## Credits and license
+### HTTP and events
 
-OmO Web is built for [OmO Native](https://github.com/code-yeongyu/oh-my-openagent) (using [Senpi](https://github.com/code-yeongyu/senpi) RPC), with session and extension layering inspired by [PI WEB](https://github.com/jmfederico/pi-web) and integrated with [Extra OmO Extension](https://github.com/NekoCCN/extra-omo-extension).
+The client retrieves an initial snapshot and subscribes to changes. The server identifies sessions by Web UUID, independently of their working directories.
 
-Licensed under the [MIT License](LICENSE). Bundled release archives retain the license texts of their third-party components (including `markdown-it`, `KaTeX`, `highlight.js`, `Zod`, and `Teenyicons`).
+| Request | Response |
+| --- | --- |
+| `GET /api/bootstrap` | Engine status, workspaces, session index, and request token |
+| `GET /api/sessions/:id` | Session state and messages |
+| `GET /api/sessions/:id/details` | Usage, context, and memory statistics |
+| `GET /api/sessions/:id/queue` | Read-only preview of pending input |
+| `GET /api/events` | SSE events named `omo`, routed by `type` and `sessionId` |
+
+When authentication is enabled, the API and event stream require a valid login. JSON writes carry `Content-Type: application/json` and the bootstrap token in `X-OmO-Token`. Error responses include `code` and `error`.
+
+### Checks and packaging
+
+```sh
+bun run check
+bun test test/web-access.test.ts test/session-handoff.test.ts
+bun test
+bun run build
+```
+
+The focused tests cover authentication and session ownership. For preview changes, `bun test test/send-link-vite.test.ts` exercises the Vite integration. `bun run release:pack` builds the distribution archive; `bun run npm:pack` produces the npm tarball. Neither command publishes a release.
+
+`bun run verify:native` runs the native CLI against a local model fixture to exercise streaming, permissions, and recovery. `bun scripts/verify-shared-store.ts` checks session ownership and handoff with an isolated profile. Distribution archives and checksums appear under `dist/`, npm artifacts under `dist/npm/`.
+
+## Troubleshooting
+
+| Symptom | First check |
+| --- | --- |
+| Engine offline | Run `omo --version` in the service environment or set an absolute `OMO_WEB_BIN` |
+| Model unavailable | Check credentials in the active native profile, independently of the browser password |
+| Session cannot resume | Verify the directory still exists, belongs to a workspace, and the log has no active owner |
+| Data directory busy | Identify the process by its reported PID. Stop it or allocate another data directory and port |
+| Responses arrive in batches | Check proxy buffering and caching on `/api/events` |
+| Preview no longer opens | Check for expiration or a service restart and issue a new link |
+| Browser assets missing | Run `bun run build` in a checkout or verify and unpack the complete release archive |
+
+[Contents](#contents) · [MIT license](LICENSE)
