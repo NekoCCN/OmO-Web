@@ -84,6 +84,18 @@ test("link origins accept only canonical IPv4 loopback/private HTTP origins", ()
   }
 });
 
+test("without a configured list, web targets work across hosts and ports but self and non-web URLs do not", async () => {
+  const links = service([], { selfOrigins: ["http://127.0.0.1:4317"] });
+  const session = newSession();
+  for (const origin of ["http://localhost:5173", "http://192.168.0.8:3000", "https://example.org:8443", "http://[::1]:8080"]) {
+    const receipt = await links.register(registerInput(`${origin}/demo`), binding(session));
+    expect(links.metadata(session, receipt.id).origin).toBe(origin);
+  }
+  for (const url of ["file:///tmp/app", "http://localhost:4317", "http://127.0.0.1:4317", "https://user:pass@example.org"]) {
+    await expect(links.register(registerInput(url), binding(session))).rejects.toMatchObject({ code: "link_origin_refused" });
+  }
+});
+
 test("registration returns a minimal receipt and blocks untrusted or self origins", async () => {
   const site = await upstream(() => new Response("ok"));
   let now = 1_000_000;

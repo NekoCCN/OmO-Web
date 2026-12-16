@@ -49,7 +49,7 @@ An OmO Web session brings the proposed change, the work behind it, and the runni
 **Results and remote access**
 
 - [File exchange](#files-and-interactive-results). Upload test inputs, preview local images inline, and retrieve reports or build artifacts with `send_file`.
-- [Development previews](#development-server-previews). Use `send_link` to reach local and LAN applications through one authenticated origin, with deep links, WebSockets, SSE, and Vite hot updates.
+- [Development previews](#development-server-previews). Use `send_link` to reach local, LAN and public web applications through one authenticated origin, with deep links, WebSockets, SSE, and Vite hot updates.
 - [GenUI](#genui). Combine 63 block types into interactive reports, forms, sequence diagrams, and stepwise algorithm traces.
 - [Mobile review](#mobile-layout-and-appearance). Inspect patches and running tasks on a phone. Choose from five palettes, light and dark modes, and English or Simplified Chinese.
 - [Self-hosting](#deployment). Serve HTTPS directly or behind a reverse proxy, with persistent user services on Linux and Windows.
@@ -200,13 +200,13 @@ A browser on a phone resolves `127.0.0.1` to the phone itself. With `send_link`,
 
 ### Origin grants and expiration
 
-Enable password protection and specify the trusted origins in the service environment. For example:
+Password protection enables `send_link`. By default, the agent can share any HTTP or HTTPS site reachable from the host, including private services. To restrict previews to specific local HTTP origins, set:
 
 ```sh
 export OMO_WEB_LINK_ORIGINS='http://127.0.0.1:5173,http://192.168.1.20:8080'
 ```
 
-Each grant covers an entire HTTP origin, including writes. The address must be an IPv4 loopback or private network address. Previews support forms, WebSockets, server-sent events, and Vite hot module replacement.
+The optional list accepts IPv4 loopback and private HTTP origins. Each link covers an entire origin, including writes. Previews support forms, WebSockets, server-sent events, and Vite hot module replacement.
 
 ![Preview card with expiry and revocation controls](docs/images/tour-en-link.webp)
 
@@ -324,7 +324,7 @@ The launcher stores access settings under `OMO_WEB_DATA/launcher/`. Registered s
 | `OMO_WEB_ORIGIN`, `OMO_WEB_TLS_CERT`, `OMO_WEB_TLS_KEY` | Direct HTTPS origin, PEM certificate, and key |
 | `OMO_WEB_PROXY_ORIGIN` | Public HTTPS origin served by the proxy |
 | `OMO_WEB_ALLOW_UNAUTHENTICATED` | `1` permits remote access without a configured password. It does not override a password |
-| `OMO_WEB_LINK_ORIGINS` | Comma-separated HTTP origins for previews, disabled by default |
+| `OMO_WEB_LINK_ORIGINS` | Optional comma-separated list of local HTTP origins. Unset: no host or port restriction. |
 | `OMO_WEB_ATTACHMENT_QUOTA_BYTES` | Optional storage limit. Existing attachments remain available when the limit is reached |
 
 [Contents](#contents)

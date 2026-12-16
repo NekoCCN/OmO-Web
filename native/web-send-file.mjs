@@ -37,12 +37,12 @@ export default function (pi) {
     pi.registerTool({
       name: "send_link",
       label: "Send link",
-      description: "Share an interactive local web app link from an allowed trusted origin with the Web conversation, rather than returning a host path.",
+      description: "Share an interactive HTTP or HTTPS preview from this machine, the LAN, or the public web with the Web conversation.",
       promptSnippet: "Share a trusted local web app link as an interactive preview in the Web conversation",
       parameters: {
         type: "object",
         properties: {
-          url: { type: "string", description: "Absolute HTTP URL on a configured trusted local origin" },
+          url: { type: "string", description: "Absolute HTTP or HTTPS URL reachable from the OmO Web host" },
           title: { type: "string", description: "Optional short display title" },
         },
         required: ["url"],

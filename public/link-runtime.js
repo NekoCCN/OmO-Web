@@ -9,7 +9,7 @@ window.createLinkRuntime = function ({ resolve, request, text, rewriteCss }) {
   const script = source => URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
   function address(name, parent) {
     const mapped = aliases.get(name);
-    if (!mapped && !/^(?:\.{0,2}\/|http:)/i.test(name)) throw new TypeError(`Unmapped module: ${name}`);
+    if (!mapped && !/^(?:\.{0,2}\/|https?:)/i.test(name)) throw new TypeError(`Unmapped module: ${name}`);
     return resolve(mapped ?? name, parent).href;
   }
   async function source(url) {

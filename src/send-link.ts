@@ -1,5 +1,6 @@
 import { isIP } from "node:net";
 import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import type { ClientRequest, IncomingHttpHeaders, IncomingMessage } from "node:http";
 import { brotliDecompress, gunzip, inflate } from "node:zlib";
 import { z } from "zod";
@@ -216,7 +217,7 @@ type LinkStream = {
 const linkGone = () => new WebError(404, "link_not_found", "找不到这个链接，它可能已过期或关闭。");
 const linkStopped = () => new WebError(503, "link_service_stopped", "链接服务已停止。");
 const invalidRequest = (message = "链接请求参数不正确。") => new WebError(400, "invalid_request", message);
-const originRefused = () => new WebError(403, "link_origin_refused", "此链接目标不在受信任的本机 HTTP 源中。");
+const originRefused = () => new WebError(403, "link_origin_refused", "无法预览该目标，请检查 HTTP(S) 地址、服务自身地址和来源配置。");
 const redirectRefused = () => new WebError(502, "link_redirect_refused", "上游重定向到了未授权地址。");
 
 const forbiddenRequestHeaders = new Set([
@@ -280,7 +281,8 @@ function targetUrl(raw: string, origins: ReadonlySet<string>, self: ReadonlySet<
   let url: URL;
   try { url = new URL(raw.trim()); }
   catch { throw originRefused(); }
-  if (url.protocol !== "http:" || url.username || url.password || !origins.has(url.origin) ||
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password || url.port === "0" ||
+      (origins.size > 0 && !origins.has(url.origin)) ||
       self.has(url.origin)) throw originRefused();
   if (controlChars.test(url.href) || url.pathname.startsWith("//") || url.pathname.length + url.search.length > LINK_MAX_PATH) throw originRefused();
   return url;
@@ -293,7 +295,7 @@ function resolveRequestPath(lease: Lease, raw: string | undefined): string {
   let url: URL;
   try { url = new URL(value, lease.origin); }
   catch { throw invalidRequest("链接路径无效。"); }
-  if (url.origin !== lease.origin || url.protocol !== "http:" || url.username || url.password) {
+  if (url.origin !== lease.origin || url.username || url.password) {
     throw invalidRequest("链接路径不能离开受信任源。");
   }
   return `${url.pathname || "/"}${url.search}`;
@@ -417,7 +419,14 @@ export class LinkService {
   setSelfOrigins(origins: Iterable<string>): void {
     this.#selfOrigins.clear();
     for (const origin of origins) {
-      try { this.#selfOrigins.add(new URL(origin).origin); }
+      try {
+        const url = new URL(origin);
+        this.#selfOrigins.add(url.origin);
+        if (url.hostname === "127.0.0.1" || url.hostname === "[::1]") {
+          url.hostname = "localhost";
+          this.#selfOrigins.add(url.origin);
+        }
+      }
       catch {}
     }
   }
@@ -986,7 +995,7 @@ export class LinkService {
     if (stream.released) return;
     let url: URL;
     try { url = new URL(path, lease.origin); } catch { throw invalidRequest("链接路径无效。"); }
-    if (url.origin !== lease.origin || url.protocol !== "http:" || url.username || url.password) throw redirectRefused();
+    if (url.origin !== lease.origin || url.username || url.password) throw redirectRefused();
     this.#assertNotSelf(url.origin, options.workbenchOrigin);
     const jar = this.#jar(lease, stream.loginKey);
     const cookie = this.#cookieHeader(jar, url.pathname || "/", this.#now());
@@ -995,7 +1004,8 @@ export class LinkService {
     const Socket = globalThis.WebSocket as typeof WebSocket & (new (url: string, options: Bun.WebSocketOptions) => WebSocket);
     let ws: (WebSocket & { terminate?: () => void }) | undefined;
     try {
-      ws = new Socket(`ws://${url.host}${url.pathname || "/"}${url.search}`, { ...(input.protocols?.length ? { protocols: input.protocols } : {}), headers });
+      const protocol = url.protocol === "https:" ? "wss:" : "ws:";
+      ws = new Socket(`${protocol}//${url.host}${url.pathname || "/"}${url.search}`, { ...(input.protocols?.length ? { protocols: input.protocols } : {}), headers });
       ws.binaryType = "arraybuffer";
     } catch {
       this.#finishStream(stream, [
@@ -1136,7 +1146,7 @@ export class LinkService {
         if (combined.signal.aborted) throw combined.signal.reason ?? new Error("aborted");
         let url: URL;
         try { url = new URL(path, lease.origin); } catch { throw invalidRequest("链接路径无效。"); }
-        if (url.origin !== lease.origin || url.protocol !== "http:" || url.username || url.password) throw redirectRefused();
+        if (url.origin !== lease.origin || url.username || url.password) throw redirectRefused();
         this.#assertNotSelf(url.origin, options.workbenchOrigin);
         const jar = this.#jar(lease, stream.loginKey);
         const cookie = this.#cookieHeader(jar, url.pathname || "/", this.#now());
@@ -1153,7 +1163,7 @@ export class LinkService {
           result.incoming.destroy();
           let next: URL;
           try { next = new URL(location, url); } catch { throw redirectRefused(); }
-          if (next.protocol !== "http:" || next.origin !== lease.origin || next.username || next.password) throw redirectRefused();
+          if (next.protocol !== url.protocol || next.origin !== lease.origin || next.username || next.password) throw redirectRefused();
           this.#assertNotSelf(next.origin, options.workbenchOrigin);
           if (hops >= this.#limits.maxRedirects) throw new WebError(502, "link_redirect_limit", "上游重定向次数过多。");
           hops++;
@@ -1330,8 +1340,8 @@ export class LinkService {
       function onAbort() { fail(signal.reason ?? new Error("aborted")); }
       if (signal.aborted) { fail(signal.reason ?? new Error("aborted")); return; }
       signal.addEventListener("abort", onAbort, { once: true });
-      req = httpRequest({
-        protocol: "http:", hostname: url.hostname, port: url.port ? Number(url.port) : 80,
+      const request = url.protocol === "https:" ? httpsRequest : httpRequest;
+      req = request(url, {
         method: "GET", path: `${url.pathname || "/"}${url.search}`, headers, agent: false,
         maxHeaderSize: LINK_MAX_UPSTREAM_HEADER_BYTES,
       });
@@ -1379,7 +1389,7 @@ export class LinkService {
         let url: URL;
         try { url = new URL(path, lease.origin); }
         catch { throw invalidRequest("链接路径无效。"); }
-        if (url.origin !== lease.origin || url.protocol !== "http:" || url.username || url.password) throw redirectRefused();
+        if (url.origin !== lease.origin || url.username || url.password) throw redirectRefused();
         this.#assertNotSelf(url.origin, options.workbenchOrigin);
         const jar = this.#jar(lease, options.loginKey);
         const cookie = this.#cookieHeader(jar, url.pathname, this.#now());
@@ -1411,7 +1421,7 @@ export class LinkService {
         let next: URL;
         try { next = new URL(location, url); }
         catch { throw redirectRefused(); }
-        if (next.protocol !== "http:" || next.origin !== lease.origin || next.username || next.password) throw redirectRefused();
+        if (next.protocol !== url.protocol || next.origin !== lease.origin || next.username || next.password) throw redirectRefused();
         this.#assertNotSelf(next.origin, options.workbenchOrigin);
         if (hops >= this.#limits.maxRedirects) throw new WebError(502, "link_redirect_limit", "上游重定向次数过多。");
         hops++;
@@ -1459,8 +1469,8 @@ export class LinkService {
       };
       const onAbort = () => fail(signal.reason ?? new Error("aborted"));
       if (signal.aborted) { fail(signal.reason ?? new Error("aborted")); return; }
-      req = httpRequest({
-        protocol: "http:", hostname: url.hostname, port: url.port ? Number(url.port) : 80,
+      const request = url.protocol === "https:" ? httpsRequest : httpRequest;
+      req = request(url, {
         method, path: `${url.pathname || "/"}${url.search}`, headers, agent: false,
         maxHeaderSize: LINK_MAX_UPSTREAM_HEADER_BYTES,
       });

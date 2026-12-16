@@ -8,10 +8,11 @@ function installLinkStreams(port, resolve) {
   function destination(value, socket) {
     const url = new URL(value, resolve(""));
     if (socket && url.protocol === "ws:") url.protocol = "http:";
+    if (socket && url.protocol === "wss:") url.protocol = "https:";
     if (socket && url.hash) throw new DOMException("WebSocket URL contains a fragment", "SyntaxError");
     resolve(url);
     const path = url.pathname + url.search;
-    if (socket) url.protocol = "ws:";
+    if (socket) url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     return { path, url: url.href, origin: url.origin };
   }
   function emit(target, event) {

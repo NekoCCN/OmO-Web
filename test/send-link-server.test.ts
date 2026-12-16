@@ -104,6 +104,22 @@ test("link feature stays disabled without a Web password even when origins and a
   expect((await fetch(new URL(`/api/sessions/${sessionId}/links/${crypto.randomUUID()}`, app.url))).status).toBe(404);
 });
 
+test("password alone enables the native link bridge without an origin list", async () => {
+  const root = await tempRoot("omo-send-link-default-");
+  const workspace = join(root, "workspace");
+  await mkdir(workspace);
+  const password = "send-link-fixture-password-123";
+  const passwordFile = join(root, "password");
+  await writeFile(passwordFile, `${password}\n`, { mode: 0o600 });
+  const app = await launch(root, workspace, passwordFile, { OMO_WEB_PASSWORD_FILE: passwordFile });
+  const basic = authHeader(password);
+  const token = await tokenFor(app, basic);
+  const session = await createSession(app, basic, token, workspace);
+  const result = await registerLink(app, basic, token, session, { url: "https://example.org/demo" });
+  expect(result.isError).toBe(false);
+  expect(result.body.title).toBe("example.org");
+});
+
 test("authenticated links proxy bounded JSON, isolate per-login cookies, track genuine activity and revoke explicitly", async () => {
   const root = await tempRoot("omo-send-link-http-");
   const workspace = join(root, "workspace");

@@ -97,7 +97,7 @@ function bootstrap(installStreams) {
     };
     function resolve(value, relative = base) {
       const url = new URL(value, relative);
-      if (url.origin !== origin || url.protocol !== "http:" || url.username || url.password || url.pathname.startsWith("//")) {
+      if (url.origin !== origin || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.pathname.startsWith("//")) {
         throw new TypeError("Outside this link");
       }
       return url;

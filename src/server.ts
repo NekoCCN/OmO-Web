@@ -256,7 +256,7 @@ export async function startApp(settings: AppSettings) {
     OMO_WEB_EXTRA_PROMPTS_MODULE: _promptsModule, OMO_WEB_EXTRA_PLANNING_MODULE: _planningModule,
     OMO_WEB_EXTRA_COMPACT_MODULE: _compactModule, ...engineEnv } = settings.nativeEnv ?? process.env;
   const linkOrigins = access.protected ? parseLinkOrigins(settings.webEnv?.OMO_WEB_LINK_ORIGINS) : [];
-  const linksEnabled = access.protected && linkOrigins.length > 0;
+  const linksEnabled = access.protected;
   const linkService = linksEnabled ? new LinkService(linkOrigins) : undefined;
   let extensionPath: string | undefined;
   let attachmentQuota: number | undefined;
