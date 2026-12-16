@@ -56,6 +56,41 @@ const diagnostics = `<script>
   addEventListener('unhandledrejection',e=>top.postMessage({probe:'Rejected: '+e.reason},'*'));
 </script>`;
 
+browserTest("send_link gives modules private storage without exposing the workbench", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "omo-link-storage-")));
+  using site = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    if (new URL(request.url).pathname === "/next") return new Response(`<!doctype html>${diagnostics}<script>
+      top.postMessage({probe:[localStorage.book, sessionStorage.chapter]}, '*');
+    </script>`, { headers: { "Content-Type": "text/html" } });
+    return new Response(`<!doctype html>${diagnostics}<script type="module">
+      const before = [localStorage.length, sessionStorage.length, localStorage.getItem('omo-web-open-sessions')];
+      localStorage.setItem('page', 42);
+      sessionStorage.page = 'draft';
+      const values = [window.localStorage.page, document.defaultView.sessionStorage.getItem('page'), localStorage.key(0)];
+      localStorage.removeItem('page');
+      sessionStorage.clear();
+      top.postMessage({probe:[...before, ...values, localStorage.getItem('page'), sessionStorage.length]}, '*');
+      localStorage.book = 'algebra';
+      sessionStorage.chapter = 5;
+      location.assign('/next');
+    </script>`, { headers: { "Content-Type": "text/html" } });
+  } });
+  try {
+    await preview(root, site.url, async browser => {
+      await wait(browser, "probes.length === 2");
+      expect(await browser.evaluate("probes[0]")).toEqual(["null", [0, 0, null, "42", "draft", "page", null, 0]]);
+      expect(await browser.evaluate("probes[1]")).toEqual(["null", ["algebra", "5"]]);
+      expect(await browser.evaluate("!!localStorage.getItem('omo-web-open-sessions')")).toBe(true);
+      expect(await browser.evaluate("[localStorage.book, sessionStorage.chapter].every(v => v === undefined)")).toBe(true);
+      await browser.click(".link-return");
+      await wait(browser, "!document.querySelector('.link-viewer')");
+      await browser.click(".tool-link-open");
+      await wait(browser, "probes.length === 4");
+      expect(await browser.evaluate("probes[2]")).toEqual(await browser.evaluate("probes[0]"));
+    });
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 15000);
+
 browserTest("send_link rejects cross-origin streams and ambiguous WebSocket protocols before opening", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "omo-link-bounds-")));
   using site = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {

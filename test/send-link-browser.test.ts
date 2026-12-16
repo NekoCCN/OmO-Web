@@ -26,7 +26,8 @@ const script = `
       document.querySelector('output').value = answer.score + ' / ' + xhr.responseText;
       report({ score:answer.score, xhr:xhr.responseText, css:getComputedStyle(document.body).getPropertyValue('--loaded').trim(),
         image:document.images[0].naturalWidth, parent:denied(() => parent.document), top:denied(() => top.document),
-        cookie:denied(() => document.cookie), storage:denied(() => localStorage.length) });
+        cookie:denied(() => document.cookie), storage:denied(() => parent.localStorage.length),
+        nativeStorage:denied(() => { delete window.localStorage; return window.localStorage.length; }) });
     };
     xhr.send();
   };
@@ -143,7 +144,7 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")("send_link runs only i
     await browser.evaluate(`(() => { window.probes=[]; addEventListener('message',e=>{ if(e.data?.probe) {window.target=e.source; probes.push([e.origin,e.data.probe])} }); })()`);
     await browser.click(".tool-link-open");
     await wait("probes.length");
-    expect(await browser.evaluate("probes[0]")).toEqual(["null", { score: 7, xhr: "12", css: "yes", image: 36, parent: true, top: true, cookie: true, storage: true }]);
+    expect(await browser.evaluate("probes[0]")).toEqual(["null", { score: 7, xhr: "12", css: "yes", image: 36, parent: true, top: true, cookie: true, storage: true, nativeStorage: true }]);
     expect(await browser.evaluate(`document.querySelector('iframe[src="/link-viewer"]').contentDocument.querySelector('iframe').sandbox.value`)).toBe("allow-scripts");
     await capture("viewer");
     const before = (await api(lease)).idleExpiresAt;

@@ -25,7 +25,7 @@ function start(event) {
     pending.delete(data.id);
     active.postMessage({ id, response: data.response, error: data.error });
   };
-  function open(input, replace = false) {
+  function open(input, replace = false, storage) {
     active?.close();
     const streams = new MessageChannel();
     workbench.postMessage({ type: "streams" }, [streams.port1]);
@@ -42,7 +42,7 @@ function start(event) {
     frame.addEventListener("load", () => {
       if (port !== active || initialized) return;
       initialized = true;
-      frame.contentWindow.postMessage({ origin, input, prefix, standalone, replace }, "*", [channel.port2, streams.port2]);
+      frame.contentWindow.postMessage({ origin, input, prefix, standalone, replace, storage }, "*", [channel.port2, streams.port2]);
     });
     port.onmessage = ({ data }) => {
       if (port !== active) return;
@@ -54,7 +54,7 @@ function start(event) {
           }
           return;
         }
-        case "navigate": return open(data.input);
+        case "navigate": return open(data.input, false, data.storage);
         case "route": case "traverse":
           if (standalone) workbench.postMessage(data);
           return;
@@ -195,8 +195,11 @@ function bootstrap(installStreams) {
     }
 
     function navigate(value, options) {
-      prepare(value, options).then(input => send({ type: "navigate", input }), () => {});
+      prepare(value, options).then(input => send({ type: "navigate", input, storage: stores }), () => {});
     }
+    // Only a navigation within this viewer carries these maps into a new frame.
+    // Never read the shell's storage or grant the frame a same-origin identity.
+    const stores = event.data.storage ?? { localStorage: new Map(), sessionStorage: new Map() };
     function installNavigation(location) {
       // Without allow-forms Chrome drops native submissions *before* dispatching
       // submit. Preserve validation and cancellable submit handlers, never allow
@@ -320,7 +323,7 @@ function bootstrap(installStreams) {
         if (!href) base = url;
         if (standalone && !restoring) send({ type: "route", path: url.pathname + url.search + url.hash, replace, index });
       }
-      const virtual = runtime.install({ initial, navigate, update, follow: fn => { restore = fn; },
+      const virtual = runtime.install({ initial, stores, navigate, update, follow: fn => { restore = fn; },
         traverse: standalone ? delta => send({ type: "traverse", delta }) : undefined });
       update(initial, replace, 0);
       installNavigation(virtual);

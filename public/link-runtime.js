@@ -1,6 +1,41 @@
 import { transform } from "./link-transform.js";
 import { installHistory } from "./link-history.js";
 
+function privateStorage(entries) {
+  let size = 0;
+  for (const [key, value] of entries) size += key.length + value.length;
+  function setItem(key, value) {
+    key = String(key);
+    value = String(value);
+    const next = size + value.length + (entries.has(key) ? -entries.get(key).length : key.length);
+    if (next > 5 * 1024 * 1024) throw new DOMException("Storage quota exceeded", "QuotaExceededError");
+    entries.set(key, value);
+    size = next;
+  }
+  function removeItem(key) {
+    key = String(key);
+    if (entries.has(key)) size -= key.length + entries.get(key).length;
+    entries.delete(key);
+  }
+  const api = {
+    get length() { return entries.size; },
+    key: index => Array.from(entries.keys())[index >>> 0] ?? null,
+    getItem: key => entries.get(String(key)) ?? null,
+    setItem, removeItem,
+    clear() { entries.clear(); size = 0; },
+  };
+  return new Proxy(Object.create(api), {
+    get: (target, key) => key in target ? target[key] : entries.get(key),
+    has: (target, key) => key in target || entries.has(key),
+    set(_, key, value) { setItem(key, value); return true; },
+    deleteProperty(_, key) { removeItem(key); return true; },
+    ownKeys: () => [...entries.keys()],
+    getOwnPropertyDescriptor(_, key) {
+      if (entries.has(key)) return { configurable: true, enumerable: true, writable: true, value: entries.get(key) };
+    },
+  });
+}
+
 // The bridge returns bytes, never executable URLs. Native ESM still owns
 // evaluation, live bindings, cycles, top-level await and module identity.
 window.createLinkRuntime = function ({ resolve, request, text, rewriteCss }) {
@@ -90,6 +125,9 @@ window.createLinkRuntime = function ({ resolve, request, text, rewriteCss }) {
     }
   }
   function install(options) {
+    for (const name of ["localStorage", "sessionStorage"]) {
+      Object.defineProperty(window, name, { configurable: true, enumerable: true, value: privateStorage(options.stores[name]) });
+    }
     const { view, location } = installHistory({ ...options, resolve });
     // Vite installs imported CSS through updateStyle(), including later HMR
     // replacements. External images/fonts must still go through the HTTP bridge.
