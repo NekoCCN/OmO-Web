@@ -1,4 +1,4 @@
-// Machine request contracts from extra-omo-extension@cc9331cdfb1e5aca9e4bf77cdf8b5219893cff1b.
+// Machine request contracts from extra-omo-extension@5565554fe325d0fd8f75d013350207ef72933395.
 // The Native command catalogue, not this lookup, determines whether a command is installed.
 type Copy = readonly [zh: string, en: string];
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };

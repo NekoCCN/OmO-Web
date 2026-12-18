@@ -18,6 +18,16 @@ OmO Web 把 Extra OmO Extension 的管理能力直接放到工作台对应位置
 - **运行详情 → 能力 → ACP 后端**（`/acp-model`）：集中管理 ACP 后端（启停后端、搜索全部或单后端模型目录、免费预检、需确认的可能计费模型验证、设置或清除外部角色默认模型）。下方列出一方原生命令、扩展和 MCP 服务。
 - **运行详情 → 后台／待办**：查看后台任务、待办、历史、分支记忆与项目规则（`AGENTS.md`）。
 
+### 只暂停当前会话的长期记忆
+
+在目标会话空闲时，通过 Web 命令模式发送 `/session-memory off`。用 `/session-memory status` 确认返回 `Session memory: off`；用 `/session-memory on` 恢复。状态保存在该会话日志里，其他会话不受影响。没有菜单，也不用改全局记忆配置。
+
+必须同时加载新版 Extra 和用新版 `stage.js` 生成的 Native 5.1.108 暂存运行时。只更新 Web 或安装扩展包不够。若命令不可用、提示 `adapter unavailable` 或未收到确认，请勿视为已经关闭。旧运行时不会执行这个开关。
+
+**这不是无痕聊天。** 暂停期间不再自动注入长期记忆或收集新消息，记忆工具也不能写入。会话历史、已有记忆、已启动的后台任务和仓库同步仍然保留。恢复后的回答可能引用之前的内容；新 ID 的分支不继承暂停状态。
+
+为避免已排队的反思任务在暂停后读取新消息，配套暂存版的 Reflection 和 Dream 始终使用筛选过的记忆内容，不再通过 `--fork` 复用完整父会话。这也适用于从未暂停的会话，可能减少缓存复用；普通派工不受影响。
+
 ### 会话忙碌时的边界
 
 - **可查看、不可保存／派发**：当会话正在生成或存在待答／排队时，**概览**仍可查看上下文用量、已保存的自动压缩阈值并刷新**上下文组成**；**子代理**仍可搜索与查看**角色与分类**（含探测）、浏览 **ACP 代理**；**DAG → 新建 DAG** 仍可打开表单、读取路由与模型并填写内容。所有写入、保存、清除和启动派发操作都要等本轮结束后才能执行。
@@ -44,7 +54,7 @@ OmO Web 把 Extra OmO Extension 的管理能力直接放到工作台对应位置
 无论前台启动还是后台服务，Web 每次启动都会检查其 Native 配置目录（由 `OMO_WEB_CLI_AGENT_DIR` 指定，否则依次回退到 `OMO_CODING_AGENT_DIR`、`SENPI_CODING_AGENT_DIR`、`PI_CODING_AGENT_DIR` 或 `~/.omo/agent`）：
 
 - **复用已有安装**：若该目录下已存在通过来源与清单校验的 `NekoCCN/extra-omo-extension` Git 检出，Web 直接复用，不重复下载，也不覆盖 CLI 的扩展筛选设置。
-- **首次缺包安装**：缺失时会尝试在约 22 秒启动预算内安装已验证的固定版本（`cc9331c`），无需为每个浏览器或会话单独安装。
+- **首次缺包安装**：缺失时会尝试在约 22 秒启动预算内安装已验证的固定版本（`5565554`），无需为每个浏览器或会话单独安装。
 - **自动启用不会生效的情形**：若设置了离线环境变量（`OMO_OFFLINE`、`SENPI_OFFLINE`、`PI_OFFLINE` 为 `1`/`true`/`yes`）、另一启动实例持有安装锁（`web-extra-install.lock`）、路径／Git 来源校验未通过，或当前离线／安装超时失败，Web 会打印提示并**照常启动**，Extra 入口暂不出现；恢复条件后重启 Web 即可重新尝试。
 - **不维护第二份插件配置**：Linux 和 Windows 的后台服务可在 `omo-web tui` 的**「后台服务」**菜单查看状态、注册、启停、重启或移除。
 
@@ -60,15 +70,15 @@ OmO Web 把 Extra OmO Extension 的管理能力直接放到工作台对应位置
 ## ACP：管理与实际派发是两件事
 
 1. **自动复用与手动指定运行时**：默认配置目录（`~/.omo/agent`）下若已存在匹配且通过校验的 TUI ACP 运行时（且未设置 `OMO_WEB_BIN`、`OMO_WEB_NATIVE_SCRIPT` 或 `OMO_NO_ACP=1`），Web 会尝试自动复用。若界面显示未载入清单，可在 `omo-web tui` 的**「Native 运行时」**选择与 CLI 相同的启动器和清单；前台启动与已注册的后台服务下次启动会直接读取，无需重新注册。非交互 `omo-web serve` 可传 `OMO_WEB_BIN`（Windows 直接运行脚本入口可用 `OMO_WEB_NATIVE_SCRIPT` 指向 `.js`）与 `OMO_EXTERNAL_SUBAGENTS_MANIFEST`。
-2. **前置准备仍在终端**：请先按[上游 ACP 配置指南](https://github.com/NekoCCN/extra-omo-extension/blob/cc9331cdfb1e5aca9e4bf77cdf8b5219893cff1b/extensions/external-subagents/README.md)准备本机后端、账号登录和 manifest（绝对路径）。Web 不会安装后端、登录账号或生成 manifest；**只有清单、没有兼容的派发运行时，不等于可以运行任务**。
+2. **前置准备仍在终端**：请先按[上游 ACP 配置指南](https://github.com/NekoCCN/extra-omo-extension/blob/5565554fe325d0fd8f75d013350207ef72933395/extensions/external-subagents/README.md)准备本机后端、账号登录和 manifest（绝对路径）。Web 不会安装后端、登录账号或生成 manifest；**只有清单、没有兼容的派发运行时，不等于可以运行任务**。
 3. **预检与付费验证**：在**「能力 → ACP 后端」**查目录或运行预检不会向模型发请求；**验证（可能计费）**有单独确认，会发送一次真实请求，可能计费或消耗额度。目录里的 ACP 模型不会加入主会话模型选择器。
 4. **生效边界与重启提示**：外部角色默认模型与原生角色的 ACP 绑定相互独立。需要下次启动 Native 才生效的改动会在界面标明待重启，已在运行的任务不会被改写。Native 原有任务完成通知仍可能唤醒父会话。
 
 看到结果未确认时，先重新读取配置或运行记录，**不要直接重复提交**。如果当前配置里存在另一个实现也在管理会话模式，Web 不会猜测用哪一个；提示词库和压缩设置仍可单独使用。
 
-Web 首次安装固定到 [Extra `cc9331c`](https://github.com/NekoCCN/extra-omo-extension/tree/cc9331cdfb1e5aca9e4bf77cdf8b5219893cff1b)。在 Linux 上，Native `5.1.108` / Senpi `2026.12.12` 已通过管理操作、活跃上下文采样和普通任务路由测试。
+Web 首次安装固定到 [Extra `5565554`](https://github.com/NekoCCN/extra-omo-extension/tree/5565554fe325d0fd8f75d013350207ef72933395)。在 Linux 上，Native `5.1.108` / Senpi `2026.12.12` 已通过管理操作、活跃上下文采样和普通任务路由测试。
 
-**外部 ACP 派发需要单独匹配版本。** `cc9331c` 的 ACP 适配器匹配 Native `5.1.108`。已有旧版 Extra 的用户需先更新扩展并重新准备运行环境，Web 不会覆盖已安装的版本。能打开管理页不代表已能派发外部任务。
+**外部 ACP 派发需要单独匹配版本。** `5565554` 的 ACP 适配器匹配 Native `5.1.108`。已有旧版 Extra 的用户需先更新扩展并重新准备运行环境，Web 不会覆盖已安装的版本。能打开管理页不代表已能派发外部任务。
 
 在 `5.1.108` 上，配套适配器已通过「普通任务 → ACP → 普通任务」混合 DAG 联调。测试使用本地模拟后端，不验证厂商账号。复现时，将 `NATIVE` 指向已安装的 `omo-ai` 包目录，`EXTRA` 指向已安装依赖的配套 Extra 源码根目录，两者均用绝对路径。在有 `bwrap` 的 Linux 上，从 Web 仓库根目录运行：
 

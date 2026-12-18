@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { projectCommands } from "../src/commands.ts";
 import { prepareExtraStartup } from "../src/extra-startup.ts";
 
-const source = "git:github.com/NekoCCN/extra-omo-extension@cc9331cdfb1e5aca9e4bf77cdf8b5219893cff1b";
+const source = "git:github.com/NekoCCN/extra-omo-extension@5565554fe325d0fd8f75d013350207ef72933395";
 const repoParts = ["git", "github.com", "NekoCCN", "extra-omo-extension"];
 const modules = ["acpagent", "agent-detail-style", "auto-compact", "herdr-status", "planning-guide", "prompts", "sidebar-density", "subagent-model"];
 const entries = modules.map(name => `extensions/${name}/index.js`);
@@ -98,6 +98,20 @@ test("uses an existing unpinned checkout despite Native per-package filtering, w
   await symlink(expectedPaths(setup.repo)[1]!, expectedPaths(setup.repo)[0]!);
   expect(await prepareExtraStartup(setup)).toEqual({ paths: [], unavailable: true });
   expect(await Bun.file(setup.log).exists()).toBe(false);
+}));
+
+test("session-memory is optional on older Extra and requires a declared regular entry", () => fixture(async setup => {
+  await prepareExtraStartup(setup);
+  const entry = "extensions/session-memory/index.js";
+  const file = join(setup.repo, entry);
+  await mkdir(dirname(file));
+  await writeFile(file, "export default () => {};\n");
+  expect((await prepareExtraStartup(setup)).paths).toEqual(expectedPaths(setup.repo));
+  await writeFile(join(setup.repo, "package.json"), JSON.stringify({ name: "omo-native-extensions", pi: { extensions: [...entries, `./${entry}`] } }));
+  expect((await prepareExtraStartup(setup)).paths).toEqual([...expectedPaths(setup.repo), file]);
+  await rm(file);
+  await symlink(join(setup.repo, "extensions/prompts/index.js"), file);
+  expect(await prepareExtraStartup(setup)).toEqual({ paths: [], unavailable: true });
 }));
 
 test("never installs over a lookalike directory", () => fixture(async setup => {

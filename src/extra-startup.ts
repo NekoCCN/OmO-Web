@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 const repository = "NekoCCN/extra-omo-extension";
-const review = "cc9331cdfb1e5aca9e4bf77cdf8b5219893cff1b";
+const review = "5565554fe325d0fd8f75d013350207ef72933395";
 const installSource = `git:github.com/${repository}@${review}`;
 const webModules = ["acpagent", "agent-detail-style", "auto-compact", "planning-guide", "prompts", "sidebar-density", "subagent-model"];
 const startBudgetMs = 22_000; // The managed foreground launcher waits up to 30 seconds for the URL.
@@ -58,9 +58,12 @@ async function verifiedExtra(root: string, env: Readonly<NodeJS.ProcessEnv>, pin
   if (manifest?.name !== "omo-native-extensions" || !Array.isArray(manifest.pi?.extensions)) {
     throw new Error("Invalid Extra package manifest");
   }
-  const paths = await Promise.all(webModules.map(async name => {
+  // Existing profiles can still have a verified Extra from before session-memory.
+  const declared = (entry: string) => manifest.pi.extensions.some((value: unknown) => value === `./${entry}` || value === entry);
+  const modules = declared("extensions/session-memory/index.js") ? [...webModules, "session-memory"] : webModules;
+  const paths = await Promise.all(modules.map(async name => {
     const entry = `extensions/${name}/index.js`;
-    if (!manifest.pi.extensions.some((value: unknown) => value === `./${entry}` || value === entry)) throw new Error("Incomplete Extra manifest");
+    if (!declared(entry)) throw new Error("Incomplete Extra manifest");
     const path = join(root, entry);
     if (await realpath(path) !== path || !(await stat(path)).isFile()) throw new Error("Invalid Extra module path");
     return path;
