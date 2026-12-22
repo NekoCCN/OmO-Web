@@ -1,4 +1,4 @@
-// Machine request contracts from extra-omo-extension@5565554fe325d0fd8f75d013350207ef72933395.
+// Machine request contracts from extra-omo-extension@fa3a7796c6184d4bc9d5cfed2e529a6a29b0b8da.
 // The Native command catalogue, not this lookup, determines whether a command is installed.
 type Copy = readonly [zh: string, en: string];
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
@@ -126,6 +126,10 @@ const commands: Readonly<Record<string, ExtraExtensionCommand>> = {
         fields: [select("value", ["模式", "Mode"], exactChoices("omo", "standard", "bot"), { required: true })],
         boundary: { kind: "native-result", message: ["若当前会话是受限模式，请不带 --session-mode 重新打开，再切换。",
           "If this is a restricted session, reopen it without --session-mode before switching."] } },
+      { id: "plan", label: ["规划提示（Standard）", "Plan guidance (Standard)"], effect: "write",
+        fixed: { value: "standard", collaboration: "plan" }, fields: [],
+        boundary: { kind: "native-result", message: ["只调整提示词，不限制写入权限。重新选择 standard 退出规划。",
+          "Guidance only, not a write restriction. Select standard again to exit Plan."] } },
       read("restricted", ["查看受限模式启动方式", "Check restricted mode launch"], {},
         [select("value", ["受限模式", "Restricted mode"], exactChoices("liner", "chat", "pure", "purechat"), { required: true })], {
           boundary: { kind: "dedicated-launch", message: ["不会切换当前会话；请在终端单独启动 Native。继续历史会话前先关闭它现有的实例。",

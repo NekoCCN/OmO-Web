@@ -15,7 +15,7 @@ assert(["socket", "stdio"].includes(transport));
 assert(["mixed", "ordinary"].includes(scenario));
 assert(!baselineOverlay || isAbsolute(baselineOverlay));
 const { version } = JSON.parse(await readFile(join(native, "package.json"), "utf8"));
-assert.equal(version, "5.1.108");
+assert.equal(version, "5.1.164");
 const extension = fileURLToPath(new URL("../native/web-acp.mjs", import.meta.url));
 const localModel = fileURLToPath(new URL("./web-acp-native-local-model.mjs", import.meta.url));
 const { stageOverlay } = await import(pathToFileURL(join(extra, "extensions/external-subagents/stage.js")).href);

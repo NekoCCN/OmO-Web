@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { webExtraRequest, webExtraWrites } from "../src/web-extra-management.ts";
 import { buildExtraExtensionInput, getExtraExtensionCommand, isExtraExtensionFieldActive } from "../src/web/extra-extension-actions.ts";
 
 function operation(command: string, id: string) {
@@ -53,6 +54,17 @@ describe("Extra OmO Extension action definitions", () => {
     expect(buildExtraExtensionInput(operation("acp-model", "health"), { role: "external-demo", verify: "true" }, true)).toEqual({
       ok: true, input: { action: "health", role: "external-demo" },
     });
+  });
+
+  test("plan guidance is an explicit standard-only session change", () => {
+    const plan = operation("mode", "plan");
+    const input = { value: "standard", collaboration: "plan" };
+    expect(plan.effect).toBe("write");
+    expect(buildExtraExtensionInput(plan, {})).toEqual({ ok: true, input });
+    expect(webExtraWrites(webExtraRequest.parse({ surface: "mode", input }))).toBe(true);
+    for (const value of [undefined, "bot", "omo", "purechat"]) {
+      expect(webExtraRequest.safeParse({ surface: "mode", input: { ...input, value } }).success).toBe(false);
+    }
   });
 
   test("mode receipts distinguish a live switch from a dedicated launch", () => {
@@ -144,7 +156,7 @@ describe("Extra OmO Extension action definitions", () => {
 
   test("each form declares only the request keys supported by its upstream operation", () => {
     const contracts = {
-      mode: { show: "", switch: "value", restricted: "value" },
+      mode: { show: "", switch: "value", plan: "collaboration value", restricted: "value" },
       prompts: { list: "action", get: "action name", add: "action mode name text", update: "action enabled mode name nextName text", remove: "action confirm name" },
       "auto-compact": { show: "action", preview: "action percent", set: "action confirm percent", reset: "action confirm" },
       "subagent-model": {

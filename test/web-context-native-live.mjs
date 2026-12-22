@@ -10,7 +10,7 @@ import { projectWebExtraReply, webExtraRequest } from "../src/web-extra-manageme
 const [native] = process.argv.slice(2);
 assert(isAbsolute(native ?? ""), "Pass the installed omo-ai package directory");
 const { version } = JSON.parse(await readFile(join(native, "package.json"), "utf8"));
-assert.equal(version, "5.1.108");
+assert.equal(version, "5.1.164");
 const cache = join(homedir(), ".cache");
 await mkdir(cache, { recursive: true });
 const root = await mkdtemp(join(cache, "ow-context-"));

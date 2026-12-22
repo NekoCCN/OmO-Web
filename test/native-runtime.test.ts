@@ -10,20 +10,23 @@ import { startApp } from "../src/server.ts";
 
 test("task projection shows the aesthetic reviewer without exposing unknown agent names", () => {
   const at = "2026-12-13T00:00:00.000Z";
-  const tasks = ["image-aesthetic-reviewer", "private-fixture"].map(agent_type => ({
+  const known = ["image-aesthetic-reviewer", "model-worker", "plan-consultant", "plan-reviewer",
+    "omo-native-code-reviewer", "omo-native-gate-reviewer", "omo-native-qa-executor", "delivery-worker"] as const;
+  const tasks = [...known, "private-fixture"].map(agent_type => ({
     agent_type, status: "completed", created_at: at, updated_at: at,
   }));
   const view = projectTasks({ parent_session_id: "parent", tasks }, { sessionId: "parent", taskKey: id => id });
-  expect(view.status === "ok" && view.rows.map(row => row.agent)).toEqual(["image-aesthetic-reviewer", undefined]);
+  expect(view.status === "ok" && view.rows.map(row => row.agent)).toEqual([...known, undefined]);
 });
 
 test("task projection keeps the merged deep category and historical split routes", () => {
   const at = "2026-12-12T00:00:00.000Z";
-  const tasks = ["deep", "deep-low", "deep-high"].map(category => ({
+  const known = ["deep", "deep-low", "deep-high", "design-3d", "memory-recall", "memory-reflection"] as const;
+  const tasks = [...known, "private-category"].map(category => ({
     category, status: "completed", created_at: at, updated_at: at,
   }));
   const view = projectTasks({ parent_session_id: "parent", tasks }, { sessionId: "parent", taskKey: id => id });
-  expect(view.status === "ok" && view.rows.map(row => row.category)).toEqual(["deep", "deep-low", "deep-high"]);
+  expect(view.status === "ok" && view.rows.map(row => row.category)).toEqual([...known, undefined]);
 });
 
 const owned = { status: "ownership_changed" };
@@ -720,7 +723,7 @@ realRuntime("reads two real Web bindings and seeded DAG/task records through iso
     });
     const boot = z.object({ engine: z.object({ online: z.boolean(), version: z.string() }) })
       .parse(await (await fetch(new URL("/api/bootstrap", app.url))).json());
-    expect(boot.engine).toEqual({ online: true, version: "2026.12.12" });
+    expect(boot.engine).toEqual({ online: true, version: "2026.12.19-12" });
     const a = await create(app, cwd);
     const b = await create(app, cwd);
     expect(a.pathname).not.toBe(b.pathname);

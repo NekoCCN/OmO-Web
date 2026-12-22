@@ -22,7 +22,8 @@ function inputEffect(surface, input) {
   }
   switch (surface) {
     case "mode":
-      if (Object.keys(input).some(key => key !== "value")) refuse("invalid_arguments");
+      if (Object.keys(input).some(key => key !== "value" && key !== "collaboration") ||
+          (input.collaboration !== undefined && (input.value !== "standard" || input.collaboration !== "plan"))) refuse("invalid_arguments");
       if (input.value === undefined || RESTART_MODES.includes(input.value)) return false;
       if (LIVE_MODES.includes(input.value)) return true;
       break;

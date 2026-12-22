@@ -23,7 +23,7 @@ async function write(path: string, contents: string) {
   await writeFile(path, contents);
 }
 
-async function installation() {
+async function installation(version = "5.1.99") {
   const ownerHome = await realpath(homedir());
   const scratch = await realpath(join(ownerHome, ".cache")).catch(() => ownerHome);
   const home = await mkdtemp(join(scratch, "omo-web-acp-"));
@@ -38,7 +38,7 @@ async function installation() {
     `external-${vendor}`, join(profile, "acp", `${vendor}.mjs`),
   ]));
 
-  const pkg = { name: "omo-ai", version: "5.1.99" };
+  const pkg = { name: "omo-ai", version };
   const original = "export const stockTask = true;\n";
   const runtimeFiles = bridge.map(name => [name, `throw new Error(${JSON.stringify(name)});\n`] as const);
   const stage = "throw new Error('stage must not run');\n";
@@ -77,6 +77,15 @@ posixTest("discovers only the exact TUI guard and never executes launcher, boots
   const { env, profile, overlay, manifest } = await installation();
   await mkdir(join(dirname(overlay), "ffffffffffffffffffffffffffffffff"));
   expect(await resolveWebAcpLaunch(env, profile)).toEqual({ entry: join(overlay, entry), manifest, profile: "acp" });
+});
+
+posixTest("164 requires the staged session memory gate even with a matching task guard", async () => {
+  const { env, profile, overlay } = await installation("5.1.164");
+  const memory = join(overlay, "plugin/extensions/omo.js");
+  await write(memory, "export const stockMemory = true;");
+  expect(await resolveWebAcpLaunch(env, profile)).toBeUndefined();
+  await write(memory, 'const marker = "extra-omo-extension.session-memory.v1"; set({allowed:extraGate.allowed}); extraGate.attach(x.pause);');
+  expect(await resolveWebAcpLaunch(env, profile)).toEqual({ entry: join(overlay, entry), manifest: join(env.HOME, ".omo/acp-manifest.json"), profile: "acp" });
 });
 
 posixTest("uses the named TUI profile and exact explicit manifest override", async () => {

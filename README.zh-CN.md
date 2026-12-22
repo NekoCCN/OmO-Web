@@ -59,6 +59,8 @@
 
 运行环境为 Bun 1.3 及以上版本，以及已配置模型凭据的 OmO Native CLI（`omo`）。通过 npm 安装时还需要 Node.js 18 或更高版本。
 
+Linux 兼容目标为 Native `5.1.164` / Senpi `2026.12.19-12`。首次安装包含[配套 Extra 适配器](docs/extra-omo-extension.md)。已安装 Extra 的用户在升级 Native 后，请更新 Extra 并重新生成覆盖层，以使用外部 ACP 派发和单会话记忆开关。
+
 ```sh
 npm install -g omo-web
 omo-web

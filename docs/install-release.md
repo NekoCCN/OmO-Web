@@ -5,7 +5,7 @@
 ## 前提
 
 - **Bun**：`package.json` 要求 `>=1.3.0`；本机实测 `1.4.5`；安装见 https://bun.sh。Bun 负责跑 Web 服务。
-- **OmO CLI**：运行会话需要已安装并配置模型凭据的 [OmO Native](https://github.com/code-yeongyu/oh-my-openagent)（默认 `OMO_WEB_BIN=omo`）。本机实测 `omo 5.1.83`（Senpi 2026.11.23）。这里的 `omo` 是 Native CLI，不是旧版 OpenCode 插件。
+- **OmO CLI**：运行会话需要已安装并配置模型凭据的 [OmO Native](https://github.com/code-yeongyu/oh-my-openagent)（默认 `OMO_WEB_BIN=omo`）。Linux 实测 `omo 5.1.164`（Senpi 2026.12.19-12）。这里的 `omo` 是 Native CLI，不是旧版 OpenCode 插件。外部 ACP 与单会话记忆开关另需[配套 Extra 适配器](extra-omo-extension.md)。
 - **平台**：源码与新打包产物支持 Linux 和 Windows 的本地/远程 Web 监听；已发布旧版本的覆盖范围见其发行说明。Windows 的原生 CLI 实时控制与交接不在本次兼容范围；macOS 尚未实机复验。
 
 ## 三个位置不要混淆

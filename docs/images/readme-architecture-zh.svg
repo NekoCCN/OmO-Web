@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 460" width="1120" height="460" role="img" aria-labelledby="title desc">
   <title id="title">OmO Web 与 Extra 架构图</title>
-  <desc id="desc">三层架构图：浏览器工作台、本地 Web 服务与私有原生宿主、以及目标 5.1.108 的 OmO Native 与 Extra 7/8 扩展分层。</desc>
+  <desc id="desc">三层架构图：浏览器工作台、本地 Web 服务与私有原生宿主、OmO Native（目标版本 5.1.164）。新版 Extra 包声明 9 个扩展，Web 选用 8 个，含可选的 session-memory；使用旧版包时选用 7 个。</desc>
   <defs>
     <style>
       .sans { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
@@ -75,7 +75,7 @@
 
   <rect x="416" y="360" width="288" height="52" rx="10" fill="#f0fdfa" stroke="#99f6e4"/>
   <text x="428" y="381" class="sans item-title">结构化 Extra RPC 桥接</text>
-  <text x="428" y="399" class="sans item-body">优先复用本机 profile，缺失时安装固定 ffc0bcc</text>
+  <text x="428" y="399" class="sans item-body">优先复用本机 profile，缺失时安装 fa3a779</text>
 
   <!-- Arrow 2 -> 3 -->
   <line x1="724" y1="224" x2="766" y2="224" stroke="#0f766e" stroke-width="2" marker-end="url(#arrowTeal)" marker-start="url(#arrowTeal)"/>
@@ -86,16 +86,16 @@
   <rect x="772" y="84" width="320" height="346" rx="14" fill="#ffffff" stroke="#fcd34d" stroke-width="1.5"/>
   <rect x="788" y="100" width="142" height="24" rx="12" fill="#fef3c7"/>
   <text x="800" y="116" class="sans pill" fill="#b45309">NATIVE 与 EXTRA 层</text>
-  <text x="788" y="148" class="sans card-title">OmO Native (目标 5.1.108)</text>
+  <text x="788" y="148" class="sans card-title">OmO Native (目标 5.1.164)</text>
 
   <rect x="788" y="164" width="288" height="52" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
   <text x="800" y="185" class="sans item-title">核心运行时与权限边界</text>
   <text x="800" y="203" class="sans item-body">模型凭据、工具审批、Task 与 DAG 调度引擎</text>
 
   <rect x="788" y="226" width="288" height="62" rx="10" fill="#fffbeb" stroke="#fde68a"/>
-  <text x="800" y="247" class="sans item-title">Extra：8 个包内扩展中选用 7 个</text>
-  <text x="800" y="265" class="sans item-body">5 个映射为 Web 管理面板，2 个以终端 UI 与只读</text>
-  <text x="800" y="280" class="sans item-body">查询为主，1 个 (herdr-status) 未接入 Web</text>
+  <text x="800" y="247" class="sans item-title">Extra：Web 从 9 个扩展中选用 8 个</text>
+  <text x="800" y="265" class="sans item-body">含可选的 session-memory</text>
+  <text x="800" y="280" class="sans item-body">使用旧版包时，Web 选用 7 个</text>
 
   <rect x="788" y="298" width="288" height="52" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
   <text x="800" y="319" class="sans item-title">独立 CLI 与 TUI 入口</text>

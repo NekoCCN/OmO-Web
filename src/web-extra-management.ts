@@ -23,7 +23,8 @@ export const webExtraRequest = z.discriminatedUnion("surface", [
   z.strictObject({ surface: z.literal("prompts"), input: prompts }),
   z.strictObject({ surface: z.literal("mode"), input: z.strictObject({
     value: z.enum(["omo", "standard", "bot", "liner", "chat", "pure", "purechat"]).optional(),
-  }) }),
+    collaboration: z.literal("plan").optional(),
+  }).refine(input => input.collaboration === undefined || input.value === "standard") }),
   z.strictObject({ surface: z.literal("auto-compact"), input: z.discriminatedUnion("action", [
     z.strictObject({ action: z.literal("show") }),
     z.strictObject({ action: z.literal("preview"), percent }),

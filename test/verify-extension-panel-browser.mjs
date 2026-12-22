@@ -551,6 +551,11 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
     await open("#manage-button", manager);
     await click(modeEntry);
     await formIn(manager, "#session-extension-slot", "/mode", "show");
+    await select("plan");
+    await settle(manager);
+    assert.match(await text("#extension-operation"), /Plan guidance|规划提示/);
+    await reachable("#extension-run", manager);
+    if (frames) await page.screenshot({ path: join(frames, `standard-plan-${width}.png`) });
     await collapse(manager, modeEntry);
     assert.equal(await page.evaluate(() => Boolean(document.querySelector("#manage-dialog #auto-compaction-settings"))), false);
     await reachable(`${manager} #manage-compact-slot [data-key="compact"]`, manager);
@@ -560,9 +565,14 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
 
     if (!await page.evaluate(() => document.querySelector("#details-dialog").open)) await open("#details-button", details);
     await click("#runtime-open-overview");
+    if (!await page.evaluate(selector => document.querySelector(selector)?.open, `${contextEntry} details.context-compaction`)) {
+      await click(`${contextEntry} details.context-compaction > summary`);
+    }
+    await wait(`${contextEntry} details.context-compaction[open]`);
     await wait(`${contextEntry} input`);
     await page.waitForFunction(selector => [...document.querySelectorAll(`${selector} input`)].some(input => input.value === "85"),
       contextEntry, { timeout: 5500 });
+    await settle(details);
     await reachable(`${contextEntry} input`, "#details-scroll");
     assert.equal(await page.evaluate(() => Boolean(document.querySelector("#details-dialog #extension-form"))), false);
 

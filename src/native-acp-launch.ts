@@ -165,6 +165,12 @@ export async function resolveWebAcpLaunch(
     if (packageSchema.parse(overlayPackage).version !== version || !overlayEntry.equals(stockEntry) ||
         !patchedTask.includes("external-subagents-runtime.js") || !patchedTask.includes("__omoExternalBridge") ||
         !runtimeMatches.every(Boolean)) return undefined;
+    // The launcher's task guard alone does not cover the separate memory bundle.
+    if (version === "5.1.164") {
+      const memory = await read(join(overlay, "plugin/extensions/omo.js"));
+      if (!memory.includes("extra-omo-extension.session-memory.v1") ||
+          !memory.includes("allowed:extraGate.allowed") || !memory.includes("extraGate.attach(x.pause)")) return undefined;
+    }
     if (dependencies.isSymbolicLink()) {
       if (await realpath(join(overlay, "node_modules")) !== dirname(source)) return undefined;
     } else if (!(await directory(join(overlay, "node_modules")))) return undefined;

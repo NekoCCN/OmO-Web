@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 460" width="1120" height="460" role="img" aria-labelledby="title desc">
   <title id="title">OmO Web and Extra Architecture</title>
-  <desc id="desc">Three-layer architecture connecting Browser Workbench, OmO Web Server with Private Stdio Host, and OmO Native target 5.1.108 with Extra 7-of-8 extension selection.</desc>
+  <desc id="desc">Three layers connect the Browser Workbench, OmO Web Server with Private Stdio Host, and OmO Native (target 5.1.164). The upgraded Extra package declares 9 extensions. Web selects 8, including the optional session-memory extension, or 7 on older packages.</desc>
   <defs>
     <style>
       .sans { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
@@ -76,7 +76,7 @@
 
   <rect x="416" y="360" width="288" height="52" rx="10" fill="#f0fdfa" stroke="#99f6e4"/>
   <text x="428" y="381" class="sans item-title">Structured Extra RPC bridge</text>
-  <text x="428" y="399" class="sans item-body">Reuses profile Extra or installs pinned ffc0bcc</text>
+  <text x="428" y="399" class="sans item-body">Reuses profile Extra or installs fa3a779</text>
 
   <!-- Arrow 2 -> 3 -->
   <line x1="724" y1="224" x2="766" y2="224" stroke="#0f766e" stroke-width="2" marker-end="url(#arrowTeal)" marker-start="url(#arrowTeal)"/>
@@ -87,16 +87,16 @@
   <rect x="772" y="84" width="320" height="346" rx="14" fill="#ffffff" stroke="#fcd34d" stroke-width="1.5"/>
   <rect x="788" y="100" width="170" height="24" rx="12" fill="#fef3c7"/>
   <text x="800" y="116" class="sans pill" fill="#b45309">NATIVE + EXTRA LAYER</text>
-  <text x="788" y="148" class="sans card-title">OmO Native (Target 5.1.108)</text>
+  <text x="788" y="148" class="sans card-title">OmO Native (Target 5.1.164)</text>
 
   <rect x="788" y="164" width="288" height="52" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
   <text x="800" y="185" class="sans item-title">Core runtime &amp; security</text>
   <text x="800" y="203" class="sans item-body">Models, credentials, tool approvals, Task &amp; DAG</text>
 
   <rect x="788" y="226" width="288" height="62" rx="10" fill="#fffbeb" stroke="#fde68a"/>
-  <text x="800" y="247" class="sans item-title">Extra: 7 selected of 8 extensions</text>
-  <text x="800" y="265" class="sans item-body">5 mapped to Web panels via structured RPC;</text>
-  <text x="800" y="280" class="sans item-body">2 TUI-style + read-only queries; 1 omitted</text>
+  <text x="800" y="247" class="sans item-title">Extra: Web selects 8 of 9 extensions</text>
+  <text x="800" y="265" class="sans item-body">Includes optional session-memory</text>
+  <text x="800" y="280" class="sans item-body">Web selects 7 on older packages</text>
 
   <rect x="788" y="298" width="288" height="52" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
   <text x="800" y="319" class="sans item-title">Standalone Extra CLI &amp; TUI</text>

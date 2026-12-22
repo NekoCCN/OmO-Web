@@ -69,6 +69,8 @@ An OmO Web session brings the proposed change, the work behind it, and the runni
 
 Install Bun 1.3 or later and configure a model in the OmO Native CLI (`omo`). The npm launcher requires Node.js 18 or later.
 
+Linux compatibility target: Native `5.1.164` / Senpi `2026.12.19-12`. Fresh installs include a [matching Extra adapter](docs/extra-omo-extension.md). For external ACP dispatch and per-session memory controls, update existing Extra checkouts and rebuild the overlay after upgrading Native.
+
 ```sh
 npm install -g omo-web
 omo-web

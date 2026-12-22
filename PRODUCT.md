@@ -22,7 +22,7 @@ OmO Web 是由真实 OmO 驱动的本机会话工作台。模型、历史、会�
 
 - 面向回环地址上的单账户使用。私有 Web 宿主和现有启动方式保持默认；显式配置的本机共享宿主仍拥有原会话，默认只读，分别授权发送、停止和普通审批。Web 断开不接管、不关闭共享宿主，也不自动重发结果未明的请求。
 - Linux 是本轮实际验收平台；保留普通 Web 的 macOS 启动路径，未在 macOS 实机复验。可选兼容路径只在有同平台证据时开启；当前 Darwin 兼容为 `conditional/unverified`，保持关闭。
-- 发布验收分别绑定上游实际配对：本机 `omo-ai@5.1.81` / `@code-yeongyu/senpi@2026.11.19-5`，计划中的稳定候选 `omo-ai@5.1.83` / `@code-yeongyu/senpi@2026.11.23`。候选先读差异、隔离试跑，回退用未被新版写入的旧数据；运行时不查 registry 或升级全局安装。
+- 兼容验收绑定上游实际配对：目标为 `omo-ai@5.1.164` / `@code-yeongyu/senpi@2026.12.19-12`，旧版 `5.1.81` 和 `5.1.83` 见[历史验收记录](docs/parity/sequential-coverage.md)。候选先读差异、隔离试跑，回退用未被新版写入的旧数据；运行时不查 registry 或升级全局安装。
 
 ## Capabilities and Constraints
 

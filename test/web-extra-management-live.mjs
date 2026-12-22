@@ -18,12 +18,12 @@ const configuredPackage = scenario === "overlay" || scenario === "overlay-no-shi
 const useOverlay = scenario === "overlay" || project;
 const duplicate = scenario === "duplicate" || scenario === "project-duplicate" || scenario === "overlay-no-shim";
 const { version } = JSON.parse(await readFile(join(native, "package.json"), "utf8"));
-assert.equal(version, "5.1.108");
+assert.equal(version, "5.1.164");
 const management = fileURLToPath(new URL("../native/web-extra-management.mjs", import.meta.url));
 const overlay = fileURLToPath(new URL("../native/extra-planning-overlay/extensions/planning-guide/index.js", import.meta.url));
 const fixture = fileURLToPath(new URL("./web-extra-management-policy-fixture.mjs", import.meta.url));
 const planning = join(extra, "extensions/planning-guide/index.js");
-const pin = "5565554fe325d0fd8f75d013350207ef72933395";
+const pin = "fa3a7796c6184d4bc9d5cfed2e529a6a29b0b8da";
 const extraSource = `git:github.com/NekoCCN/extra-omo-extension@${pin}`;
 const modeOnly = { mode: "omo", previous: "omo", changed: false };
 const custody = "0a11ced0".repeat(8);
@@ -164,6 +164,10 @@ try {
     assert.deepEqual((await snapshot(session)).active, bot.active);
     assert.deepEqual(await call(session, "mode", { value: "standard" }), ok({ mode: "standard", previous: "bot", changed: true }));
     assert.deepEqual((await snapshot(session)).active, base.active);
+    assert.deepEqual(await call(session, "mode", { value: "bot", collaboration: "plan" }), fail("invalid_arguments"));
+    assert.deepEqual(await call(session, "mode", { value: "standard", collaboration: "plan" }),
+      ok({ mode: "standard", previous: "standard", changed: true, collaboration: "plan", advisory: true }));
+    assert.deepEqual(await call(session, "mode", { value: "standard" }), ok({ mode: "standard", previous: "standard", changed: true }));
     assert.deepEqual(await call(session, "mode", { value: "bot" }), ok({ mode: "bot", previous: "standard", changed: true }));
     await request("close_session", { sessionId: session });
     const resumed = await open(journal);
@@ -210,7 +214,7 @@ try {
   }
   const entries = (await readFile(journal, "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line));
   assert.deepEqual(entries.filter(row => row.customType === "planning-guide.mode").map(row => row.data.mode),
-    ["ordinary", "overlay", "project"].includes(scenario) ? ["bot", "standard", "bot", "omo"] : []);
+    ["ordinary", "overlay", "project"].includes(scenario) ? ["bot", "standard", "standard", "standard", "bot", "omo"] : []);
   assert(!entries.some(row => row.type === "compaction" || row.type === "message"));
   assert.deepEqual(parentEvents, []);
   console.log(`Native ${version} ${transport}/${scenario}: structured Extra parity and live session policy; no model turns, Extra command receipts, or compaction.`);

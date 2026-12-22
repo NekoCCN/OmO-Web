@@ -29,7 +29,7 @@ let app, browser, model;
 
 async function probeNative() {
   const version = spawnSync(native, ["--version"], { cwd, env, encoding: "utf8", timeout: 15_000 }).stdout?.trim();
-  assert.equal(version, "omo 5.1.84 (engine: senpi 2026.11.23)");
+  assert.equal(version, "omo 5.1.164 (engine: senpi 2026.12.19-12)");
   const child = spawn(native, nativeArgs, { cwd, env, stdio: ["pipe", "pipe", "ignore"] });
   const lines = createInterface({ input: child.stdout });
   const iterator = lines[Symbol.asyncIterator]();

@@ -355,7 +355,7 @@ async function verify() {
     }, scroll));
 
     if (native) {
-      assert.equal(boot.engine.version, "2026.11.23");
+      assert.equal(boot.engine.version, "2026.12.19-12");
       await select("native-a");
       await open();
       await assertEmpty();
