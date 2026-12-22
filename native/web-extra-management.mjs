@@ -7,8 +7,8 @@ const OPERATION_ERRORS = new Set([
   "invalid_arguments", "confirmation_required", "unknown_prompt", "prompt_exists", "conflict", "command_failed", "unsupported",
   "session_unavailable", "session_busy", "effects_not_admitted", "cancelled", "result_too_large",
 ]);
-const LIVE_MODES = ["omo", "standard", "bot"];
-const RESTART_MODES = ["senpi", "chat"];
+const LIVE_MODES = ["omo", "standard", "bot", "senpi", "chat"];
+const LEGACY_UNSUPPORTED_MODES = ["standard", "senpi", "chat"];
 const isRecord = value => value !== null && typeof value === "object" &&
   [Object.prototype, null].includes(Object.getPrototypeOf(value));
 const fail = code => ({ ok: false, code });
@@ -23,7 +23,7 @@ function inputEffect(surface, input) {
   switch (surface) {
     case "mode":
       if (Object.keys(input).some(key => key !== "value")) refuse("invalid_arguments");
-      if (input.value === undefined || RESTART_MODES.includes(input.value)) return false;
+      if (input.value === undefined) return false;
       if (LIVE_MODES.includes(input.value)) return true;
       break;
     case "prompts":
@@ -74,7 +74,7 @@ async function registerPlanningGuide(pi, url) {
 
 async function modeOperation(pi, registration, ctx, input) {
   const handler = registration?.handler;
-  if (!registration?.fiveModes && (input.value === "standard" || RESTART_MODES.includes(input.value))) refuse("unsupported");
+  if (!registration?.fiveModes && LEGACY_UNSUPPORTED_MODES.includes(input.value)) refuse("unsupported");
   // Package discovery can also load planning-guide. A second closure would
   // act on the same tools independently. Never report a shadow mode as live.
   const commands = pi.getCommands?.().filter(row => row.source === "extension" && /^mode(?::\d+)?$/u.test(row.name));

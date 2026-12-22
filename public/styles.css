@@ -705,6 +705,15 @@ legend { padding-inline: var(--s1); font-size: var(--small); color: var(--muted)
 .extension-ref { align-items: center; justify-content: space-between; }
 .extension-ref code { min-inline-size: 0; color: var(--accent); }
 .extension-exact { font-family: var(--mono); }
+.session-mode-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: var(--s2); }
+.session-mode-card { min-block-size: var(--touch); align-items: flex-start; justify-content: flex-start; text-align: start; white-space: normal; }
+.session-mode-card strong { display: block; }
+.session-mode-card[aria-checked="true"] { color: var(--accent); background: var(--accent-tint); border-color: var(--accent); }
+.session-mode-summary { padding: var(--s2) var(--s3); border: var(--stroke) solid var(--line); border-radius: var(--r2); background: var(--field-surface); }
+.session-mode-summary-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr)); gap: var(--s2); }
+.session-mode-mini-card { display: grid; gap: var(--s1); padding: var(--s2); border: var(--stroke) solid var(--line); border-radius: var(--r1); background: var(--surface); }
+.session-mode-mini-card strong { display: block; }
+.session-mode-mini-card--active { border-color: var(--accent); background: var(--accent-tint); }
 .extension-catalogue > .button { justify-self: start; }
 #extension-result pre { white-space: pre-wrap; }
 #extension-result pre code { overflow-wrap: anywhere; }

@@ -46,8 +46,8 @@ OmO Web 把 Extra OmO Extension 的管理能力直接放到工作台对应位置
 | 类别 | 包含内容 | 说明 |
 | --- | --- | --- |
 | **OmO Web / Native 一方能力** | 多项目会话栏、CLI 交接／跟随／实时、对话内提问、工具账本、待办／记忆／`AGENTS.md`、只读子代理与悬浮阅读器、只读 DAG 图与历史、快速模式／会话自动压缩开关／手动压缩、概览上下文用量与**上下文组成**采样、能力列表、**Web 专属 GenUI 互动卡片**（[GenUI 说明](genui.md)，普通 CLI 不加载） | 不安装 Extra 即可使用。 |
-| **Extra OmO Extension 托管能力** | 提示词库（`/prompts`）、实时会话模式（`/mode` 的 `omo`/`standard`/`bot`）、模型级自动压缩阈值（`/auto-compact`）、原生角色／分类路由与 ACP 绑定（`/subagent-model`）、ACP 后端管理（`/acp-model`）、ACP 代理与混合 DAG 派发，以及 `/agent-detail`、`/actions`、`/background` 对应的任务与后台视图 | 使用结构化 Native 接口，不必开启命令模式；ACP 派发另需兼容 ACP 运行时与清单。 |
-| **仅限终端（不由 Web 接管）** | 需独立进程启动的受限会话模式（`senpi`、`chat`，Web 仅显示 `omo-session --session-mode <mode>` 提示）、**Herdr**（Web 仅在存在快照时只读展示连接状态，不启动或管理 Herdr）、CLI 脚本与非交互输出、账号／凭据／模型服务商配置、ACP 后端安装／登录／生成 manifest 以及在缺少运行时自行构建 ACP 运行时 | 仍在本机终端处理。 |
+| **Extra OmO Extension 托管能力** | 提示词库（`/prompts`）、实时会话模式（`/mode` 五模式：`omo`/`standard`/`bot`/`senpi`/`chat`）、模型级自动压缩阈值（`/auto-compact`）、原生角色／分类路由与 ACP 绑定（`/subagent-model`）、ACP 后端管理（`/acp-model`）、ACP 代理与混合 DAG 派发，以及 `/agent-detail`、`/actions`、`/background` 对应的任务与后台视图 | 使用结构化 Native 接口，不必开启命令模式；ACP 派发另需兼容 ACP 运行时与清单。 |
+| **仅限终端（不由 Web 接管）** | 进程隔离专用启动（`--session-mode`，仅限终端）、**Herdr**（Web 仅在存在快照时只读展示连接状态，不启动或管理 Herdr）、CLI 脚本与非交互输出、账号／凭据／模型服务商配置、ACP 后端安装／登录／生成 manifest 以及在缺少运行时自行构建 ACP 运行时 | 仍在本机终端处理。 |
 
 ## 启动时自动启用与可用性前提
 
@@ -61,7 +61,7 @@ OmO Web 把 Extra OmO Extension 的管理能力直接放到工作台对应位置
 | 命令 | Web 操作 |
 | --- | --- |
 | `/prompts` | 在输入框「选项」→ **提示词库**（宽屏与模型控件并列）查看、新增、编辑、重命名、启停与删除提示词；可选会话开始及压缩后应用，或每轮应用。新增默认停用。 |
-| `/mode` | 在**会话管理 → 运行设置 → 会话模式**查看和切换 `omo`、`standard`、`bot`。`standard` 保留 OmO 能力，不加模式提示。`senpi`、`chat` 只显示终端单独启动方式，不切换当前 Web 会话。 |
+| `/mode` | 在**会话管理 → 运行设置 → 会话模式**用可视卡片查看和实时切换五种模式。`standard` 保留 OmO 能力，不加模式提示；`senpi` 收窄为原生编码工具面（无 OmO 任务/ACP/记忆工具），`chat` 仅保留只读检索与提问并拒绝 shell 输入。专用 `--session-mode` 启动仍保留完整进程隔离，仅限终端。 |
 | `/auto-compact` | 在**运行详情 → 概览**顶部查看、预览、保存或恢复当前模型的自动压缩阈值。保存设置不会立即执行压缩。 |
 | `/subagent-model` | 在**运行详情 → 子代理 → 角色与分类**搜索、查看、新建和编辑原生角色与分类路由；预检、设置或清除 ACP 绑定和 Thinking。 |
 | `/acp-model` | 在**运行详情 → 能力 → ACP 后端**列出、启停 ACP 后端，搜索模型目录、预检后端、验证模型、设置或清除外部角色的默认模型；派发时在 ACP 代理或 DAG 节点直接选模型。 |

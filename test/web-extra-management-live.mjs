@@ -159,8 +159,8 @@ try {
     }
     assert(!existsSync(prompts));
     assert.equal(await readFile(settings, "utf8"), initialSettings);
-    assert.deepEqual(await call(unmarked, "mode", { value: "senpi" }), ok({ ...modeOnly, restartRequired: true,
-      requestedMode: "senpi", sessionFile: join(root, "other.jsonl") }));
+    assert.deepEqual(await call(unmarked, "mode", { value: "senpi" }), fail("effects_not_admitted"));
+    assert.deepEqual((await snapshot(unmarked)).active, unmarkedBase.active);
     for (const data of [{ surface: "commands", input: { name: "mode" } }, { surface: "mode", input: { value: "bot", prompt: "/mode bot" } },
       { surface: "prompts", input: { action: "list" }, sessionId: unmarked }, { surface: "mode", input: { value: { choice: "bot" } } },
       { surface: "prompts", input: { action: "add", name: "Oversize", text: "a".repeat(64 * 1024) } }]) {
@@ -172,10 +172,18 @@ try {
     assert(bot.registered.includes("edit") && !bot.active.includes("edit"), JSON.stringify(bot));
     assert(bot.active.includes("read") && bot.active.includes("run_workflow"));
     assert.deepEqual((await snapshot(unmarked)).active, unmarkedBase.active);
-    assert.deepEqual(await call(session, "mode", { value: "senpi" }), ok({ mode: "bot", previous: "bot", changed: false,
-      restartRequired: true, requestedMode: "senpi", sessionFile: journal }));
-    assert.deepEqual((await snapshot(session)).active, bot.active);
-    assert.deepEqual(await call(session, "mode", { value: "standard" }), ok({ mode: "standard", previous: "bot", changed: true }));
+    assert.deepEqual(await call(session, "mode", { value: "senpi" }), ok({ mode: "senpi", previous: "bot", changed: true }));
+    const senpi = await snapshot(session);
+    assert.equal(senpi.active.includes("task"), false, JSON.stringify(senpi));
+    assert.equal(senpi.active.includes("memory"), false, JSON.stringify(senpi));
+    assert.equal(senpi.active.includes("read"), true, JSON.stringify(senpi));
+    assert.equal(senpi.active.includes("edit"), true, JSON.stringify(senpi));
+    assert.deepEqual(await call(session, "mode", { value: "chat" }), ok({ mode: "chat", previous: "senpi", changed: true }));
+    const chat = await snapshot(session);
+    assert.equal(chat.active.includes("edit"), false, JSON.stringify(chat));
+    assert.equal(chat.active.includes("bash"), false, JSON.stringify(chat));
+    assert.equal(chat.active.includes("read"), true, JSON.stringify(chat));
+    assert.deepEqual(await call(session, "mode", { value: "standard" }), ok({ mode: "standard", previous: "chat", changed: true }));
     assert.deepEqual((await snapshot(session)).active, base.active);
     assert.deepEqual(await call(session, "mode", { value: "bot", collaboration: "plan" }), fail("invalid_arguments"));
     assert.deepEqual(await call(session, "mode", { value: "standard", collaboration: "plan" }), fail("invalid_arguments"));
@@ -226,7 +234,7 @@ try {
   }
   const entries = (await readFile(journal, "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line));
   assert.deepEqual(entries.filter(row => row.customType === "planning-guide.mode").map(row => row.data.mode),
-    ["ordinary", "overlay", "project"].includes(scenario) ? ["bot", "standard", "bot", "omo"] : []);
+    ["ordinary", "overlay", "project"].includes(scenario) ? ["bot", "senpi", "chat", "standard", "bot", "omo"] : []);
   assert(!entries.some(row => row.type === "compaction" || row.type === "message"));
   assert.deepEqual(parentEvents, []);
   console.log(`Native ${version} ${transport}/${scenario}: structured Extra parity and live session policy; no model turns, Extra command receipts, or compaction.`);

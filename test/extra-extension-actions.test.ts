@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { webExtraRequest, webExtraWrites } from "../src/web-extra-management.ts";
-import { buildExtraExtensionInput, getExtraExtensionCommand, isExtraExtensionFieldActive } from "../src/web/extra-extension-actions.ts";
+import { buildExtraExtensionInput, getExtraExtensionCommand, isExtraExtensionFieldActive, SESSION_MODES, sessionModeById } from "../src/web/extra-extension-actions.ts";
 
 function operation(command: string, id: string) {
   const match = getExtraExtensionCommand(command)?.operations.find((entry) => entry.id === id);
@@ -56,25 +56,28 @@ describe("Extra OmO Extension action definitions", () => {
     });
   });
 
-  test("only three live and two dedicated modes; no Standard planning override", () => {
-    expect(getExtraExtensionCommand("mode")?.operations.map(op => op.id)).toEqual(["show", "switch", "restricted"]);
+  test("all five modes switch live; no Standard planning override", () => {
+    expect(getExtraExtensionCommand("mode")?.operations.map(op => op.id)).toEqual(["show", "switch"]);
+    expect(SESSION_MODES.map((mode) => mode.id)).toEqual(["omo", "standard", "bot", "senpi", "chat"]);
+    expect(sessionModeById("senpi")?.detail[0]).toContain("原生编码工具面");
+    expect(sessionModeById("chat")?.detail[0]).toContain("只读检索");
     for (const value of ["omo", "standard", "bot", "senpi", "chat"]) {
       const req = webExtraRequest.parse({ surface: "mode", input: { value } });
-      expect(webExtraWrites(req)).toBe(["omo", "standard", "bot"].includes(value));
+      expect(webExtraWrites(req)).toBe(true);
       expect(webExtraRequest.safeParse({ surface: "mode", input: { value, collaboration: "plan" } }).success).toBe(false);
     }
+    expect(webExtraWrites(webExtraRequest.parse({ surface: "mode", input: {} }))).toBe(false);
     for (const value of ["liner", "pure", "purechat"]) {
       expect(webExtraRequest.safeParse({ surface: "mode", input: { value } }).success).toBe(false);
     }
   });
 
-  test("mode receipts distinguish a live switch from a dedicated launch", () => {
+  test("mode switch accepts every live mode through one form", () => {
     const live = operation("mode", "switch");
-    const restart = operation("mode", "restricted");
     expect(live.boundary?.kind).toBe("native-result");
-    expect(restart.boundary?.kind).toBe("dedicated-launch");
-    expect(buildExtraExtensionInput(live, { value: "senpi" }).ok).toBe(false);
-    expect(buildExtraExtensionInput(restart, { value: "senpi" })).toEqual({ ok: true, input: { value: "senpi" } });
+    for (const value of ["omo", "standard", "bot", "senpi", "chat"]) {
+      expect(buildExtraExtensionInput(live, { value })).toEqual({ ok: true, input: { value } });
+    }
   });
 
   test("compaction uses numeric percentages and no confirm on previews", () => {
@@ -157,7 +160,7 @@ describe("Extra OmO Extension action definitions", () => {
 
   test("each form declares only the request keys supported by its upstream operation", () => {
     const contracts = {
-      mode: { show: "", switch: "value", restricted: "value" },
+      mode: { show: "", switch: "value" },
       prompts: { list: "action", get: "action name", add: "action mode name text", update: "action enabled mode name nextName text", remove: "action confirm name" },
       "auto-compact": { show: "action", preview: "action percent", set: "action confirm percent", reset: "action confirm" },
       "subagent-model": {

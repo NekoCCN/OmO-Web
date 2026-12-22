@@ -26,6 +26,24 @@ type Choice = {
   readonly requires?: FieldMatch & { readonly message: Copy };
 };
 
+export const SESSION_MODES = [
+  { id: "omo", label: ["omo · 完整编排", "omo · Full orchestration"] as Copy, detail: ["规划检查点 + 多-agent 编排，工具全开", "Planning checkpoint + orchestration, all tools"] as Copy },
+  { id: "standard", label: ["standard · 标准工具", "standard · Standard tools"] as Copy, detail: ["OmO 工具全开，仅去掉模式引导", "OmO tools, mode guidance removed"] as Copy },
+  { id: "bot", label: ["bot · 委派执行", "bot · Delegated execution"] as Copy, detail: ["主会话只派工，写入与 shell 交给子任务", "Main session delegates; edits and shell go to workers"] as Copy },
+  { id: "senpi", label: ["senpi · 原生简洁", "senpi · Native lean"] as Copy, detail: ["原生编码工具面：读写、shell、检索与提问，无 OmO 任务/记忆", "Native coding surface: read/write, shell, search and questions; no OmO tasks or memory"] as Copy },
+  { id: "chat", label: ["chat · 只读问答", "chat · Read-only Q&A"] as Copy, detail: ["仅提问与只读检索，禁用 shell 输入", "Questions and read-only search only; shell input refused"] as Copy },
+] as const;
+
+export type SessionModeId = (typeof SESSION_MODES)[number]["id"];
+
+export function sessionModeById(id: string) {
+  return SESSION_MODES.find((mode) => mode.id === id);
+}
+
+export function isSessionModeId(id: string): id is SessionModeId {
+  return SESSION_MODES.some((mode) => mode.id === id);
+}
+
 export type ExtraExtensionOperation = {
   readonly id: string;
   readonly label: Copy;
@@ -37,9 +55,8 @@ export type ExtraExtensionOperation = {
   readonly atLeastOne?: readonly string[];
   readonly confirmation?: { readonly kind: "write" | "destructive" | "paid"; readonly message: Copy };
   readonly boundary?: {
-    readonly kind: "native-result" | "dedicated-launch" | "next-staged-runtime" | "user-config";
+    readonly kind: "native-result" | "next-staged-runtime" | "user-config";
     readonly message: Copy;
-    readonly launchHint?: string;
   };
 };
 
@@ -123,15 +140,9 @@ const commands: Readonly<Record<string, ExtraExtensionCommand>> = {
     label: ["会话模式", "Session mode"], initialOperation: "show", operations: [
       read("show", ["查看模式", "Show mode"]),
       { id: "switch", label: ["切换实时模式", "Switch live mode"], effect: "write", fixed: {},
-        fields: [select("value", ["模式", "Mode"], exactChoices("omo", "standard", "bot"), { required: true })],
-        boundary: { kind: "native-result", message: ["若当前会话是受限模式，请不带 --session-mode 重新打开，再切换。",
-          "If this is a restricted session, reopen it without --session-mode before switching."] } },
-      read("restricted", ["查看受限模式启动方式", "Check restricted mode launch"], {},
-        [select("value", ["受限模式", "Restricted mode"], exactChoices("senpi", "chat"), { required: true })], {
-          boundary: { kind: "dedicated-launch", message: ["不会切换当前会话；请在终端单独启动 Native。继续历史会话前先关闭它现有的实例。",
-            "Does not switch this session. Launch Native separately in a terminal. Close any existing instance before reopening its session."],
-            launchHint: "omo-session --session-mode <mode>" },
-        }),
+        fields: [select("value", ["模式", "Mode"], SESSION_MODES.map((mode) => choice(mode.id, mode.label)), { required: true })],
+        boundary: { kind: "native-result", message: ["五种模式均在当前会话热切换；若本会话以 --session-mode 启动，请普通重开后再切换。",
+          "All five modes switch live in this session. If launched with --session-mode, reopen normally before switching."] } },
     ],
   },
   prompts: {

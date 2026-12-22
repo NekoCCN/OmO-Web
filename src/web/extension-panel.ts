@@ -2,7 +2,7 @@ import { RequestError, newClientMessageId } from "./api.ts";
 import { isPlainCommandKey } from "./command-list-keys.ts";
 import { byId, el, errorText, field, notice, object, option, str } from "./dom.ts";
 import type { Wire } from "./dom.ts";
-import { buildExtraExtensionInput, isExtraExtensionFieldActive } from "./extra-extension-actions.ts";
+import { buildExtraExtensionInput, isExtraExtensionFieldActive, SESSION_MODES } from "./extra-extension-actions.ts";
 import type { ExtraExtensionCommand, ExtraExtensionField, ExtraExtensionInputResult, ExtraExtensionOperation } from "./extra-extension-actions.ts";
 import { renderExtensionResult } from "./extension-result.ts";
 import { tr } from "./locale.ts";
@@ -81,6 +81,7 @@ export function createExtensionPanel(dialog: HTMLDialogElement) {
   let status: Status | undefined;
   let pending: { reads?: AbortController } | undefined;
   let controls = new Map<string, ReturnType<typeof createField>>();
+  let modeCards: HTMLButtonElement[] = [];
   const values = () => Object.fromEntries(Array.from(controls, ([key, { control }]) => [key, control.value]));
 
   function clearResult() {
@@ -111,6 +112,62 @@ export function createExtensionPanel(dialog: HTMLDialogElement) {
       item.group.hidden = !isExtraExtensionFieldActive(operation, definition, inputs);
       item.control.disabled = item.group.hidden || Boolean(pending);
     }
+    syncModeCards();
+  }
+
+  function modeSelect(): HTMLSelectElement | undefined {
+    const control = controls.get("value")?.control;
+    return control instanceof HTMLSelectElement ? control : undefined;
+  }
+
+  function syncModeCards() {
+    const selectControl = modeSelect();
+    const selected = selectControl?.value ?? "";
+    modeCards.forEach((card, index) => {
+      const checked = card.dataset.modeId === selected;
+      card.setAttribute("aria-checked", String(checked));
+      card.disabled = Boolean(pending) || !selectControl;
+      card.tabIndex = checked || (!selected && index === 0) ? 0 : -1;
+    });
+  }
+
+  function enhanceSessionModeCards() {
+    modeCards = [];
+    if (entry?.invocation !== "/mode" || operation?.id !== "switch") return;
+    const item = controls.get("value");
+    const selectControl = modeSelect();
+    if (!item || !selectControl) return;
+    selectControl.hidden = true;
+    const cards = el("div", "session-mode-cards");
+    cards.setAttribute("role", "radiogroup");
+    cards.setAttribute("aria-label", tr("会话模式", "Session mode"));
+    const choose = (modeId: string, focus = false) => {
+      selectControl.value = modeId;
+      selectControl.dispatchEvent(new Event("input", { bubbles: true }));
+      syncModeCards();
+      if (focus) modeCards.find((card) => card.dataset.modeId === modeId)?.focus();
+    };
+    for (const mode of SESSION_MODES) {
+      const card = el("button", "button button--quiet session-mode-card");
+      card.type = "button";
+      card.dataset.modeId = mode.id;
+      card.setAttribute("role", "radio");
+      card.append(el("strong", "", mode.id), el("span", "small muted", tr(...mode.detail)));
+      card.addEventListener("click", () => choose(mode.id));
+      card.addEventListener("keydown", (event) => {
+        const index = SESSION_MODES.findIndex((entry) => entry.id === mode.id);
+        let next: (typeof SESSION_MODES)[number] | undefined;
+        if (event.key === "ArrowDown" || event.key === "ArrowRight") next = SESSION_MODES[(index + 1) % SESSION_MODES.length];
+        else if (event.key === "ArrowUp" || event.key === "ArrowLeft") next = SESSION_MODES[(index + SESSION_MODES.length - 1) % SESSION_MODES.length];
+        if (!next) return;
+        event.preventDefault();
+        choose(next.id, true);
+      });
+      modeCards.push(card);
+      cards.append(card);
+    }
+    item.group.append(cards);
+    syncModeCards();
   }
 
   function renderOperation() {
@@ -127,6 +184,7 @@ export function createExtensionPanel(dialog: HTMLDialogElement) {
     controls = new Map(operation.fields.map(definition => [definition.key, createField(definition)]));
     fields.replaceChildren(...Array.from(controls.values(), ({ group }) => group));
     fields.hidden = !controls.size;
+    enhanceSessionModeCards();
     sync();
   }
 
@@ -137,6 +195,7 @@ export function createExtensionPanel(dialog: HTMLDialogElement) {
     if (entry?.origin.hasAttribute("aria-expanded")) entry.origin.setAttribute("aria-expanded", "false");
     entry = operation = status = undefined;
     controls.clear();
+    modeCards = [];
     fields.replaceChildren();
     clearResult();
     panel.hidden = true;
@@ -187,15 +246,10 @@ export function createExtensionPanel(dialog: HTMLDialogElement) {
             tr("操作未完成。", "Action did not complete.") };
         return;
       }
-      const restart = object(receipt.result).restartRequired === true && (action.effect === "write" ||
-        action.boundary?.kind === "dedicated-launch" || action.boundary?.kind === "native-result");
-      status = restart ? { state: "restart-required", text: action.boundary?.kind === "dedicated-launch"
-        ? tr("需要单独启动 · 当前会话未切换", "Separate launch required · current session unchanged")
-        : tr("需重启 Native 后生效", "A new Native runtime is required") }
+      const restart = object(receipt.result).restartRequired === true && action.effect === "write";
+      status = restart ? { state: "restart-required", text: tr("需重启 Native 后生效", "A new Native runtime is required") }
         : { state: "success", text: tr("已完成", "Completed") };
-      const template = action.boundary?.launchHint;
-      const mode = built.input.value;
-      renderExtensionResult(result, receipt.result, restart && template && typeof mode === "string" ? { template, mode } : undefined);
+      renderExtensionResult(result, receipt.result);
       result.hidden = false;
       const scroller = panel.closest(".details-scroll") ?? active.owner;
       if (document.activeElement === statusNode && result.getBoundingClientRect().top >= scroller.getBoundingClientRect().bottom) {

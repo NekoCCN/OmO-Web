@@ -37,7 +37,7 @@ export type WebExtraRequest = z.infer<typeof webExtraRequest>;
 export function webExtraWrites(request: WebExtraRequest): boolean {
   switch (request.surface) {
     case "prompts": return request.input.action !== "list" && request.input.action !== "get";
-    case "mode": return request.input.value === "omo" || request.input.value === "standard" || request.input.value === "bot";
+    case "mode": return request.input.value !== undefined;
     case "auto-compact": return request.input.action === "set" || request.input.action === "reset";
     case "context": return false;
   }
