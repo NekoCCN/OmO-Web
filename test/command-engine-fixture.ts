@@ -15,7 +15,7 @@ const lines = createInterface({ input: process.stdin });
 const send = (value: unknown) => process.stdout.write(`${JSON.stringify(value)}\n`);
 const model = { id: "fixture", provider: "local", name: "Fixture model", baseUrl: "https://credential.invalid" };
 const packageRepo = "git:github.com/NekoCCN/extra-omo-extension";
-const packageSource = `${packageRepo}@c7e771120c91dc22e228b1b184a29e6b76c0af5e`;
+const packageSource = `${packageRepo}@f487f3c8f7f3429092a0e3a26c5879fb613694c0`;
 const installed = process.argv.includes("--machine-catalog");
 
 const registry = [

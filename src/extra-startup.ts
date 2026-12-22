@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 const repository = "NekoCCN/extra-omo-extension";
-const review = "c7e771120c91dc22e228b1b184a29e6b76c0af5e";
+const review = "f487f3c8f7f3429092a0e3a26c5879fb613694c0";
 const installSource = `git:github.com/${repository}@${review}`;
 const webModules = ["acpagent", "agent-detail-style", "auto-compact", "planning-guide", "prompts", "sidebar-density", "subagent-model"];
 const startBudgetMs = 22_000; // The managed foreground launcher waits up to 30 seconds for the URL.
