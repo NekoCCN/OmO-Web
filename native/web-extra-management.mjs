@@ -8,7 +8,7 @@ const OPERATION_ERRORS = new Set([
   "session_unavailable", "session_busy", "effects_not_admitted", "cancelled", "result_too_large",
 ]);
 const LIVE_MODES = ["omo", "standard", "bot"];
-const RESTART_MODES = ["liner", "chat", "pure", "purechat"];
+const RESTART_MODES = ["senpi", "chat"];
 const isRecord = value => value !== null && typeof value === "object" &&
   [Object.prototype, null].includes(Object.getPrototypeOf(value));
 const fail = code => ({ ok: false, code });
@@ -22,8 +22,7 @@ function inputEffect(surface, input) {
   }
   switch (surface) {
     case "mode":
-      if (Object.keys(input).some(key => key !== "value" && key !== "collaboration") ||
-          (input.collaboration !== undefined && (input.value !== "standard" || input.collaboration !== "plan"))) refuse("invalid_arguments");
+      if (Object.keys(input).some(key => key !== "value")) refuse("invalid_arguments");
       if (input.value === undefined || RESTART_MODES.includes(input.value)) return false;
       if (LIVE_MODES.includes(input.value)) return true;
       break;
@@ -67,10 +66,15 @@ async function registerPlanningGuide(pi, url) {
     if (name === "mode") mode = spec.handler;
     pi.registerCommand(name, spec);
   } } }));
-  return mode;
+  // Older packages accept Standard but still inject a mode prompt. Do not
+  // report their live switch or broader Chat policy as the new contract.
+  const fiveModes = planning.MODE_OPTIONS?.some(option => option.value === "senpi");
+  return { handler: mode, fiveModes };
 }
 
-async function modeOperation(pi, handler, ctx, input) {
+async function modeOperation(pi, registration, ctx, input) {
+  const handler = registration?.handler;
+  if (!registration?.fiveModes && (input.value === "standard" || RESTART_MODES.includes(input.value))) refuse("unsupported");
   // Package discovery can also load planning-guide. A second closure would
   // act on the same tools independently. Never report a shadow mode as live.
   const commands = pi.getCommands?.().filter(row => row.source === "extension" && /^mode(?::\d+)?$/u.test(row.name));

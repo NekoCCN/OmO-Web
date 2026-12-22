@@ -56,14 +56,15 @@ describe("Extra OmO Extension action definitions", () => {
     });
   });
 
-  test("plan guidance is an explicit standard-only session change", () => {
-    const plan = operation("mode", "plan");
-    const input = { value: "standard", collaboration: "plan" };
-    expect(plan.effect).toBe("write");
-    expect(buildExtraExtensionInput(plan, {})).toEqual({ ok: true, input });
-    expect(webExtraWrites(webExtraRequest.parse({ surface: "mode", input }))).toBe(true);
-    for (const value of [undefined, "bot", "omo", "purechat"]) {
-      expect(webExtraRequest.safeParse({ surface: "mode", input: { ...input, value } }).success).toBe(false);
+  test("only three live and two dedicated modes; no Standard planning override", () => {
+    expect(getExtraExtensionCommand("mode")?.operations.map(op => op.id)).toEqual(["show", "switch", "restricted"]);
+    for (const value of ["omo", "standard", "bot", "senpi", "chat"]) {
+      const req = webExtraRequest.parse({ surface: "mode", input: { value } });
+      expect(webExtraWrites(req)).toBe(["omo", "standard", "bot"].includes(value));
+      expect(webExtraRequest.safeParse({ surface: "mode", input: { value, collaboration: "plan" } }).success).toBe(false);
+    }
+    for (const value of ["liner", "pure", "purechat"]) {
+      expect(webExtraRequest.safeParse({ surface: "mode", input: { value } }).success).toBe(false);
     }
   });
 
@@ -72,8 +73,8 @@ describe("Extra OmO Extension action definitions", () => {
     const restart = operation("mode", "restricted");
     expect(live.boundary?.kind).toBe("native-result");
     expect(restart.boundary?.kind).toBe("dedicated-launch");
-    expect(buildExtraExtensionInput(live, { value: "purechat" }).ok).toBe(false);
-    expect(buildExtraExtensionInput(restart, { value: "purechat" })).toEqual({ ok: true, input: { value: "purechat" } });
+    expect(buildExtraExtensionInput(live, { value: "senpi" }).ok).toBe(false);
+    expect(buildExtraExtensionInput(restart, { value: "senpi" })).toEqual({ ok: true, input: { value: "senpi" } });
   });
 
   test("compaction uses numeric percentages and no confirm on previews", () => {
@@ -156,7 +157,7 @@ describe("Extra OmO Extension action definitions", () => {
 
   test("each form declares only the request keys supported by its upstream operation", () => {
     const contracts = {
-      mode: { show: "", switch: "value", plan: "collaboration value", restricted: "value" },
+      mode: { show: "", switch: "value", restricted: "value" },
       prompts: { list: "action", get: "action name", add: "action mode name text", update: "action enabled mode name nextName text", remove: "action confirm name" },
       "auto-compact": { show: "action", preview: "action percent", set: "action confirm percent", reset: "action confirm" },
       "subagent-model": {

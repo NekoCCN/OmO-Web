@@ -76,7 +76,7 @@
 
   <rect x="416" y="360" width="288" height="52" rx="10" fill="#f0fdfa" stroke="#99f6e4"/>
   <text x="428" y="381" class="sans item-title">Structured Extra RPC bridge</text>
-  <text x="428" y="399" class="sans item-body">Reuses profile Extra or installs ba63d3d</text>
+  <text x="428" y="399" class="sans item-body">Reuses profile Extra or installs c7e7711</text>
 
   <!-- Arrow 2 -> 3 -->
   <line x1="724" y1="224" x2="766" y2="224" stroke="#0f766e" stroke-width="2" marker-end="url(#arrowTeal)" marker-start="url(#arrowTeal)"/>

@@ -10,9 +10,9 @@ import { SocketPeer } from "../src/engine-socket.ts";
 
 const [native, extra, scenario = "ordinary", transport = "stdio"] = process.argv.slice(2);
 assert(isAbsolute(native ?? "") && isAbsolute(extra ?? "") &&
-  ["ordinary", "duplicate", "pinned", "overlay", "overlay-no-shim", "project", "project-duplicate"].includes(scenario) &&
+  ["ordinary", "legacy", "duplicate", "pinned", "overlay", "overlay-no-shim", "project", "project-duplicate"].includes(scenario) &&
   ["stdio", "socket"].includes(transport),
-  "Usage: bun ./test/web-extra-management-live.mjs /path/to/omo-ai /path/to/extra-omo-extension [ordinary|duplicate|pinned|overlay|overlay-no-shim|project|project-duplicate] [stdio|socket]");
+  "Usage: bun ./test/web-extra-management-live.mjs /path/to/omo-ai /path/to/extra-omo-extension [ordinary|legacy|duplicate|pinned|overlay|overlay-no-shim|project|project-duplicate] [stdio|socket]");
 const project = scenario === "project" || scenario === "project-duplicate";
 const configuredPackage = scenario === "overlay" || scenario === "overlay-no-shim";
 const useOverlay = scenario === "overlay" || project;
@@ -23,7 +23,7 @@ const management = fileURLToPath(new URL("../native/web-extra-management.mjs", i
 const overlay = fileURLToPath(new URL("../native/extra-planning-overlay/extensions/planning-guide/index.js", import.meta.url));
 const fixture = fileURLToPath(new URL("./web-extra-management-policy-fixture.mjs", import.meta.url));
 const planning = join(extra, "extensions/planning-guide/index.js");
-const pin = "ba63d3d3778dab1c182512b7b08fcb483a4ae4c7";
+const pin = "c7e771120c91dc22e228b1b184a29e6b76c0af5e";
 const extraSource = `git:github.com/NekoCCN/extra-omo-extension@${pin}`;
 const modeOnly = { mode: "omo", previous: "omo", changed: false };
 const custody = "0a11ced0".repeat(8);
@@ -106,8 +106,14 @@ try {
   engine = transport === "stdio" ? new Engine(command, workspace, onEvent, () => {}, undefined, { privateHost: true, env: hostEnv }) :
     await SocketPeer.launch({ command: [...command, "--listen", `unix://${socketPath}`], cwd: workspace, socketPath, keyRoot: profile, env: hostEnv }, { onEvent });
   const request = (type, data) => engine.request(type, data, 15_000);
+  // Native stdio buffers pre-conversation entries on unbound paths. Use a
+  // stable identity per journal as Web does for durable sessions. No turns
+  // are sent, so the mode entry itself must survive close and reopen.
+  const ids = new Map([[journal, crypto.randomUUID()], [join(root, "other.jsonl"), crypto.randomUUID()]]);
   const open = async (sessionPath, marked = true) => (await request("open_session", { cwd: workspace, kind: "interactive",
-    auto_title: false, sessionPath, ...(marked && transport === "stdio" && { context: { omo_web_acp: custody } }) })).sessionId;
+    auto_title: false, sessionPath,
+    ...(transport === "stdio" && { durableSessionId: ids.get(sessionPath) }),
+    ...(marked && transport === "stdio" && { context: { omo_web_acp: custody } }) })).sessionId;
   const invoke = (sessionId, name, data) => request("extension_request", { sessionId, name, data });
   const call = (id, surface, input = {}) => invoke(id, "omo.web.extra", { surface, input });
   const snapshot = id => invoke(id, "fixture.extra.policy", {});
@@ -121,9 +127,16 @@ try {
     assert.equal(base.modeCommands.length, 2, JSON.stringify(base));
     assert.deepEqual(await call(session, "mode"), fail("unsupported"));
     assert.deepEqual(await call(session, "mode", { value: "bot" }), fail("unsupported"));
-    assert.deepEqual(await call(session, "mode", { value: "purechat" }), fail("unsupported"));
+    assert.deepEqual(await call(session, "mode", { value: "senpi" }), fail("unsupported"));
     assert.deepEqual((await snapshot(session)).active, base.active);
     assert.deepEqual(await call(session, "prompts"), ok({ prompts: [] }));
+  } else if (scenario === "legacy") {
+    assert.deepEqual(await call(session, "mode"), ok(modeOnly));
+    for (const value of ["standard", "senpi", "chat"]) {
+      assert.deepEqual(await call(session, "mode", { value }), fail("unsupported"));
+    }
+    assert.deepEqual(await call(session, "mode"), ok(modeOnly));
+    assert.deepEqual((await snapshot(session)).active, base.active);
   } else if (scenario === "pinned") {
     const pinned = { mode: "chat", previous: "chat", changed: false };
     assert.deepEqual(await call(session, "mode"), ok(pinned));
@@ -146,8 +159,8 @@ try {
     }
     assert(!existsSync(prompts));
     assert.equal(await readFile(settings, "utf8"), initialSettings);
-    assert.deepEqual(await call(unmarked, "mode", { value: "purechat" }), ok({ ...modeOnly, restartRequired: true,
-      requestedMode: "purechat", sessionFile: join(root, "other.jsonl") }));
+    assert.deepEqual(await call(unmarked, "mode", { value: "senpi" }), ok({ ...modeOnly, restartRequired: true,
+      requestedMode: "senpi", sessionFile: join(root, "other.jsonl") }));
     for (const data of [{ surface: "commands", input: { name: "mode" } }, { surface: "mode", input: { value: "bot", prompt: "/mode bot" } },
       { surface: "prompts", input: { action: "list" }, sessionId: unmarked }, { surface: "mode", input: { value: { choice: "bot" } } },
       { surface: "prompts", input: { action: "add", name: "Oversize", text: "a".repeat(64 * 1024) } }]) {
@@ -159,15 +172,14 @@ try {
     assert(bot.registered.includes("edit") && !bot.active.includes("edit"), JSON.stringify(bot));
     assert(bot.active.includes("read") && bot.active.includes("run_workflow"));
     assert.deepEqual((await snapshot(unmarked)).active, unmarkedBase.active);
-    assert.deepEqual(await call(session, "mode", { value: "purechat" }), ok({ mode: "bot", previous: "bot", changed: false,
-      restartRequired: true, requestedMode: "purechat", sessionFile: journal }));
+    assert.deepEqual(await call(session, "mode", { value: "senpi" }), ok({ mode: "bot", previous: "bot", changed: false,
+      restartRequired: true, requestedMode: "senpi", sessionFile: journal }));
     assert.deepEqual((await snapshot(session)).active, bot.active);
     assert.deepEqual(await call(session, "mode", { value: "standard" }), ok({ mode: "standard", previous: "bot", changed: true }));
     assert.deepEqual((await snapshot(session)).active, base.active);
     assert.deepEqual(await call(session, "mode", { value: "bot", collaboration: "plan" }), fail("invalid_arguments"));
-    assert.deepEqual(await call(session, "mode", { value: "standard", collaboration: "plan" }),
-      ok({ mode: "standard", previous: "standard", changed: true, collaboration: "plan", advisory: true }));
-    assert.deepEqual(await call(session, "mode", { value: "standard" }), ok({ mode: "standard", previous: "standard", changed: true }));
+    assert.deepEqual(await call(session, "mode", { value: "standard", collaboration: "plan" }), fail("invalid_arguments"));
+    assert.deepEqual(await call(session, "mode", { value: "standard" }), ok({ mode: "standard", previous: "standard", changed: false }));
     assert.deepEqual(await call(session, "mode", { value: "bot" }), ok({ mode: "bot", previous: "standard", changed: true }));
     await request("close_session", { sessionId: session });
     const resumed = await open(journal);
@@ -214,7 +226,7 @@ try {
   }
   const entries = (await readFile(journal, "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line));
   assert.deepEqual(entries.filter(row => row.customType === "planning-guide.mode").map(row => row.data.mode),
-    ["ordinary", "overlay", "project"].includes(scenario) ? ["bot", "standard", "standard", "standard", "bot", "omo"] : []);
+    ["ordinary", "overlay", "project"].includes(scenario) ? ["bot", "standard", "bot", "omo"] : []);
   assert(!entries.some(row => row.type === "compaction" || row.type === "message"));
   assert.deepEqual(parentEvents, []);
   console.log(`Native ${version} ${transport}/${scenario}: structured Extra parity and live session policy; no model turns, Extra command receipts, or compaction.`);
