@@ -15,7 +15,7 @@ type FieldBase = {
 };
 export type ExtraExtensionField = FieldBase & (
   | { readonly kind: "text" | "textarea"; readonly pattern?: string }
-  | { readonly kind: "integer"; readonly min?: number }
+  | { readonly kind: "integer"; readonly min?: number; readonly max?: number }
   | { readonly kind: "choice"; readonly choices: readonly Choice[]; readonly initial?: string }
   | { readonly kind: "json"; readonly types: readonly ("object" | "null" | "string")[]; readonly example: string }
 );
@@ -26,12 +26,17 @@ type Choice = {
   readonly requires?: FieldMatch & { readonly message: Copy };
 };
 
+function sessionMode<const Id extends string>(id: Id, name: string, summary: Copy, detail: Copy) {
+  const label: Copy = [`${name} · ${summary[0]}`, `${name} · ${summary[1]}`];
+  return { id, name, label, detail };
+}
+
 export const SESSION_MODES = [
-  { id: "omo", label: ["omo · 完整编排", "omo · Full orchestration"] as Copy, detail: ["规划检查点 + 多-agent 编排，工具全开", "Planning checkpoint + orchestration, all tools"] as Copy },
-  { id: "standard", label: ["standard · 标准工具", "standard · Standard tools"] as Copy, detail: ["OmO 工具全开，仅去掉模式引导", "OmO tools, mode guidance removed"] as Copy },
-  { id: "bot", label: ["bot · 委派执行", "bot · Delegated execution"] as Copy, detail: ["主会话只派工，写入与 shell 交给子任务", "Main session delegates; edits and shell go to workers"] as Copy },
-  { id: "senpi", label: ["senpi · 原生简洁", "senpi · Native lean"] as Copy, detail: ["原生编码工具面：读写、shell、检索与提问，无 OmO 任务/记忆", "Native coding surface: read/write, shell, search and questions; no OmO tasks or memory"] as Copy },
-  { id: "chat", label: ["chat · 只读问答", "chat · Read-only Q&A"] as Copy, detail: ["仅提问与只读检索，禁用 shell 输入", "Questions and read-only search only; shell input refused"] as Copy },
+  sessionMode("omo", "OmO", ["完整编排", "Full orchestration"], ["规划检查点 + 多-agent 编排，工具全开", "Planning checkpoint + orchestration, all tools"]),
+  sessionMode("standard", "Standard", ["标准工具", "Standard tools"], ["OmO 工具全开，仅去掉模式引导", "OmO tools, mode guidance removed"]),
+  sessionMode("bot", "Bot", ["委派执行", "Delegated execution"], ["主会话只派工，写入与 shell 交给子任务", "Main session delegates; edits and shell go to workers"]),
+  sessionMode("senpi", "Senpi", ["原生简洁", "Native lean"], ["原生编码工具面：读写、shell、检索与提问，无 OmO 任务/记忆", "Native coding surface: read/write, shell, search and questions; no OmO tasks or memory"]),
+  sessionMode("chat", "Chat", ["只读问答", "Read-only Q&A"], ["仅提问与只读检索，禁用 shell 输入", "Questions and read-only search only; shell input refused"]),
 ] as const;
 
 export type SessionModeId = (typeof SESSION_MODES)[number]["id"];
@@ -87,8 +92,8 @@ const promptText: Copy = ["提示词正文", "Prompt text"];
 const schedules = [choice("start-and-compact", ["会话开始及压缩后", "On start and after compaction"]), choice("always", ["每轮", "Every turn"])];
 const schedule = (initial?: string) => select("mode", ["应用时机", "Schedule"], schedules, { initial });
 const percent: ExtraExtensionField = {
-  key: "percent", kind: "integer", label: ["压缩阈值 (%)", "Compaction threshold (%)"], required: true, min: 40,
-  help: ["整数，40 至当前模型的自适应基线。", "Use an integer from 40 through the current model’s adaptive baseline."],
+  key: "percent", kind: "integer", label: ["压缩阈值 (%)", "Compaction threshold (%)"], required: true, min: 20, max: 80,
+  help: ["请输入 20 到 80 的整数，不能超过当前模型的自适应基线。", "Enter an integer from 20 to 80, no higher than the model’s adaptive baseline."],
 };
 const nativeSection = select("section", ["路由类型", "Route type"], [choice("agents", ["角色", "Role"]), choice("categories", ["分类", "Category"])],
   { required: true, initial: "agents" });
@@ -299,7 +304,8 @@ export function buildExtraExtensionInput(
       }
       case "integer": {
         const value = Number(raw);
-        if (!/^-?\d+$/.test(raw) || !Number.isSafeInteger(value) || (field.min !== undefined && value < field.min)) {
+        if (!/^-?\d+$/.test(raw) || !Number.isSafeInteger(value) ||
+            (field.min !== undefined && value < field.min) || (field.max !== undefined && value > field.max)) {
           return invalid(["请输入范围内的整数。", "Enter an integer in range."]);
         }
         mapped = value;

@@ -26,11 +26,16 @@ browserTest("separate origins share membership and appearance without disturbing
   };
   let app = await startApp(settings);
   let failNextWrite = false;
+  const secondDocument = Promise.withResolvers<void>();
   let retryObserved: ((status: number) => void) | undefined;
   const proxy = () => Bun.serve({
     hostname: "127.0.0.1", port: 0, idleTimeout: 0,
     async fetch(request) {
       const target = new URL(new URL(request.url).pathname + new URL(request.url).search, app.url);
+      if (target.pathname === "/fixture/english-document-ready") {
+        secondDocument.resolve();
+        return new Response(null, { status: 204 });
+      }
       const headers = new Headers(request.headers);
       headers.set("Host", app.url.host);
       if (target.pathname === "/api/workbench-state" && request.method === "POST" && failNextWrite) {
@@ -99,9 +104,15 @@ browserTest("separate origins share membership and appearance without disturbing
         sessionStorage.setItem("seeded", "1");
         sessionStorage.setItem("omo-web-open-sessions", JSON.stringify([{ id: "obsolete", cwd: "/retired/private-path", name: "/retired/private-path", updatedAt: 1, archived: false }]));
         localStorage.setItem("omo-web-theme", "light");
+      } else if (location.origin === ${JSON.stringify(originB.url.origin)} && localStorage.getItem("omo-web-language") === "en") {
+        addEventListener("DOMContentLoaded", () => fetch("/fixture/english-document-ready"), { once: true });
       }
     ` });
     await b.navigate(originB.url.href);
+    // The first document paints the shared theme and session rail just before
+    // applying A's English preference via reload. Observe the new document.
+    await secondDocument.promise;
+    expect(await b.evaluate(`document.documentElement.lang`)).toBe("en");
     await waitFor(b, `document.querySelector(${JSON.stringify(row(first))}) && document.querySelector(${JSON.stringify(row(second))}) && !document.querySelector('[data-session="obsolete"]') && document.documentElement.dataset.theme === "dark"`);
     expect(await b.evaluate(`document.body.textContent.includes("/retired/private-path")`)).toBe(false);
     expect(await b.evaluate(`document.querySelector('#attachments').textContent`)).not.toContain("review notes.txt");

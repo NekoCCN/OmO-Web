@@ -876,6 +876,98 @@ button.workspace-entry { color: var(--accent); }
 .composer-meta { column-gap: var(--s2); }
 .composer-meta, .compose-signals, .compose-discovery { flex-wrap: nowrap; }
 .compose-signals { flex: 1 1 0; gap: var(--s2); }
+.mode-trigger.button {
+  flex: none;
+  gap: var(--s2);
+  padding-inline: var(--s2);
+  font-size: var(--small);
+  background: var(--accent-tint);
+  color: var(--accent);
+  white-space: nowrap;
+}
+.mode-trigger::after {
+  content: "";
+  inline-size: var(--s1);
+  block-size: var(--s1);
+  border: solid currentColor;
+  border-width: 0 var(--focus) var(--focus) 0;
+  transform: translateY(calc(-1 * var(--stroke))) rotate(45deg);
+}
+.mode-trigger[aria-expanded="true"]::after { transform: translateY(var(--stroke)) rotate(225deg); }
+.mode-trigger.button[aria-disabled="true"] { background: var(--inset); color: var(--muted); cursor: not-allowed; }
+.mode-trigger.button[aria-busy="true"] { cursor: progress; }
+.session-mode-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: var(--s1);
+  inline-size: min(var(--code-height), calc(100dvw - var(--s4)));
+  max-block-size: calc(100dvh - var(--s4));
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--surface);
+  color: var(--ink);
+  border: var(--stroke) solid var(--line);
+  border-radius: var(--r2);
+  box-shadow: var(--shadow);
+}
+.session-mode-menu .mode-choice {
+  display: grid;
+  grid-template-columns: calc(var(--s8) * 2) minmax(0, 1fr) var(--s4);
+  inline-size: 100%;
+  min-block-size: var(--touch);
+  border-radius: var(--r1);
+  padding: var(--s1) var(--s2);
+  color: var(--ink);
+  text-align: start;
+  font-size: var(--small);
+  line-height: 1.4;
+  font-weight: 400;
+  white-space: normal;
+}
+.mode-choice:focus-visible { outline-offset: calc(-1 * var(--focus)); }
+.mode-choice[aria-checked="true"] { background: var(--accent-tint); color: var(--accent); }
+.mode-check { font-size: var(--body); font-weight: 700; }
+.mode-choice[aria-checked="false"] .mode-check { visibility: hidden; }
+.mode-history {
+  display: flex;
+  flex-wrap: wrap;
+  border-block-start: var(--stroke) solid var(--line);
+  margin-block-start: var(--s1);
+}
+.mode-history label {
+  flex: auto;
+  justify-content: center;
+  min-block-size: var(--touch);
+  gap: var(--s1);
+  padding-inline: var(--s1);
+  cursor: pointer;
+  color: var(--muted);
+}
+.mode-history label:has(:checked) { color: var(--accent); font-weight: 600; }
+.mode-history label:has(:focus-visible) { outline: var(--focus) solid var(--accent); border-radius: var(--r1); }
+.mode-history input:focus-visible { outline: none; }
+.compose-toolbar:has(#composer-mode:not([hidden])) #attach {
+  flex: none;
+  inline-size: var(--touch);
+  padding-inline: 0;
+}
+.compose-toolbar:has(#composer-mode:not([hidden])) #attach > span {
+  position: absolute;
+  inline-size: var(--stroke);
+  block-size: var(--stroke);
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@container compose (inline-size >= 44rem) {
+  .compose-toolbar:has(#composer-mode:not([hidden])) .compose-selectors :is(select, .button) {
+    padding-inline: var(--s2);
+  }
+  .compose-toolbar:has(#composer-mode:not([hidden])) .compose-selectors > label:has(#model) {
+    min-inline-size: calc(var(--s8) * 3);
+  }
+}
 .activity[data-phase] {
   --activity-ink: var(--accent);
   --activity-surface: var(--accent-tint);
@@ -1074,6 +1166,27 @@ button.workspace-entry { color: var(--accent); }
 .compose-discovery:has(.notice-receipt:not([hidden])) { flex-wrap: wrap; }
 .compose-discovery .button { white-space: nowrap; }
 #command-compatibility .button { min-block-size: var(--touch); }
+.manage-inline, .manage-setting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--s2);
+}
+.manage-inline input { min-inline-size: 0; inline-size: 100%; }
+.manage-setting { grid-template-columns: max-content minmax(0, 1fr); align-items: center; }
+.manage-setting .button {
+  justify-self: end;
+  min-inline-size: 0;
+  text-align: end;
+  overflow-wrap: anywhere;
+  font-size: var(--small);
+  padding-inline: var(--s2);
+  color: var(--accent);
+}
+.manage-setting .button:disabled { color: var(--ink); opacity: 1; }
+.manage-setting .button:enabled::after { content: "›"; font-size: var(--body); }
+#manage-dialog :is(.manage-inline, #manage-status, #manage-runtime-flags) .button { font-size: var(--small); }
+#manage-dialog #command-compatibility > summary { padding-inline: 0; }
 .inline-commands {
   position: absolute;
   z-index: 2;
@@ -1295,6 +1408,7 @@ button.workspace-entry { color: var(--accent); }
 }
 
 @container compose (inline-size < 22rem) {
+  .compose-toolbar:has(#composer-mode:not([hidden])) #compose-options-button { padding-inline: var(--s1); }
   .composer-meta:has(.notice-receipt:not([hidden])) #context-usage { display: none; }
   .compose-toolbar:has(#stop:not([hidden]) ~ .button:not([hidden])) { column-gap: 0; }
   :is(.compose-submit:has(#stop:not([hidden]) ~ .button:not([hidden])) .button, #send-command) {

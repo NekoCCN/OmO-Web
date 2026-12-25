@@ -1,5 +1,5 @@
 import { button, codeBlock, el, field, fold, list, notice, object, pretty, str } from "./dom.ts";
-import { SESSION_MODES, sessionModeById } from "./extra-extension-actions.ts";
+import { sessionModeById } from "./extra-extension-actions.ts";
 import type { Wire } from "./dom.ts";
 import { tr } from "./locale.ts";
 
@@ -160,25 +160,15 @@ function modeSummary(result: Wire) {
   const current = sessionModeById(str(result.mode));
   if (!current) return undefined;
   const section = el("section", "stack stack--tight session-mode-summary");
-  const header = el("div", "row row--between");
-  header.append(el("strong", "", current.id), el("span", "small muted", tr(...current.label)));
-  const previous = str(result.previous);
+  const previous = sessionModeById(str(result.previous));
   const status = result.restartRequired === true ? tr("需重启后生效", "Restart required")
     : result.changed === true ? tr("已实时切换", "Switched live") : tr("当前模式", "Current mode");
-  const line = el("p", "small muted", previous && previous !== current.id ? `${previous} → ${current.id} · ${status}` : status);
-  const grid = el("div", "session-mode-summary-cards");
-  for (const mode of SESSION_MODES) {
-    const active = mode.id === current.id;
-    const card = el("div", active ? "session-mode-mini-card session-mode-mini-card--active" : "session-mode-mini-card");
-    if (active) card.setAttribute("aria-current", "true");
-    card.append(el("strong", "", mode.id), el("span", "small muted", tr(...mode.detail)));
-    grid.append(card);
-  }
-  section.append(header, line, grid);
+  const line = el("p", "small muted", previous && previous.id !== current.id ? `${previous.name} → ${current.name} · ${status}` : status);
+  section.append(el("strong", "", tr(...current.label)), line, el("p", "small muted", tr(...current.detail)));
   if (result.restartRequired === true) {
-    const requested = str(result.requestedMode);
+    const requested = sessionModeById(str(result.requestedMode))?.name;
     section.append(el("p", "notice small", requested
-      ? tr(`仍为 ${current.id}；请普通重开后切换到 ${requested}。`, `${current.id} unchanged. Reopen normally, then switch to ${requested}.`)
+      ? tr(`仍为 ${current.name}；请普通重开后切换到 ${requested}。`, `${current.name} unchanged. Reopen normally, then switch to ${requested}.`)
       : tr("仍为当前模式；请普通重开后再切换。", "Current mode unchanged. Reopen normally, then switch.")));
   }
   return section;

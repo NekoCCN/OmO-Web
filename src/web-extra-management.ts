@@ -9,7 +9,7 @@ const title = z.string().min(1).max(256);
 const text = z.string().min(1).max(32 * 1024);
 const promptEntry = z.object({ name: title, text, mode: z.enum(["start-and-compact", "always"]), enabled: z.boolean() });
 const mode = z.enum(["start-and-compact", "always"]);
-const percent = z.number().int().min(40).max(100);
+const percent = z.number().int().min(20).max(80);
 const prompts = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("list") }),
   z.strictObject({ action: z.literal("get"), name: title }),

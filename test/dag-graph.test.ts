@@ -148,6 +148,13 @@ async function withWorkbench(size: number, snapshots: (() => Promise<unknown> | 
   const height = fixture.height ?? 700;
   await using browser = new Bun.WebView({ backend: { type: "chrome", path: chrome ?? undefined, url: false }, width, height });
   await seedOpenedSessions(browser, server.url, [id]);
+  // A reused loopback origin may still have an English preference from a
+  // themed fixture. Set the expected locale before the app imports locale.ts.
+  const language = fixture.theme && !fixture.releaseAudit ? "en" : "zh-CN";
+  await browser.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
+    if (location.origin === ${JSON.stringify(server.url.origin)}) {
+      localStorage.setItem("omo-web-language", ${JSON.stringify(language)});
+    }` });
   if (fixture.theme) {
     await browser.cdp("Emulation.setDeviceMetricsOverride", {
       width, height, deviceScaleFactor: fixture.releaseAudit && width <= 390 ? 3 : 1, mobile: width <= 390,
@@ -156,7 +163,6 @@ async function withWorkbench(size: number, snapshots: (() => Promise<unknown> | 
     await browser.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: fixture.motion ?? "reduce" }] });
     await browser.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
       if (location.origin === ${JSON.stringify(server.url.origin)}) {
-        localStorage.setItem("omo-web-language", ${JSON.stringify(fixture.releaseAudit ? "zh-CN" : "en")});
         localStorage.setItem("omo-web-theme", ${JSON.stringify(fixture.theme)});
       }` });
   }

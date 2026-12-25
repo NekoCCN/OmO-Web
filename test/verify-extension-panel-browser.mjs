@@ -1,6 +1,6 @@
 // Run with the same owned Chrome/OmOWright paths as verify-command-keys.mjs.
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -11,13 +11,20 @@ const { OMO_HANDOFF_OMOWRIGHT: loader, OMO_HANDOFF_CHROMIUM: browserPath, OMO_EX
 assert(loader && browserPath, "Set OMO_HANDOFF_OMOWRIGHT and OMO_HANDOFF_CHROMIUM");
 const { loadOmowright } = await import(pathToFileURL(resolve(loader)).href);
 const { omowright } = await loadOmowright();
+async function capture(cdp, name) {
+  if (!frames) return;
+  await mkdir(frames, { recursive: true });
+  const { data } = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
+  await writeFile(join(frames, `${name}.png`), Buffer.from(data, "base64"));
+}
 const root = await mkdtemp(join(homedir(), ".cache", "ow-ext-"));
 const cwd = join(root, "work");
 let app, browser;
 try {
   await mkdir(cwd);
   app = await startApp({ dataDir: join(root, "data"), workspaces: [cwd], port: 0,
-    engineCommand: [process.execPath, fileURLToPath(new URL("./command-engine-fixture.ts", import.meta.url)), "--machine-catalog"] });
+    engineCommand: [process.execPath, fileURLToPath(new URL("./command-engine-fixture.ts", import.meta.url)), "--machine-catalog",
+      ...(process.argv.includes("--mode-history") ? ["--mode-history"] : [])] });
   const { token } = await (await fetch(new URL("/api/bootstrap", app.url))).json();
   const create = async name => {
     const response = await fetch(new URL("/api/sessions", app.url), { method: "POST",
@@ -32,6 +39,10 @@ try {
   const cdp = (method, params) => page.cdp.send(method, params, sid);
   const initialize = source => cdp("Page.addScriptToEvaluateOnNewDocument", { source });
   await initialize(openedSessionsOnFirstLoad(app.url, ids));
+  if (process.argv.includes("--mode-history")) await initialize(`window.EventSource = class extends EventSource {
+    constructor(...args) { super(...args); window.fixtureEvents = this; }
+  }`);
+  if (process.argv.includes("--mode-english")) await initialize('localStorage.setItem("omo-web-language", "en")');
   const bundle = await Bun.build({ entrypoints: ["src/web/app.ts"], target: "browser" });
   assert(bundle.success);
   const body = Buffer.from(await bundle.outputs[0].arrayBuffer()).toString("base64");
@@ -43,8 +54,11 @@ try {
     const original = window.fetch.bind(window);
     window.extensionFixture = { calls: [], extraCalls: [], acpCalls: [], runtimeReads: [], aborts: 0, options: [], legacyOptions: [] };
     const fixture = window.extensionFixture;
+    const modes = new Map();
     window.fetch = (url, init) => {
       const path = String(url);
+      if (path.includes("/model-preview?")) return Promise.resolve(Response.json({ status: "ok", source: "clamped", level: "high", availableLevels: ["off", "high"] }));
+      if (path.endsWith("/api/bootstrap")) fixture.boots = (fixture.boots ?? 0) + 1;
       if (path.endsWith("/api/bootstrap")) return original(url, init).then(async response =>
         Response.json({ ...await response.json(), extraManagement: true }));
       if (path.endsWith("/native-runtime")) fixture.runtimeReads.push(path);
@@ -58,12 +72,32 @@ try {
         });
       }
       if (init?.method !== "POST") return original(url, init);
+      if (path === "/api/sessions" && fixture.creates) {
+        fixture.creates.push(JSON.parse(init.body));
+        if (fixture.holdCreate) return new Promise(resolve => {
+          fixture.finishCreate = session => resolve(Response.json({ session }, { status: 201 }));
+        });
+        return original(url, init);
+      }
       if (path.endsWith("/extra")) {
         const body = JSON.parse(init.body);
         fixture.extraCalls.push({ path, body });
         const { surface, input } = body;
+        if (surface === "mode") {
+          if (fixture.rejectMode) {
+            fixture.rejectMode = false;
+            return Promise.resolve(Response.json({ code: "token_refused" }, { status: 403 }));
+          }
+          if (fixture.holdMode) return new Promise(resolve => {
+            fixture.holdMode = false;
+            fixture.finishMode = receipt => resolve(Response.json(receipt));
+          });
+          const previous = modes.get(path) ?? "omo";
+          const mode = input.value ?? previous;
+          modes.set(path, mode);
+          return Response.json({ ok: true, result: { mode, previous, changed: previous !== mode } });
+        }
         const result = surface === "prompts" && input.action === "list" ? { prompts: [] }
-          : surface === "mode" && !input.value ? { mode: "omo", changed: false }
           : surface === "auto-compact" && input.action === "show" ? { action: "show", model: "local/fixture", window: 128000, baseline: 85,
             override: null, trigger: 108800, limit: 111616, scope: "user" } : undefined;
         return Response.json(result ? { ok: true, result } : { ok: false, code: "invalid_arguments" });
@@ -89,6 +123,17 @@ try {
       if (!path.endsWith("/actions")) return original(url, init);
       const body = JSON.parse(init.body);
       fixture.calls.push({ path, body });
+      if (body.action === "compact" && fixture.rejectCompact) return Response.json({ error: "fixture: too short" }, { status: 409 });
+      if (body.action === "compact" && fixture.noEvent) {
+        return Response.json({ session: { id: path.split("/")[3], cwd: fixture.noEvent }, result: { success: true } });
+      }
+      if (body.action === "compact" && fixture.abortCompact) {
+        const id = path.split("/")[3];
+        window.fixtureEvents.dispatchEvent(new MessageEvent("omo", {
+          data: JSON.stringify({ type: "compaction_end", aborted: true, sessionId: id }),
+        }));
+        return Response.json({ session: { id, cwd: fixture.abortCompact }, result: {} });
+      }
       if (!body.input) return original(url, init);
       return new Promise(resolve => {
         init.signal?.addEventListener("abort", () => fixture.aborts++, { once: true });
@@ -111,6 +156,18 @@ try {
   try { await browser?.close(); } finally {
     try { await app?.stop(); } finally { await rm(root, { recursive: true, force: true }); }
   }
+}
+
+async function verifyToolbar(page, mobile) {
+  assert(await page.evaluate(mobile => {
+    const bar = document.querySelector(".compose-toolbar");
+    const selectors = mobile ? ["#composer-mode", "#compose-options-button", "#attach", "#send"]
+      : ["#composer-mode", "#model", "#thinking", "#prompt-mode", "#prompt-library-button", "#attach", "#send"];
+    const rects = selectors.map(selector => bar.querySelector(selector)?.getBoundingClientRect());
+    return bar.scrollWidth <= bar.clientWidth && rects.every((rect, i) => rect && rect.width >= 44 &&
+      rect.height >= (mobile ? 44 : 24) && rect.bottom > rects[0].top && rect.top < rects[0].bottom &&
+      (!i || rect.left >= rects[i - 1].right - 1));
+  }, mobile), "Mode and composer controls must share one usable toolbar row");
 }
 
 async function verify(page, cdp, ids) {
@@ -169,8 +226,84 @@ async function verify(page, cdp, ids) {
   const link = i => `#session-list .session-link[data-session="${ids[i]}"]`;
   const prompt = locate("#prompt");
   await click(link(0));
-  await verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape, value, text, calls, select, state, link, prompt, ids, toggleCommand });
-  if (process.argv.includes("--surfaces-only")) return;
+  const switchFromCommand = async () => {
+    await choose("/mode");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "extension-operation");
+    await select("switch");
+    await page.evaluate(() => document.querySelector('.session-mode-card[data-mode-id="senpi"]').click());
+    const previous = await page.evaluate(() => document.querySelector("#composer-mode").dataset.mode);
+    assert(previous && previous !== "senpi");
+    await click("#extension-run");
+    await state("pending");
+    assert.deepEqual((await calls()).at(-1).body.input, { value: "senpi" });
+    await receipt("mode", { ok: true, result: { mode: "senpi", previous, changed: true } });
+    await state("success");
+    assert.match(await text("#extension-result"), /Senpi/);
+    assert.match(await text("#extension-result"), /原生编码工具面|Native coding surface/);
+    await wait('#composer-mode[data-mode="senpi"]');
+    await wait('#session-mode-settings[data-mode="senpi"]');
+  };
+  if (process.argv.includes("--mode-recovery")) {
+    await wait('#composer-mode[data-mode="omo"]');
+    const boots = await page.evaluate(() => { window.extensionFixture.rejectMode = true; return window.extensionFixture.boots; });
+    await click("#composer-mode");
+    await press("End", 35);
+    await press("Enter", 13);
+    await page.waitForFunction(before => window.extensionFixture.boots > before, boots, { timeout: 4000 });
+    await wait('#composer-mode[aria-disabled="false"]');
+    if (!await page.evaluate(() => document.querySelector('#composer-mode').dataset.mode)) await click('#composer-mode');
+    await wait('#composer-mode[data-mode="omo"][aria-disabled="false"]');
+    assert.equal(await page.evaluate(() => window.extensionFixture.extraCalls.filter(({body}) => body.input.value === 'chat').length), 1);
+    console.log("MODE_AUTH_GREEN");
+    await page.waitForFunction(() => document.querySelector('#thinking').value === 'high');
+    await click("#manage-button");
+    await wait('#manage-dialog[open] #manage-thinking');
+    assert.equal(await text('#manage-thinking'), await page.evaluate(() => document.querySelector('#thinking').selectedOptions[0].textContent.split(/：|: /).at(-1)));
+    console.log("MODE_LEVEL_GREEN");
+    return;
+  }
+  if (process.argv.includes("--mode-command-only")) {
+    await wait('#composer-mode[data-mode="omo"]');
+    await picker();
+    await switchFromCommand();
+    await escape();
+    await wait('#session-mode-settings[data-mode="senpi"]:not([hidden])');
+    await click("#manage-dialog [data-close]");
+    await click("#composer-mode");
+    await wait('#session-mode-menu:popover-open [data-mode-id="senpi"][aria-checked="true"]:focus');
+    await capture(cdp, "command-mode-senpi");
+    console.log("MODE_COMMAND_GREEN · /mode → Manage → composer");
+    return;
+  }
+  if (process.argv.includes("--mode-english")) {
+    await wait('#composer-mode[data-mode="omo"]');
+    await verifyToolbar(page, false);
+    await cdp("Emulation.setDeviceMetricsOverride", { width: 320, height: 480, deviceScaleFactor: 1, mobile: true });
+    await verifyToolbar(page, true);
+    await click("#composer-mode");
+    await wait('#session-mode-menu:popover-open [aria-checked="true"]:focus');
+    assert.match(await text("#session-mode-menu"), /Questions and read-only search/);
+    assert(await page.evaluate(() => {
+      const menu = document.querySelector("#session-mode-menu");
+      const rect = menu.getBoundingClientRect();
+      return rect.top >= 0 && rect.bottom <= innerHeight && menu.scrollWidth === menu.clientWidth;
+    }));
+    await capture(cdp, "five-modes-320-en");
+    await press("ArrowDown", 40);
+    await press("Enter", 13);
+    await wait('#composer-mode[data-mode="standard"]');
+    assert.equal(await text("#composer-mode"), "Standard");
+    await verifyToolbar(page, true);
+    await capture(cdp, "composer-320-en");
+    await click("#manage-button");
+    await wait("#manage-dialog[open] #session-mode-settings");
+    await page.evaluate(() => Promise.allSettled(document.querySelector("#manage-dialog").getAnimations().map(a => a.finished)));
+    await capture(cdp, "manage-320-en");
+    console.log("MODE_ENGLISH_GREEN");
+    return;
+  }
+  await verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape, value, text, calls, press, link, prompt, ids, toggleCommand });
+  if (process.argv.includes("--surfaces-only") || process.argv.includes("--mode-history")) return;
   await prompt.fill("Untouched message draft");
   await picker();
   await wait('#command-management [data-invocation="/actions"]');
@@ -202,7 +335,7 @@ async function verify(page, cdp, ids) {
           return [innerWidth, picker.left >= 0 && picker.right <= innerWidth, mode.left >= 0 && mode.right <= innerWidth];
         });
         assert.deepEqual(controls, [width, true, true]);
-        await page.screenshot({ path: join(frames, `command-entry-${width}-${theme}.png`) });
+        await capture(cdp, `command-entry-${width}-${theme}`);
         await picker();
         await wait('#command-management [data-invocation="/actions"]');
         const layout = await page.evaluate(async () => {
@@ -215,7 +348,7 @@ async function verify(page, cdp, ids) {
           };
         });
         assert.deepEqual(layout, { overflow: 0, tooSmall: [] }, `${width}px ${theme}`);
-        await page.screenshot({ path: join(frames, `management-${width}-${theme}.png`) });
+        await capture(cdp, `management-${width}-${theme}`);
         await escape();
         await wait("#command-picker:focus");
       }
@@ -261,7 +394,7 @@ async function verify(page, cdp, ids) {
         assert.equal(geometry[0], width);
         assert.equal(geometry[1], true);
         assert(geometry[2] >= (width <= 390 ? 44 : 24));
-        await page.screenshot({ path: join(frames, `acp-${width}-${theme}.png`) });
+        await capture(cdp, `acp-${width}-${theme}`);
       }
     }
     await omowright.emulate(page, "desktop-1440");
@@ -299,15 +432,7 @@ async function verify(page, cdp, ids) {
   assert.equal((await calls()).length, 4);
 
   await click("#extension-back");
-  await choose("/mode");
-  assert.equal(await page.evaluate(() => document.activeElement.id), "extension-operation");
-  await select("switch");
-  await page.evaluate(() => document.querySelector('.session-mode-card[data-mode-id="senpi"]').click());
-  await click("#extension-run");
-  await receipt("mode", { ok: true, result: { mode: "senpi", previous: "standard", changed: true } });
-  await state("success");
-  assert.match(await text("#extension-result"), /senpi/);
-  assert.match(await text("#extension-result"), /原生编码工具面|Native coding surface/);
+  await switchFromCommand();
   await select("show");
   await click("#extension-run");
   await state("pending");
@@ -370,7 +495,7 @@ async function verify(page, cdp, ids) {
   console.log("EXTENSION_BROWSER_GREEN · discovery · ACP catalogue shapes · confirmation · failures · restart · abort · legacy draft");
 }
 
-async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape, value, text, calls, select, state, link, prompt, ids, toggleCommand }) {
+async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape, value, text, calls, press, link, prompt, ids, toggleCommand }) {
   const library = "#prompt-library-dialog";
   const manager = "#manage-dialog";
   const details = "#details-dialog";
@@ -435,11 +560,34 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
         : invocation === "/auto-compact" ? { action: "show" } : {},
     } });
   };
-  const collapse = async (owner, origin) => {
-    await click(`${owner} #extension-back`);
-    await wait(`${origin}[aria-expanded="false"]:focus`);
-    assert(await page.evaluate(() => !!document.querySelector("#command-dialog:not([open]) #extension-panel[hidden]")));
+  const composerMode = "#composer-mode";
+  const menu = '#session-mode-menu:popover-open';
+  const item = mode => `${menu} [data-mode-id="${mode}"]`;
+  // Omowright's checkbox assertion assumes synchronous selection; only Native confirms a mode.
+  const clickMode = async mode => {
+    await wait(item(mode));
+    const point = await page.evaluate(selector => {
+      const rect = document.querySelector(selector).getBoundingClientRect();
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    }, item(mode));
+    for (const type of ["mousePressed", "mouseReleased"]) await cdp("Input.dispatchMouseEvent", { ...point, type, button: "left", clickCount: 1 });
   };
+  const modeCalls = () => page.evaluate(() => window.extensionFixture.extraCalls.filter(({ body }) => body.surface === "mode"));
+  const hold = () => page.evaluate(() => { window.extensionFixture.holdMode = true; });
+  const finish = receipt => page.evaluate(value => window.extensionFixture.finishMode(value), receipt);
+  async function verifyMenu(trigger, mode, name) {
+    await click(`${trigger}[data-mode="${mode}"]`);
+    await wait(`${item(mode)}[aria-checked="true"]:focus`);
+    await settle(menu);
+    assert.deepEqual(await page.evaluate(selector => [...document.querySelectorAll(`${selector} [role="menuitemradio"]`)].map(node =>
+      [node.dataset.modeId, node.getAttribute("aria-checked"), node.getBoundingClientRect().height >= 44]), menu),
+    ["omo", "standard", "bot", "senpi", "chat"].map(id => [id, String(id === mode), true]));
+    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("#session-mode-menu strong")].map(node => node.textContent)),
+      ["OmO", "Standard", "Bot", "Senpi", "Chat"]);
+    assert(await page.evaluate(() => !document.querySelector('#manage-dialog :is(#extension-panel, .session-mode-card, .session-mode-summary)')));
+    await reachable(menu);
+    await capture(cdp, name);
+  }
   const openAgents = async () => {
     if (!(await page.evaluate(() => document.querySelector("#details-dialog").open))) await open("#details-button", details);
     await click("#runtime-open-subagents");
@@ -513,7 +661,7 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
     assert.equal(await runtimeReads(), before + 1, "Accepted DAG refreshes the current run list");
     assert.equal(await value("#prompt"), commandDraft);
     await noActions();
-    if (frames) await page.screenshot({ path: join(frames, "native-acp-dag-accepted-320.png") });
+    await capture(cdp, "native-acp-dag-accepted-320");
     console.log("EXTENSION_ACP_DAG_GREEN · review/cancel/confirm · exact model ID · no command relay · activity refreshed");
   };
   const noActions = async () => assert.deepEqual(await calls(), []);
@@ -522,6 +670,169 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
   await page.evaluate(() => { window.extensionFixture.scopedAcp = true; });
   await wait(`${libraryEntry}:not([hidden])`);
   await prompt.fill(normalDraft);
+  await wait(`${composerMode}[data-mode="omo"]`);
+  const modePath = `/api/sessions/${ids[0]}/extra`;
+  assert.deepEqual(await modeCalls(), [{ path: modePath, body: { surface: "mode", input: {} } }]);
+  if (process.argv.includes("--mode-history")) {
+    const selected = mode => wait(`${composerMode}[data-mode="${mode}"][aria-busy="false"]`);
+    const history = strategy => `${menu} input[name="mode-history"][value="${strategy}"]`;
+    const writes = async () => (await modeCalls()).filter(call => call.body.input.value);
+    const choose = async (strategy, mode, trigger = composerMode) => {
+      await click(trigger);
+      await wait(`${history("keep")}:checked`);
+      if (strategy !== "keep") await click(history(strategy));
+      await clickMode(mode);
+    };
+    await page.evaluate(() => {
+      const fixture = window.extensionFixture;
+      fixture.creates = [];
+      fixture.questions = [];
+      window.confirm = message => { fixture.questions.push(message); return fixture.accept === true; };
+    });
+    await click(composerMode);
+    assert.deepEqual(await page.evaluate(() => Array.from(document.querySelectorAll('input[name="mode-history"]'), node => node.value)),
+      ["keep", "compact", "fresh"]);
+    await press("Tab", 9);
+    await wait(`${history("keep")}:focus`);
+    await press("ArrowRight", 39);
+    await wait(`${history("compact")}:focus:checked`);
+    await settle(menu);
+    await capture(cdp, "history-compact-1440");
+    await escape();
+    await choose("keep", "omo");
+    await choose("compact", "omo");
+    await choose("compact", "bot");
+    await choose("fresh", "chat");
+    const questions = await page.evaluate(() => window.extensionFixture.questions);
+    assert.equal(questions.length, 2);
+    assert.match(questions[0], /模型.*计费/);
+    assert.match(questions[1], /项目.*记忆/);
+    assert.deepEqual(await writes(), []);
+    await noActions();
+    assert.deepEqual(await page.evaluate(() => window.extensionFixture.creates), []);
+    await choose("keep", "standard");
+    await selected("standard");
+    await noActions();
+    await page.evaluate(() => { window.extensionFixture.accept = true; });
+    await hold();
+    await choose("compact", "chat");
+    await wait(`${composerMode}[aria-disabled="true"]`);
+    await page.evaluate(() => document.querySelector("#composer-mode").click());
+    assert.equal(await page.evaluate(() => document.querySelector("#composer-mode").getAttribute("aria-expanded")), "false");
+    await finish({ ok: true, result: { mode: "standard", restartRequired: true } });
+    await selected("standard");
+    assert.match(await text("#composer-mode-error"), /--session-mode/);
+    await noActions();
+    await hold();
+    await choose("compact", "chat");
+    await click(link(1));
+    await selected("omo");
+    await finish({ ok: true, result: { mode: "chat", changed: true } });
+    await settle("#composer");
+    await noActions();
+    await click(link(0));
+    await selected("standard");
+    await page.evaluate(() => { window.extensionFixture.rejectCompact = true; });
+    await open("#manage-button", manager);
+    await choose("compact", "bot", modeEntry);
+    await wait("#session-mode-settings-error:not([hidden])");
+    assert.match(await text("#session-mode-settings-error"), /Bot.*压缩.*too short/);
+    await capture(cdp, "history-partial-1440");
+    await click(`${manager} [data-close]`);
+    await selected("bot");
+    assert.match(await text("#composer-mode-error"), /too short/);
+    const compact = { path: `/api/sessions/${ids[0]}/actions`, body: { action: "compact" } };
+    assert.deepEqual(await calls(), [compact]);
+    await page.evaluate(cwd => { window.extensionFixture.rejectCompact = false; window.extensionFixture.noEvent = cwd; }, cwd);
+    await choose("compact", "senpi");
+    await selected("senpi");
+    assert.equal(await text("#composer-mode-error"), "");
+    assert.deepEqual(await calls(), [compact, compact]);
+    await page.evaluate(id => {
+      window.extensionFixture.noEvent = undefined;
+      window.fixtureEvents.dispatchEvent(new MessageEvent("omo", {
+        data: JSON.stringify({ type: "compaction_end", aborted: true, sessionId: id }),
+      }));
+    }, ids[0]);
+    await settle("#composer");
+    assert.equal(await text("#composer-mode-error"), "");
+    await page.evaluate(cwd => { window.extensionFixture.abortCompact = cwd; }, cwd);
+    await choose("compact", "bot");
+    await selected("bot");
+    assert.match(await text("#composer-mode-error"), /Bot.*压缩.*取消/);
+    await choose("keep", "senpi");
+    await selected("senpi");
+    await toggleCommand();
+    await prompt.fill(commandDraft);
+    await toggleCommand();
+    const before = (await writes()).length;
+    await choose("fresh", "senpi");
+    await selected("senpi");
+    const fresh = await page.evaluate(() => document.querySelector('.session-link[aria-current="true"]').dataset.session);
+    assert(!ids.includes(fresh));
+    assert.deepEqual(await page.evaluate(() => window.extensionFixture.creates), [{ cwd }]);
+    assert.deepEqual((await writes()).slice(before), [{ path: `/api/sessions/${fresh}/extra`, body: { surface: "mode", input: { value: "senpi" } } }]);
+    assert.equal(await value("#prompt"), "");
+    await click(link(0));
+    await selected("senpi");
+    assert.equal(await value("#prompt"), normalDraft);
+    await toggleCommand();
+    assert.equal(await value("#prompt"), commandDraft);
+    await toggleCommand();
+    await hold();
+    await choose("fresh", "bot");
+    await page.waitForFunction(count => window.extensionFixture.extraCalls.filter(call => call.body.surface === "mode" && call.body.input.value).length === count,
+      before + 2, { timeout: 5500 });
+    const pendingId = (await writes()).at(-1).path.split("/")[3];
+    assert.equal(await page.evaluate(id => !!document.querySelector(`.session-link[data-session="${id}"]`), pendingId), false);
+    await finish({ ok: false, code: "fixture_refused" });
+    await wait(`.session-link[data-session="${pendingId}"]`);
+    await wait("#composer-mode-error:not([hidden])");
+    assert.match(await text("#composer-mode-error"), /已创建.*fixture_refused/);
+    await wait(`${link(0)}[aria-current="true"]`);
+    await selected("senpi");
+    assert.equal(await value("#prompt"), normalDraft);
+    await capture(cdp, "history-fresh-partial-1440");
+    const afterPartial = await writes();
+    assert.notEqual(afterPartial.at(-1).path, modePath);
+    await page.evaluate(() => { window.extensionFixture.holdCreate = true; });
+    await choose("fresh", "chat");
+    await wait(`${composerMode}[aria-busy="true"]`);
+    await page.evaluate(session => window.extensionFixture.finishCreate(session), { id: ids[0], cwd, active: true, running: false, archived: false });
+    await selected("senpi");
+    assert.match(await text("#composer-mode-error"), /未确认/);
+    assert.deepEqual(await writes(), afterPartial);
+    await choose("fresh", "chat");
+    await wait(`${composerMode}[aria-busy="true"]`);
+    await click(link(1));
+    await selected("omo");
+    await page.evaluate(cwd => window.extensionFixture.finishCreate({ id: "late", cwd, active: true, running: false, archived: false }), cwd);
+    await settle("#composer");
+    await wait(`${link(1)}[aria-current="true"]`);
+    assert.deepEqual(await writes(), afterPartial);
+    assert.deepEqual(await calls(), [compact, compact, compact]);
+    console.log("MODE_HISTORY_GREEN · keep, cancel, busy, lock, partial, compact, fresh, drafts, stale");
+    return;
+  }
+  await click(composerMode);
+  await press("End", 35);
+  await wait(`${item("chat")}:focus`);
+  await press("Home", 36);
+  await press("ArrowDown", 40);
+  await wait(`${item("standard")}:focus`);
+  assert.equal((await modeCalls()).length, 1);
+  await press("Enter", 13);
+  await wait(`${composerMode}[data-mode="standard"]:focus`);
+  assert.deepEqual((await modeCalls()).slice(1), [{ path: modePath, body: { surface: "mode", input: { value: "standard" } } }]);
+  await hold();
+  await click(composerMode);
+  await clickMode("chat");
+  await wait(`${composerMode}[aria-busy="true"][data-mode="standard"]`);
+  await wait("#send:disabled");
+  await finish({ ok: true, result: { mode: "standard", restartRequired: true, requestedMode: "chat" } });
+  await wait('#composer-mode-error:not([hidden])');
+  await wait(`${composerMode}[data-mode="standard"]`);
+  assert.equal(await value("#prompt"), normalDraft);
   await toggleCommand();
   await prompt.fill(commandDraft);
   await toggleCommand();
@@ -548,23 +859,44 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
     }
     assert.equal(await value("#prompt"), normalDraft);
 
+    await click(composerMode);
+    await clickMode("omo");
+    await wait(`${composerMode}[data-mode="omo"]`);
+    await verifyToolbar(page, mobile);
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+      await settle("#composer");
+      await capture(cdp, `composer-${width}-${theme}`);
+      await verifyMenu(composerMode, "omo", `five-modes-${width}-${theme}`);
+      await escape();
+      await wait(`${composerMode}[aria-expanded="false"]:focus`);
+    }
     await toggleCommand();
     await open("#manage-button", manager);
+    await page.evaluate(() => { document.querySelector("#command-compatibility").open = false; });
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+      await settle(manager);
+      await capture(cdp, `manage-${width}-${theme}`);
+      await verifyMenu(modeEntry, "omo", `manage-menu-${width}-${theme}`);
+      await escape();
+      await wait(`${modeEntry}[aria-expanded="false"]:focus`);
+    }
     await click(modeEntry);
-    await formIn(manager, "#session-extension-slot", "/mode", "show");
-    await select("switch");
-    await settle(manager);
-    assert.doesNotMatch(await text("#extension-operation"), /Plan guidance|规划提示/);
-    assert.deepEqual(await page.evaluate(() => Array.from(document.querySelectorAll(".session-mode-card"), o => o.dataset.modeId)), ["omo", "standard", "bot", "senpi", "chat"]);
-    assert.equal(await page.evaluate(() => document.querySelector("#extension-field-value").hidden), true);
-    await reachable("#extension-run", manager);
-    if (frames) await page.screenshot({ path: join(frames, `five-modes-${width}.png`) });
-    await collapse(manager, modeEntry);
+    await clickMode("bot");
+    await wait(`${modeEntry}[data-mode="bot"]`);
+    await wait(`${composerMode}[data-mode="bot"]`);
+    assert.deepEqual((await modeCalls()).at(-1), { path: modePath, body: { surface: "mode", input: { value: "bot" } } });
     assert.equal(await page.evaluate(() => Boolean(document.querySelector("#manage-dialog #auto-compaction-settings"))), false);
     await reachable(`${manager} #manage-compact-slot [data-key="compact"]`, manager);
     await click(`${manager} [data-close]`);
     await wait("#manage-button:focus");
     assert.equal(await value("#prompt"), commandDraft);
+    const setting = mobile ? "thinking" : "model";
+    await open("#manage-button", manager);
+    await click(`#manage-${setting}:enabled`);
+    await wait(`#${setting}:focus`);
+    if (mobile) await escape();
 
     if (!await page.evaluate(() => document.querySelector("#details-dialog").open)) await open("#details-button", details);
     await click("#runtime-open-overview");
@@ -591,7 +923,7 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
     await reachable(backendRow, "#details-scroll");
     assert.equal(await page.evaluate(() => Boolean(document.querySelector("#details-dialog #extension-form") ||
       document.querySelector("#command-dialog[open]"))), false);
-    if (frames && width !== 390) await page.screenshot({ path: join(frames, `native-acp-${width}.png`) });
+    if (width !== 390) await capture(cdp, `native-acp-${width}`);
     if (width === 320) await startDag();
     await click(`${details} [data-close]`);
     await wait("#details-button:focus");
@@ -600,7 +932,7 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
     assert.equal(await value("#prompt"), normalDraft);
     await noActions();
     assert.deepEqual(await options(), initialOptions, `${width}px: native entries reuse the loaded /options`);
-    console.log(`EXTENSION_SURFACES · ${width}px · library · mode · compaction · routes · ACP capability · drafts · no writes or options refetch`);
+    console.log(`EXTENSION_SURFACES · ${width}px · library · mode · compaction · routes · ACP capability · drafts · no command relay or options refetch`);
   }
 
   await omowright.emulate(page, "desktop-1440");
@@ -608,8 +940,16 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
   await openRoutes();
   const legacyPath = `/api/sessions/${ids[1]}/options`;
   await page.evaluate(path => { window.extensionFixture.legacyPath = path; }, legacyPath);
+  await hold();
+  await click(composerMode);
+  await clickMode("senpi");
+  await wait(`${composerMode}[aria-busy="true"]`);
   await click(link(1));
   await wait(`${link(1)}[aria-current="true"]`);
+  await wait(`${composerMode}[data-mode="omo"]`);
+  await finish({ ok: true, result: { mode: "senpi", changed: true } });
+  await settle("#composer");
+  assert.equal(await page.evaluate(() => document.querySelector("#composer-mode").dataset.mode), "omo");
   assert(await page.evaluate(() => !!document.querySelector("#command-dialog:not([open]) #extension-panel[hidden]")));
   await page.waitForFunction(path => window.extensionFixture.legacyOptions.includes(path), legacyPath, { timeout: 5500 });
   assert.equal(await value("#prompt"), "");
@@ -620,8 +960,15 @@ async function verifyFirstClassSurfaces({ page, cdp, wait, click, locate, escape
   assert.deepEqual(await page.evaluate(selectors => selectors.filter(selector => !document.querySelector(selector).hidden),
     [libraryEntry, modeEntry, "#acp-capability"]), [libraryEntry, modeEntry]);
   await wait('#acp-agent-directory [aria-label="运行 external-fixture"]');
+  await hold();
   await click(link(0));
   await wait(`${link(0)}[aria-current="true"]`);
+  await wait(`${composerMode}[aria-busy="true"]`);
+  await finish({ ok: false, code: "unavailable" });
+  await wait("#composer-mode-error:not([hidden])");
+  assert.equal(await page.evaluate(() => document.querySelector("#composer-mode").hasAttribute("data-mode")), false);
+  await click(composerMode);
+  await wait(`${composerMode}[data-mode="bot"]`);
   await wait(`${libraryEntry}:not([hidden])`);
   assert.equal(await value("#prompt"), normalDraft);
   await prompt.fill("");

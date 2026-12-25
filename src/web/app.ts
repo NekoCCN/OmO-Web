@@ -32,9 +32,10 @@ import { opensReadOnlyView, parseBuiltinInput, terminalCommandReason } from "./b
 import { terminalOnlyCommands } from "../command-ownership.ts";
 import type { BuiltinCommand } from "./builtin-commands.ts";
 import { commandCatalog, commandToken, inlineCommandCompletion, installedExtension } from "./command-completion.ts";
-import { getExtraExtensionCommand } from "./extra-extension-actions.ts";
+import { getExtraExtensionCommand, type SessionModeId } from "./extra-extension-actions.ts";
 import { bindCommandListKeys } from "./command-list-keys.ts";
 import { createExtensionPanel } from "./extension-panel.ts";
+import { mountSessionMode } from "./session-mode.ts";
 import type { ExtensionRun } from "./extension-panel.ts";
 import { mountAcpNative } from "./acp-native.ts";
 import { projectCacheRates, projectContextUsage } from "../runtime-metrics.ts";
@@ -105,6 +106,7 @@ const inspector = dialog("details-dialog");
 const commandDialog = dialog("command-dialog");
 const promptLibrary = dialog("prompt-library-dialog");
 const extensionPanel = createExtensionPanel(commandDialog);
+const sessionMode = mountSessionMode();
 const branchModal = dialog("branch-dialog");
 const settingLabels = thinkingLabels;
 const thinkingSources: Readonly<Record<string, string>> = {
@@ -200,6 +202,7 @@ const inspectorPreference = "omo-web-desktop-inspector";
 let railCollapsed = false;
 let desktopInspectorOpen = true;
 const writes = new Set<string>();
+let configuringFresh: string | undefined;
 const sending = new Set<string>();
 const drafts = new Map<string, Draft>();
 const releases = new Map<string, Release>();
@@ -758,6 +761,7 @@ function leaveCurrentView(): void {
     invalidateHistory(current);
   }
   current = undefined;
+  sessionMode.sync();
   wakeReconnectSnapshot?.();
   clearTimeout(refreshTimer);
   if (manager.open) manager.close();
@@ -1136,6 +1140,7 @@ async function closeRailSession(id: string, remove: boolean): Promise<void> {
 }
 
 function openSession(id: string, focusComposer = false): void {
+  if (id === configuringFresh) return;
   const session = sessions.get(id);
   if (!session || !hasDirectory(session.cwd)) { void fetchSessions(); return; }
   rail.open(session);
@@ -1149,6 +1154,7 @@ function openSession(id: string, focusComposer = false): void {
 }
 
 function retryRailSession(id: string): void {
+  if (id === configuringFresh) return;
   const session = sessions.get(id);
   if (!session || !hasDirectory(session.cwd)) { void fetchSessions(); return; }
   openSession(id);
@@ -1156,6 +1162,7 @@ function retryRailSession(id: string): void {
 }
 
 function showSession(session: Session, focusComposer: boolean, focusConversation: boolean): void {
+  if (session.id === configuringFresh) return;
   follow.stop();
   const { id } = session;
   if (focusConversation) {
@@ -1274,6 +1281,15 @@ function renderModelOptions(view: View, disabled: boolean, canPreview: boolean):
   syncSelect(thinkingSelect, levels.map(level => [level, tr(`思考：${settingLabels[level]}`, `Thinking: ${settingLabels[level]}`)]),
     selectedLevel, tr("思考档", "Thinking"));
   thinkingSelect.disabled = disabled || pending || Boolean(staged) || !hasLevels;
+  if (manager.open) {
+    const model = btn("manage-model"), thinking = btn("manage-thinking");
+    model.textContent = modelTitle(selected) || "—";
+    model.setAttribute("aria-label", `${tr("模型", "Model")} · ${model.textContent}`);
+    model.disabled = modelSelect.disabled;
+    thinking.textContent = Object.hasOwn(settingLabels, selectedLevel) ? settingLabels[selectedLevel] : "—";
+    thinking.setAttribute("aria-label", `${tr("思考档", "Thinking level")} · ${thinking.textContent}`);
+    thinking.disabled = thinkingSelect.disabled;
+  }
 }
 
 function refreshModelOptions(view: View, previousKey: string): void {
@@ -2090,7 +2106,7 @@ function onEvent(event: Wire): void {
       break;
     case "compaction_end":
       view.compacting = false;
-      if (event.aborted !== true && str(event.errorMessage)) draftFor(view.session.id).error = str(event.errorMessage);
+      if (!sessionMode.compactionEvent(view, event) && event.aborted !== true && str(event.errorMessage)) draftFor(view.session.id).error = str(event.errorMessage);
       if (event.aborted !== true && event.success !== false && !event.errorMessage && !event.error) resetTranscriptBinding(view);
       if (event.aborted !== true && !str(event.errorMessage) && inspector.open) {
         detailsTree?.invalidate();
@@ -2407,8 +2423,9 @@ async function sendCommand(view: View): Promise<void> {
   fail("");
   sending.add(id);
   renderView();
+  let response: Wire | undefined;
   try {
-    await write(view, { action: "command", invocation, ...(args ? { arguments: args } : {}), clientMessageId });
+    response = await write(view, { action: "command", invocation, ...(args ? { arguments: args } : {}), clientMessageId });
     draft.commandAdmission = undefined;
     clear();
   } catch (error) {
@@ -2421,6 +2438,7 @@ async function sendCommand(view: View): Promise<void> {
     fail(tr(`${label}：${errorText(error)}`, `${label}: ${errorText(error)}`));
   } finally {
     sending.delete(id);
+    if (invocation === "/mode") sessionMode.commandResult(view, response);
     if (current?.session.id === id) {
       renderView();
       scheduleSnapshot(current);
@@ -2594,6 +2612,9 @@ async function runAction(view: View, action: Action, label: string, onError: (te
   try {
     const data = await write(view, action);
     if (view !== current) return true;
+    if (action.action === "compact" && object(data.result).success === false) {
+      throw new Error(object(data.result).aborted ? tr("已取消", "Cancelled") : tr("原生压缩失败", "Native compaction failed"));
+    }
     after?.(data);
     if (action.action === "navigate") {
       if (object(data.result).cancelled === true) return false;
@@ -2649,6 +2670,13 @@ function openChooser(): void {
   if (!chooseDirectory) inp("new-name").focus();
 }
 
+async function createWebSession(cwd: string, name?: string, expectedStatus?: 201): Promise<Session> {
+  const data = await api.request("/api/sessions", { cwd, ...(name ? { name } : {}) }, undefined, expectedStatus);
+  const session = parseSession(data.session);
+  if (!session || session.cwd !== cwd) throw new Error(tr("未收到对应目录的会话。", "No session returned for this workspace."));
+  return session;
+}
+
 async function createSession(): Promise<void> {
   if (createPending || connection !== "online") return;
   const cwd = sel("new-cwd").value;
@@ -2659,9 +2687,7 @@ async function createSession(): Promise<void> {
   btn("create").disabled = true;
   notice(box("new-error"));
   try {
-    const data = await api.request("/api/sessions", { cwd, ...(name ? { name } : {}) });
-    const session = parseSession(data.session);
-    if (!session) throw new Error(tr("本机服务没有返回会话。", "The local service did not return a session."));
+    const session = await createWebSession(cwd, name);
     nextCreationDirectory = "";
     remember(session);
     if (!follow.active) {
@@ -2739,14 +2765,12 @@ function renderManager(view: View): void {
   name.maxLength = 120;
   name.value = view.session.name;
   name.dataset.key = "name";
-  const rename = el("form", "stack stack--tight");
-  const save = el("button", "button", tr("保存名称", "Save name"));
+  const rename = el("form", "manage-inline");
+  const save = el("button", "button", tr("保存", "Save"));
   save.type = "submit";
   save.dataset.write = "";
   save.dataset.key = "save";
-  const renameRow = el("div", "row");
-  renameRow.append(save);
-  rename.append(field(tr("会话名称", "Session name"), name), renameRow);
+  rename.append(field(tr("会话名称", "Session name"), name), save);
   rename.addEventListener("submit", event => {
     event.preventDefault();
     const value = name.value.trim();
@@ -2761,14 +2785,10 @@ function renderManager(view: View): void {
     control.disabled = disabled || connection !== "online";
     return control;
   };
-  const manage = el("section", "subpanel stack stack--tight");
-  const controls = el("div", "row");
-  controls.append(
+  box("manage-status").replaceChildren(
     row(view.session.archived ? tr("取消归档", "Unarchive") : tr("归档", "Archive"), "archive", { action: "archive", enabled: !view.session.archived }),
     row(view.session.settled ? tr("重新标为未结清", "Mark as open") : tr("标为已结清", "Mark as done"), "settle", { action: "settle", enabled: !view.session.settled }),
   );
-  manage.append(el("h3", "", tr("会话状态", "Session status")),
-    el("p", "small muted", view.session.archived ? tr("已归档", "Archived") : tr("未归档", "Not archived")), controls);
   const flags = box("manage-runtime-flags");
   flags.replaceChildren();
   const fast = view.state.fastMode;
@@ -2778,7 +2798,7 @@ function renderManager(view: View): void {
   if (typeof auto === "boolean") flags.append(row(auto ? tr("关闭自动压缩", "Turn off auto-compaction") : tr("开启自动压缩", "Turn on auto-compaction"),
     "auto", { action: "autoCompaction", enabled: !auto }));
   flags.hidden = !flags.childElementCount;
-  const compactForm = el("form", "stack stack--tight");
+  const compactForm = el("form", "manage-inline");
   const instructions = el("input");
   instructions.type = "text";
   instructions.maxLength = 6000;
@@ -2789,9 +2809,7 @@ function renderManager(view: View): void {
   compact.dataset.idle = "";
   compact.dataset.key = "compact";
   compact.disabled = connection !== "online" || view.running || view.compacting;
-  const compactRow = el("div", "row");
-  compactRow.append(compact);
-  compactForm.append(field(tr("压缩说明（选填）", "Compaction instructions (optional)"), instructions), compactRow);
+  compactForm.append(field(tr("压缩说明（选填）", "Instructions (optional)"), instructions), compact);
   compactForm.addEventListener("submit", event => {
     event.preventDefault();
     if (view.running || view.compacting || writes.has(id)) { fail(tr("等本轮结束后再压缩。", "Wait for this turn to finish before compacting.")); return; }
@@ -2800,7 +2818,7 @@ function renderManager(view: View): void {
   });
   box("manage-compact-slot").replaceChildren(compactForm);
   save.disabled = connection !== "online";
-  body.replaceChildren(rename, manage);
+  body.replaceChildren(rename);
   if (focusedKey && !previously?.isConnected) {
     [...manager.querySelectorAll<HTMLElement>("[data-key]")].find(node => node.dataset.key === focusedKey)?.focus();
   }
@@ -2811,7 +2829,6 @@ let commandOptions: readonly Wire[] = [];
 
 const extraEntries = [
   { id: "prompt-library-button", surface: "prompts", owner: promptLibrary, slot: "prompt-library-slot" },
-  { id: "session-mode-settings", surface: "mode", owner: manager, slot: "session-extension-slot" },
 ] as const;
 let promptLibraryView: View | undefined;
 
@@ -2831,16 +2848,121 @@ function extraSession(view: View | undefined): view is View {
   return Boolean(view && view === current && view.status === "ready" && view.session.active && !view.session.archived && !follow.active);
 }
 
+function requestMode(id: string, value?: SessionModeId, signal?: AbortSignal) {
+  return api.request(`${sessionPath(id)}/extra`, { surface: "mode", input: value ? { value } : {} }, signal);
+}
+
+async function freshSession(view: View, value: SessionModeId, valid: () => boolean) {
+  const { id, cwd } = view.session;
+  // A sessions SSE refresh can publish the new ID before the create response arrives.
+  const existing = new Set(sessions.keys());
+  if (createPending || !hasDirectory(cwd)) throw new Error(tr("暂时无法新建会话。", "Cannot create a session right now."));
+  createPending = true;
+  btn("create").disabled = true;
+  writes.add(id);
+  renderView();
+  const idle = () => valid() && nativeExtraManagement && extraSession(view) && view.session.cwd === cwd && hasDirectory(cwd)
+    && !view.pendingStateUnknown && !view.session.running && extensionAvailability(view, true) === "ready";
+  let created: Session | undefined;
+  try {
+    const session = await createWebSession(cwd, undefined, 201);
+    if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/iu.test(session.id) || session.id === id ||
+        existing.has(session.id) || rail.has(session.id) || drafts.has(session.id) ||
+        !session.active || session.archived || session.running) {
+      throw new Error(tr("未确认新的空闲会话，请核对列表。", "New idle session not confirmed. Check the session list."));
+    }
+    created = session;
+    configuringFresh = session.id;
+    writes.add(session.id);
+    if (!idle()) throw new Error(tr("原会话不再空闲，未设置模式。", "Original session no longer idle. Mode not set."));
+    const receipt = await requestMode(session.id, value);
+    const result = object(receipt.result);
+    if (result.restartRequired === true) throw new Error(tr("新会话由 --session-mode 固定。", "New session locked by --session-mode."));
+    if (receipt.ok !== true || result.mode !== value) {
+      throw new Error([tr("未确认所选模式。", "Selected mode not confirmed."), str(receipt.code)].filter(Boolean).join(" "));
+    }
+    const activate = idle() && !sessionTransitionPending(session.id);
+    writes.delete(session.id);
+    configuringFresh = undefined;
+    remember(sessions.get(session.id) ?? session);
+    if (activate && valid()) openSession(session.id, true);
+    else { rail.open(session); renderSessions(); }
+  } catch (error) {
+    if (created) {
+      railFailures.set(created.id, tr("模式未确认，请核对。", "Mode unconfirmed. Check before sending."));
+      remember(sessions.get(created.id) ?? created);
+      rail.open(created);
+      renderSessions();
+    }
+    if (!valid()) return;
+    if (error instanceof RequestError && (error.status === 401 || error.status === 403)) void bootstrap(true);
+    const prefix = created ? tr("新会话已创建，见侧栏。", "Session created. See the sidebar.")
+      : tr("新建未确认，请先核对会话列表。", "Creation unconfirmed. Check the session list first.");
+    throw new Error(`${prefix} ${errorText(error)}`);
+  } finally {
+    if (created) writes.delete(created.id);
+    configuringFresh = undefined;
+    writes.delete(id);
+    createPending = false;
+    btn("create").disabled = connection !== "online" || !workspaces.length;
+    if (current?.session.id === id) renderView();
+  }
+}
+
 function renderExtraEntries(view: View | undefined): void {
-  let sessionControls = false;
+  const shown = extraSession(view) && nativeExtraManagement;
   for (const { id, owner } of extraEntries) {
     const origin = btn(id);
-    const shown = extraSession(view) && nativeExtraManagement;
     origin.hidden = !shown;
-    if (shown && owner === manager) sessionControls = true;
     if (!shown && owner === promptLibrary && promptLibrary.open) promptLibrary.close();
   }
-  box("session-extra").hidden = !sessionControls;
+  box("session-extra").hidden = !shown;
+  sessionMode.sync(shown ? {
+    key: view, availability: () => view.pendingStateUnknown || view.session.running ? "busy" : extensionAvailability(view),
+    fresh: (value, valid) => freshSession(view, value, valid),
+    compact: async () => {
+      const { id, cwd } = view.session;
+      writes.add(id);
+      renderView();
+      try {
+        const data = await api.action(id, { action: "compact" });
+        const result = object(data.result);
+        const session = parseSession(data.session);
+        if (result !== data.result || session?.id !== id || session.cwd !== cwd || result.success === false || result.aborted || result.error || result.errorMessage) {
+          throw new Error(str(result.errorMessage) || str(result.error) || tr("请核对原生压缩结果。", "Check the Native compaction result."));
+        }
+        if (current === view) {
+          scheduleSnapshot(view);
+          if (inspector.open) refreshVisibleDetails(view);
+        }
+      } catch (error) {
+        if (current === view && error instanceof RequestError && (error.status === 401 || error.status === 403)) void bootstrap(true);
+        throw error;
+      } finally {
+        writes.delete(id);
+        if (current?.session.id === id) renderView();
+      }
+    },
+    request: async (value, signal) => {
+      const id = view.session.id;
+      if (value) { writes.add(id); renderView(); }
+      try {
+        const data = await requestMode(id, value, signal);
+        if (value && current === view && data.ok === true && object(data.result).changed === true) scheduleSnapshot(view);
+        return data;
+      } catch (error) {
+        if (view === current && !signal?.aborted && error instanceof RequestError && (error.status === 401 || error.status === 403)) {
+          void bootstrap(true);
+        }
+        throw error;
+      } finally {
+        if (value) {
+          writes.delete(id);
+          if (current?.session.id === id) renderView();
+        }
+      }
+    },
+  } : undefined);
 }
 
 function openExtraEntry({ id, surface, owner, slot }: typeof extraEntries[number]): void {
@@ -2883,13 +3005,13 @@ function syncContextControls(view: View | undefined): void {
   } : undefined);
 }
 
-function extensionAvailability(view: View) {
+function extensionAvailability(view: View, ownsWrite = false) {
   if (!navigator.onLine) return "offline";
   if (connection !== "online") return connection;
   const id = view.session.id;
   if (current !== view || view.status !== "ready" || !view.session.active || view.session.archived ||
       sessionTransitionPending(id) || follow.active) return "unavailable";
-  if (view.running || view.compacting || view.queue || view.requests.size || sending.has(id) || writes.has(id)) return "busy";
+  if (view.running || view.compacting || view.queue || view.requests.size || sending.has(id) || (!ownsWrite && writes.has(id))) return "busy";
   return "ready";
 }
 
@@ -2897,8 +3019,9 @@ async function executeExtension(view: View, action: Omit<ExtensionRun, "input"> 
   const id = view.session.id;
   writes.add(id);
   renderView();
+  let data: Wire | undefined;
   try {
-    const data = await api.request(`${sessionPath(id)}/actions`, action, signal);
+    data = await api.request(`${sessionPath(id)}/actions`, action, signal);
     if (view === current && !signal?.aborted) {
       const session = parseSession(data.session);
       if (session) remember(session);
@@ -2910,6 +3033,7 @@ async function executeExtension(view: View, action: Omit<ExtensionRun, "input"> 
     throw error;
   } finally {
     writes.delete(id);
+    if (action.invocation === "/mode" && action.input.value) sessionMode.commandResult(view, data, str(action.input.value));
     if (current?.session.id === id) renderView();
   }
 }
@@ -2965,7 +3089,7 @@ function renderCommandOptions(view: View): void {
     // ACP lives in Agents, DAG and Tools. Keep slash compatibility for an
     // explicit search, without presenting it as a default Web action.
     if (!query && (invocation === "/acp-model" || invocation === "/subagent-model" ||
-        (nativeExtraManagement && (invocation === "/auto-compact" || extraEntries.some(entry => invocation === `/${entry.surface}`))))) return [];
+        (nativeExtraManagement && (invocation === "/auto-compact" || invocation === "/mode" || extraEntries.some(entry => invocation === `/${entry.surface}`))))) return [];
     const description = str(command.description);
     const source = str(command.source);
     const installed = installedExtension(command);
@@ -3984,6 +4108,16 @@ function listen(): void {
     renderView();
   });
   manager.addEventListener("close", renderView);
+  for (const control of [modelSelect, thinkingSelect]) {
+    btn(`manage-${control.id}`).addEventListener("click", event => {
+      if (control.disabled) return;
+      // The click that opens compact options must not also dismiss them as an outside click.
+      event.stopPropagation();
+      manager.close();
+      if (usesComposeOptionsPopover()) setComposeOptions(true);
+      control.focus();
+    });
+  }
   btn("manage-handoff").addEventListener("click", () => { if (current) void releaseToCli(current); });
   btn("handoff-copy").addEventListener("click", async () => {
     const view = current;

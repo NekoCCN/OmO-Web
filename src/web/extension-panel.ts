@@ -44,6 +44,7 @@ function createField(definition: ExtraExtensionField) {
     control = el("input");
     control.type = definition.kind === "integer" ? "number" : "text";
     if (definition.kind === "integer" && definition.min !== undefined) control.min = String(definition.min);
+    if (definition.kind === "integer" && definition.max !== undefined) control.max = String(definition.max);
     control.autocomplete = "off";
   }
   control.id = `extension-field-${definition.key}`;
@@ -133,7 +134,7 @@ export function createExtensionPanel(dialog: HTMLDialogElement) {
 
   function enhanceSessionModeCards() {
     modeCards = [];
-    if (entry?.invocation !== "/mode" || operation?.id !== "switch") return;
+    if (entry?.native || entry?.invocation !== "/mode" || operation?.id !== "switch") return;
     const item = controls.get("value");
     const selectControl = modeSelect();
     if (!item || !selectControl) return;
@@ -152,7 +153,7 @@ export function createExtensionPanel(dialog: HTMLDialogElement) {
       card.type = "button";
       card.dataset.modeId = mode.id;
       card.setAttribute("role", "radio");
-      card.append(el("strong", "", mode.id), el("span", "small muted", tr(...mode.detail)));
+      card.append(el("strong", "", mode.name), el("span", "small muted", tr(...mode.detail)));
       card.addEventListener("click", () => choose(mode.id));
       card.addEventListener("keydown", (event) => {
         const index = SESSION_MODES.findIndex((entry) => entry.id === mode.id);

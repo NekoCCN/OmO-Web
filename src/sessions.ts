@@ -1859,11 +1859,14 @@ export class Sessions {
         }
         const live = this.#live.get(id);
         const revision = live?.transcriptRevision;
-        const result = await request("compact", { customInstructions: action.instructions }, 180_000);
+        const receipt = await request("compact", { customInstructions: action.instructions }, 180_000);
+        const aborted = receipt.aborted === true;
+        const success = receipt.success !== false && !aborted && !receipt.error && !receipt.errorMessage;
+        // A peer may not emit compaction_end. Never forward private summary text.
+        result = { success, aborted };
         // Some compatible peers acknowledge a successful explicit compaction
         // without a compaction_end event.
-        if (live && this.#live.get(id) === live && live.transcriptRevision === revision &&
-            result.success !== false && result.aborted !== true && !result.error && !result.errorMessage) {
+        if (success && live && this.#live.get(id) === live && live.transcriptRevision === revision) {
           live.transcriptRevision = (revision ?? 0) + 1;
           this.#transcripts.invalidate(id);
         }

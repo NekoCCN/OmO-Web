@@ -1,4 +1,4 @@
-// Opt-in proof with the exact installed Native/Extra; no model requests or live state.
+// No live state. --wire uses a loopback fixture inside the isolated network only.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
@@ -9,6 +9,9 @@ import { Engine } from "../src/engine.ts";
 import { SocketPeer } from "../src/engine-socket.ts";
 
 const [native, extra, scenario = "ordinary", transport = "stdio"] = process.argv.slice(2);
+const wire = process.argv.includes("--wire");
+if (wire) assert(scenario === "overlay" && transport === "stdio");
+const model = wire ? "nekoccapi/gpt-6.3-astra" : "fixture";
 assert(isAbsolute(native ?? "") && isAbsolute(extra ?? "") &&
   ["ordinary", "legacy", "duplicate", "pinned", "overlay", "overlay-no-shim", "project", "project-duplicate"].includes(scenario) &&
   ["stdio", "socket"].includes(transport),
@@ -23,7 +26,7 @@ const management = fileURLToPath(new URL("../native/web-extra-management.mjs", i
 const overlay = fileURLToPath(new URL("../native/extra-planning-overlay/extensions/planning-guide/index.js", import.meta.url));
 const fixture = fileURLToPath(new URL("./web-extra-management-policy-fixture.mjs", import.meta.url));
 const planning = join(extra, "extensions/planning-guide/index.js");
-const pin = "f487f3c8f7f3429092a0e3a26c5879fb613694c0";
+const pin = "0c56eacd31ed30ab27e0840b49e2ef54687a67db";
 const extraSource = `git:github.com/NekoCCN/extra-omo-extension@${pin}`;
 const modeOnly = { mode: "omo", previous: "omo", changed: false };
 const custody = "0a11ced0".repeat(8);
@@ -64,15 +67,15 @@ try {
     await writeFile(join(projectPackage, "package.json"), JSON.stringify(manifest));
     await writeFile(join(projectConfig, "settings.json"), JSON.stringify({ packages: [projectPackage, fixture] }));
   }
-  const agent = { quietStartup: true, defaultProvider: "fixture", defaultModel: "fixture",
+  const agent = { quietStartup: true, defaultProvider: "fixture", defaultModel: model,
     ...(scenario === "duplicate" && { extensions: [planning] }),
     // In Native, a configured extensions array replaces directory discovery.
     ...(configuredPackage && { packages: [extraSource, fixture] }) };
   const initialSettings = `// preserve this comment\n${JSON.stringify(agent, null, 2)}\n`;
   await writeFile(settings, initialSettings);
   await writeFile(join(profile, "models.json"), JSON.stringify({ providers: { fixture: {
-    api: "openai-completions", baseUrl: "http://127.0.0.1:1/v1", apiKey: "never-used",
-    models: [{ id: "fixture", name: "Offline fixture", contextWindow: 128000, maxTokens: 4096 }],
+    api: "openai-completions", baseUrl: `http://127.0.0.1:${wire ? 18323 : 1}/v1`, apiKey: "never-used",
+    models: [{ id: model, name: "Offline fixture", contextWindow: 128000, maxTokens: 4096 }],
   } } }));
   const env = { PATH: "/usr/bin:/bin", HOME: home, TMPDIR: root, OMO_WEB_ACP_CUSTODY: custody,
     ...(transport === "socket" && { SENPI_RPC_REQUIRE_TOKEN: "1" }),
@@ -95,7 +98,9 @@ try {
     "--chdir", workspace, process.execPath, "--no-env-file", join(native, "bin/omo.js"), "--mode", "rpc", "--multi-session",
     "--offline", project ? "--approve" : "--no-approve", "--session-runtime", "in-process", "--omo-senpi-builtin-mcps-disabled",
     ...extensions.flatMap(path => ["--extension", path])];
+  let turn;
   const onEvent = event => {
+    if (event.type === "agent_end") turn?.resolve();
     if (["input", "agent_start", "turn_start"].includes(event.type) ||
         (event.type === "extension_ui_request" && typeof event.message === "string" && event.message.startsWith("OMO_EXT_V1 "))) {
       parentEvents.push(event.type);
@@ -112,8 +117,9 @@ try {
   const ids = new Map([[journal, crypto.randomUUID()], [join(root, "other.jsonl"), crypto.randomUUID()]]);
   const open = async (sessionPath, marked = true) => (await request("open_session", { cwd: workspace, kind: "interactive",
     auto_title: false, sessionPath,
+    ...(transport === "socket" && sessionPath !== journal && { retain_on_disconnect: true }),
     ...(transport === "stdio" && { durableSessionId: ids.get(sessionPath) }),
-    ...(marked && transport === "stdio" && { context: { omo_web_acp: custody } }) })).sessionId;
+    ...(marked && transport === "stdio" && { context: { omo_web_acp: custody, ...(wire && { mode_fixture: "local" }) } }) })).sessionId;
   const invoke = (sessionId, name, data) => request("extension_request", { sessionId, name, data });
   const call = (id, surface, input = {}) => invoke(id, "omo.web.extra", { surface, input });
   const snapshot = id => invoke(id, "fixture.extra.policy", {});
@@ -123,7 +129,37 @@ try {
 
   // Before the implementation, the same boot registers exactly the original mode but has no structured endpoint.
   const base = await snapshot(session);
-  if (duplicate) {
+  if (wire) {
+    let baseline;
+    for (const value of ["omo", "standard", "bot", "senpi", "chat", "omo"]) {
+      assert.equal((await call(session, "mode", { value })).result.mode, value);
+      turn = Promise.withResolvers();
+      await request("prompt", { sessionId: session, message: `Check ${value}` });
+      const timeout = setTimeout(() => turn.reject(new Error(`No agent_end for ${value}`)), 15000);
+      try { await turn.promise; } finally { clearTimeout(timeout); }
+      const { tools, prompt, shell, message } = await invoke(session, "fixture.mode.wire", {});
+      assert(message.includes(`Check ${value}`));
+      assert(prompt.includes("## Limits"));
+      assert.equal(prompt.includes("## OMO planning checkpoint"), value === "omo");
+      assert.equal(prompt.includes("## OMO Bot session"), value === "bot");
+      assert(!prompt.includes("I read this as"));
+      if (value !== "omo") assert(!prompt.includes("## Intent Gate"));
+      if (value === "omo" || value === "standard") {
+        baseline ??= tools;
+        assert.deepEqual(tools, baseline);
+        assert(tools.includes("eval") && tools.includes("task"));
+      } else {
+        assert(!tools.includes("eval"));
+        assert(!prompt.includes("tool.grep({ pattern, path }) in eval"));
+        assert.equal(tools.includes("task"), value === "bot");
+        assert.equal(tools.includes("senpi_shell"), value === "senpi");
+        assert.equal(tools.filter(name => ["request_user_input", "ask_user_question"].includes(name)).length, 1);
+        if (value === "senpi") assert.equal(shell, "MODE_WIRE_OK");
+        if (value === "chat") assert(tools.every(name => ["read", "find", "ls", "grep", "web_search", "webfetch", "request_user_input"].includes(name)));
+      }
+      console.log(`${value}: ${tools.length} tools / ${prompt.length} system characters`);
+    }
+  } else if (duplicate) {
     assert.equal(base.modeCommands.length, 2, JSON.stringify(base));
     assert.deepEqual(await call(session, "mode"), fail("unsupported"));
     assert.deepEqual(await call(session, "mode", { value: "bot" }), fail("unsupported"));
@@ -149,17 +185,30 @@ try {
     assert.deepEqual(base.modeCommands, ["mode"]);
     assert.deepEqual(await call(session, "mode"), ok(modeOnly));
     assert(base.active.includes("edit"), JSON.stringify(base));
-    const unmarked = await open(join(root, "other.jsonl"), false);
+    const other = join(root, "other.jsonl");
+    const unmarked = await open(other, false);
     const unmarkedBase = await snapshot(unmarked);
     assert.deepEqual(await call(unmarked, "mode"), ok(modeOnly));
     if (transport === "stdio") {
       assert.deepEqual(await call(unmarked, "mode", { value: "bot" }), fail("effects_not_admitted"));
       assert.deepEqual(await call(unmarked, "prompts", { action: "add", name: "Must not save", text: "Unmarked" }), fail("effects_not_admitted"));
       assert.deepEqual(await call(unmarked, "auto-compact", { action: "set", percent: 50, confirm: true }), fail("effects_not_admitted"));
+      assert.deepEqual(await call(unmarked, "mode", { value: "senpi" }), fail("effects_not_admitted"));
+    } else {
+      // Socket open_session attaches the caller. Drop that hold, not the live
+      // session: Native must reject the same request before extension dispatch.
+      assert.deepEqual(await request("release_attachment", { sessionId: unmarked }), { deferred: false });
+      await assert.rejects(call(unmarked, "mode", { value: "senpi" }), { code: "session_not_attached" });
+      assert.equal(await open(other, false), unmarked);
+      assert.deepEqual(await call(unmarked, "mode"), ok(modeOnly));
+      assert.deepEqual((await snapshot(unmarked)).active, unmarkedBase.active);
+      assert.deepEqual(await call(unmarked, "mode", { value: "senpi" }), ok({ mode: "senpi", previous: "omo", changed: true }));
+      assert.equal((await snapshot(unmarked)).active.includes("task"), false);
+      assert.deepEqual((await snapshot(session)).active, base.active);
+      assert.deepEqual(await call(unmarked, "mode", { value: "omo" }), ok({ mode: "omo", previous: "senpi", changed: true }));
     }
     assert(!existsSync(prompts));
     assert.equal(await readFile(settings, "utf8"), initialSettings);
-    assert.deepEqual(await call(unmarked, "mode", { value: "senpi" }), fail("effects_not_admitted"));
     assert.deepEqual((await snapshot(unmarked)).active, unmarkedBase.active);
     for (const data of [{ surface: "commands", input: { name: "mode" } }, { surface: "mode", input: { value: "bot", prompt: "/mode bot" } },
       { surface: "prompts", input: { action: "list" }, sessionId: unmarked }, { surface: "mode", input: { value: { choice: "bot" } } },
@@ -233,11 +282,15 @@ try {
     await request("close_session", { sessionId: unmarked });
   }
   const entries = (await readFile(journal, "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line));
-  assert.deepEqual(entries.filter(row => row.customType === "planning-guide.mode").map(row => row.data.mode),
-    ["ordinary", "overlay", "project"].includes(scenario) ? ["bot", "senpi", "chat", "standard", "bot", "omo"] : []);
-  assert(!entries.some(row => row.type === "compaction" || row.type === "message"));
-  assert.deepEqual(parentEvents, []);
-  console.log(`Native ${version} ${transport}/${scenario}: structured Extra parity and live session policy; no model turns, Extra command receipts, or compaction.`);
+  const modes = entries.filter(row => row.customType === "planning-guide.mode").map(row => row.data.mode);
+  if (wire) {
+    assert.deepEqual(modes, ["standard", "bot", "senpi", "chat", "omo"]);
+  } else {
+    assert.deepEqual(modes, ["ordinary", "overlay", "project"].includes(scenario) ? ["bot", "senpi", "chat", "standard", "bot", "omo"] : []);
+    assert(!entries.some(row => row.type === "compaction" || row.type === "message"));
+    assert.deepEqual(parentEvents, []);
+    console.log(`Native ${version} ${transport}/${scenario}: structured Extra parity and live session policy; no model turns, Extra command receipts, or compaction.`);
+  }
 } finally {
   try { await engine?.stop(); }
   finally { await rm(root, { recursive: true, force: true }); }

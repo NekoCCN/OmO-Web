@@ -15,13 +15,13 @@ afterEach(async () => {
   await Promise.all(cleanups.splice(0).map(cleanup => cleanup()));
 });
 
-async function launch(restrictedCatalog = false, machineCatalog = false) {
+async function launch(restrictedCatalog = false, machineCatalog = false, history = false) {
   const directory = await mkdtemp(join(tmpdir(), "omo-web-commands-test-"));
   const settings = {
     dataDir: join(directory, "data"),
     workspaces: [directory],
     engineCommand: [process.execPath, fixture, ...(restrictedCatalog ? ["--restricted-catalog"] : []),
-      ...(machineCatalog ? ["--machine-catalog"] : [])] as const,
+      ...(machineCatalog ? ["--machine-catalog"] : []), ...(history ? ["--mode-history"] : [])] as const,
     port: 0,
   };
   const app = await startApp(settings);
@@ -134,6 +134,16 @@ describe("native command contracts", () => {
     expect((await client.post(`/api/sessions/${id}/actions`, { action: "abort" })).status).toBe(200);
     expect((await client.post(`/api/sessions/${id}/actions`, { action: "command", invocation: "/echo", arguments: "after" })).status).toBe(200);
     expect(await assistantTexts(client, id)).toEqual(["Ran #1: /echo after"]);
+  });
+
+  test("manual compaction projects explicit failure without SSE or leaking the summary", async () => {
+    const client = await launch(false, false, true);
+    const id = await create(client);
+    for (const instructions of ["fail", "abort", "success"]) {
+      const response = await client.post(`/api/sessions/${id}/actions`, { action: "compact", instructions });
+      expect(response.status).toBe(200);
+      expect((await response.json()).result).toEqual({ success: instructions === "success", aborted: instructions === "abort" });
+    }
   });
 
   test("manual compaction refuses a running session without stopping its turn", async () => {
@@ -399,7 +409,7 @@ test.skipIf(!chromium || !planningGuide)("planning-guide reports mode changes an
     for (const [input, text, warning] of [
       ["/mode", "Session mode: omo", false],
       ["/mode standard", "Session mode: standard", false],
-      ["/mode wrong", "Usage: /mode [standard | bot | omo]", true],
+      ["/mode wrong", "Usage: /mode [omo | standard | bot | senpi | chat]", true],
       ["/mode", "Session mode: standard", false],
     ] as const) {
       await view.evaluate(`(() => {
@@ -410,7 +420,7 @@ test.skipIf(!chromium || !planningGuide)("planning-guide reports mode changes an
       await view.click("#send-command:not(:disabled)");
       expect(await view.evaluate(`new Promise((resolve, reject) => {
         const timeout = setTimeout(() => {
-          clearInterval(timer); reject(new Error("Missing Native notice: " + document.querySelector("#compose-error").textContent));
+          clearInterval(timer); reject(new Error("Missing Native notice for " + ${JSON.stringify(input)} + ": " + document.querySelector("#extension-notice").textContent + document.querySelector("#compose-error").textContent));
         }, 4000);
         const timer = setInterval(() => {
           const node = document.querySelector("#extension-notice");

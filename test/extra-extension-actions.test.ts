@@ -86,7 +86,18 @@ describe("Extra OmO Extension action definitions", () => {
       ok: true, input: { action: "preview", percent: 45 },
     });
     expect(buildExtraExtensionInput(preview, { percent: "45.5" }).ok).toBe(false);
-    expect(buildExtraExtensionInput(preview, { percent: "39" }).ok).toBe(false);
+  });
+
+  test.each([19, 20, 39, 80, 81, 45.5])("compaction forms and API enforce integer thresholds from 20 to 80: %d", percent => {
+    const valid = [20, 39, 80].includes(percent);
+    for (const action of ["preview", "set"]) {
+      const input: Record<string, string | number | boolean> = { action, percent };
+      if (action === "set") input.confirm = true;
+      const built = buildExtraExtensionInput(operation("auto-compact", action), { percent: String(percent) }, true);
+      expect(built.ok).toBe(valid);
+      if (valid) expect(built).toEqual({ ok: true, input });
+      expect(webExtraRequest.safeParse({ surface: "auto-compact", input }).success).toBe(valid);
+    }
   });
 
   test("route fields preserve structured binding, explicit null, and omission", () => {

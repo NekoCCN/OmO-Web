@@ -58,7 +58,7 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")(
           showOverview("alpha", "ready", 25, false);
         </script></html>`, { headers: { "content-type": "text/html" } });
       if (path === "/icons.svg") return new Response(Bun.file("public/icons.svg"));
-      const id = /^\/api\/sessions\/(alpha|beta)\/extra$/u.exec(path)?.[1];
+      const id = /^\/api\/sessions\/(alpha|beta|wide|small)\/extra$/u.exec(path)?.[1];
       if (!id || request.method !== "POST") {
         if (request.method === "POST") calls.push([path, request.method]);
         return new Response(null, { status: 404 });
@@ -73,9 +73,9 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")(
       if (!parsed.success || parsed.data.surface !== "auto-compact") return Response.json({ ok: false, code: "invalid_arguments" });
       const input = parsed.data.input;
       calls.push([id, input.action]);
-      const model = `fixture/${id}`, window = 128000, baseline = 60;
+      const model = `fixture/${id}`, window = 128000, baseline = id === "wide" ? 85 : id === "small" ? 39 : 60;
       const summary = (override: number | null) => ({ model, window, baseline, override, limit: window - (override ?? 16384),
-        trigger: Math.min(window - (override ?? 16384), 76800) });
+        trigger: Math.min(window - (override ?? 16384), baseline * 1280) });
       const current = summary(overrides.get(id) ?? null);
       const envelope = { action: input.action, model, window, scope: "user" };
       if (input.action === "show") return Response.json({ ok: true, result: { ...envelope, ...current } });
@@ -129,7 +129,7 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")(
       expect(await browser.evaluate(`${input}.readOnly`)).toBe(true);
       expect(await browser.evaluate(`[${input}.min, ${input}.max, ${q("#context-current")}.textContent,
         ${q(host)}.innerText.includes("fixture/alpha · User settings")]`))
-        .toEqual(["40", "60", "Default 60% · Trigger at 76,800 tokens", true]);
+        .toEqual(["20", "60", "Default 60% · Trigger at 76,800 tokens", true]);
       expect(await browser.evaluate(`[${q(host)} === window.overviewHost,
         ${q(host)}.parentElement.firstElementChild === ${q(host)},
         ${q(host)}.nextElementSibling.classList.contains("runtime-metrics"),
@@ -168,6 +168,7 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")(
       };
       await captureThemes("");
       const save = `${host} button[type=submit]`;
+      expect(await browser.evaluate(`[${slider}.min, ${slider}.max]`)).toEqual(["20", "60"]);
       await edit("61");
       expect(await browser.evaluate(`${q(save)}.disabled`)).toBe(true);
       await edit("55");
@@ -234,6 +235,24 @@ test.skipIf(!chrome || typeof Bun.WebView !== "function")(
       expect(beta).not.toContain("72,960");
       expect(calls).toEqual([["alpha", "show"], ["alpha", "preview"], ["alpha", "set"], ["alpha", "show"],
         ["alpha", "reset"], ["alpha", "show"], ["alpha", "preview"], ["beta", "show"]]);
+      await browser.evaluate(`showOverview("wide")`);
+      await wait(`${q("#context-current")}.textContent.includes("Default 85%")`);
+      expect(await browser.evaluate(`[${input}.value, ${input}.max, ${slider}.max, ${q(".context-slider-limits")}.textContent]`))
+        .toEqual(["80", "80", "80", "20%80%"]);
+      for (const [value, disabled] of [["19", true], ["20", false], ["39", false], ["80", false], ["81", true]] as const) {
+        await edit(value);
+        expect(await browser.evaluate(`[${q(save)}.disabled, ${q("[data-context-preview]")}.disabled]`)).toEqual([disabled, disabled]);
+        if (!disabled) expect(await browser.evaluate(`${slider}.value`)).toBe(value);
+      }
+      await browser.evaluate(`showOverview("small")`);
+      await wait(`${input}.value === "39"`);
+      expect(await browser.evaluate(`[${input}.max, ${slider}.max]`)).toEqual(["39", "39"]);
+      await edit("40");
+      expect(await browser.evaluate(`${q(save)}.disabled`)).toBe(true);
+      await edit("20");
+      await click(save);
+      await wait(`${q(host)}.innerText.includes("Threshold saved")`);
+      expect(await browser.evaluate(`${q("#context-current")}.textContent`)).toBe("Override 20% · Trigger at 25,600 tokens");
       await click(`${host} .context-compaction summary`);
       await browser.evaluate(`showOverview("alpha", "busy", 25, true, 800, true)`);
       await wait(`${q(".context-legend")}.textContent.includes("2 KiB") && ${input}.value === "60"`);

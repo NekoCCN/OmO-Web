@@ -43,7 +43,7 @@ An OmO Web session brings the proposed change, the work behind it, and the runni
 
 - [ACP routing](#acp-and-context-management). Bind a role or category to a backend and model, with per-task overrides that leave the saved route intact.
 - [Prompt library](#model-selection-and-project-instructions). Apply project instructions on every turn or at session start and after compaction.
-- [Session modes](#acp-and-context-management). Choose `omo` for orchestration guidance, `standard` for base instructions, or `bot` for delegated execution.
+- [Session modes](#acp-and-context-management). Switch between `omo`, `standard`, `bot`, `senpi` and `chat` beside the message input.
 - [Context budgets](#acp-and-context-management). Set model-specific compaction thresholds and compare token usage, cache hit rates, and estimated cost.
 
 **Results and remote access**
@@ -188,7 +188,7 @@ The inspector reports token use, recent and cumulative cache hit rates, tool cal
 
 ![Context budget and automatic compaction threshold](docs/images/tour-en-context.webp)
 
-`omo` includes planning and orchestration guidance. `standard` uses the base instructions. In `bot` mode, the parent delegates editing and shell access to workers and retains inspection and reporting tools.
+With compatible Extra, choose a mode in the composer or in **Manage → Run settings** while the session is idle. `omo` adds planning guidance; `standard` keeps the tools without the planning overlay. `bot` delegates editing and commands to workers. `senpi` focuses on direct coding, while `chat` permits questions and read-only retrieval. Switching does not clear history or unload plugins.
 
 ![Session mode, compaction settings, and terminal handoff](docs/images/tour-en-modes.webp)
 

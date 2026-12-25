@@ -283,6 +283,7 @@
       <section class="composer-shell" id="composer-shell" aria-label="消息输入" data-en-aria-label="Message composer" hidden>
         <form id="composer" class="composer stack stack--tight">
           <p id="compose-error" class="notice error small" role="alert" hidden></p>
+          <p id="composer-mode-error" class="small error" role="alert" hidden></p>
           <p id="extension-notice" class="notice small" role="status" hidden></p>
           <p id="activity-row" class="activity sr-only" role="status">
             <span class="activity-glyph" aria-hidden="true">
@@ -297,6 +298,7 @@
             <textarea id="prompt" rows="1" placeholder="输入消息…" data-en-placeholder="Type a message…" aria-describedby="composer-hint" aria-autocomplete="list" aria-controls="inline-commands"></textarea>
             <ul id="inline-commands" class="inline-commands" role="listbox" aria-label="命令与技能候选" data-en-aria-label="Command and skill suggestions" hidden></ul>
             <div class="compose-toolbar">
+              <button type="button" id="composer-mode" class="button button--quiet mode-trigger" aria-describedby="composer-mode-error" hidden></button>
               <button class="button button--quiet" id="compose-options-button" type="button" aria-expanded="false" aria-controls="compose-options" title="模型、思考档与发送方式" data-en-title="Model, thinking level, and send mode" data-en="Options">选项</button>
               <div class="row compose-options" id="compose-options" role="group" aria-label="模型、思考与发送方式" data-en-aria-label="Model, thinking level, and send mode">
                 <label><span class="sr-only" data-en="Model">模型</span><select id="model" title="模型" data-en-title="Model" disabled><option value="模型" data-en="Model">模型</option></select></label>
@@ -521,30 +523,36 @@
   <dialog id="manage-dialog" aria-labelledby="manage-title">
     <div class="stack">
       <div class="row row--between"><h2 id="manage-title" data-en="Manage session">会话管理</h2><button type="button" class="button button--quiet" data-close data-en="Close" autofocus>关闭</button></div>
-      <section class="stack stack--tight" aria-label="转到 CLI" data-en-aria-label="Hand off to CLI">
-        <div class="row"><button type="button" class="button" id="manage-handoff" aria-describedby="manage-handoff-note manage-handoff-status" data-en="Continue in CLI" disabled>转到 CLI</button></div>
-        <p id="manage-handoff-note" class="small muted" data-en="Continue in your terminal. The draft stays here.">在本机终端继续，草稿留在 Web。</p>
-        <p id="manage-handoff-status" class="small muted" role="status" tabindex="-1" hidden></p>
-        <p id="manage-handoff-error" class="notice error small" role="alert" tabindex="-1" hidden></p>
-      </section>
-      <hr class="rule">
-      <div id="manage-body" class="stack"></div>
+      <div id="manage-body"></div>
       <section class="subpanel stack stack--tight" aria-labelledby="manage-run-settings">
         <h3 id="manage-run-settings" data-key="run-settings" tabindex="-1" data-en="Run settings">运行设置</h3>
-        <div id="manage-runtime-flags" class="row" hidden></div>
-        <div id="session-extra" class="stack stack--tight" hidden>
-          <div class="row extension-settings">
-            <button type="button" class="button" id="session-mode-settings" aria-controls="extension-panel" aria-expanded="false" data-en="Session mode" hidden>会话模式</button>
-          </div>
-          <div id="session-extension-slot" class="extension-inline-slot"></div>
+        <div id="session-extra" class="row row--between" hidden>
+          <span class="small muted" data-en="Session mode">会话模式</span>
+          <button type="button" class="button button--quiet mode-trigger" id="session-mode-settings" aria-describedby="session-mode-settings-error" hidden></button>
         </div>
+        <p id="session-mode-settings-error" class="small error" role="alert" hidden></p>
+        <div class="manage-setting"><span class="small muted" data-en="Model">模型</span><button type="button" id="manage-model" class="button button--quiet" data-en-title="Change model in composer" title="在输入区更改模型" disabled></button></div>
+        <div class="manage-setting"><span class="small muted" data-en="Thinking level">思考档</span><button type="button" id="manage-thinking" class="button button--quiet" data-en-title="Change thinking level in composer" title="在输入区更改思考档" disabled></button></div>
+        <div id="manage-runtime-flags" class="row" hidden></div>
         <div id="manage-compact-slot"></div>
       </section>
+      <section class="subpanel row row--between" aria-labelledby="manage-status-title">
+        <h3 id="manage-status-title" data-en="Session status">会话状态</h3>
+        <div id="manage-status" class="row"></div>
+      </section>
       <details id="command-compatibility" class="metric-breakdown">
-        <summary data-en="CLI compatibility">CLI 兼容</summary>
-        <div class="fold-body row">
-          <button type="button" class="button button--quiet" id="command-picker" aria-haspopup="dialog" aria-controls="command-dialog" data-en="Find commands">查找命令</button>
-          <button type="button" class="button button--quiet" id="command-mode" aria-pressed="false" data-en="Command mode">命令模式</button>
+        <summary data-en="Advanced · CLI and commands">高级 · CLI 与命令</summary>
+        <div class="fold-body stack stack--tight">
+          <div class="row">
+            <button type="button" class="button button--quiet" id="command-picker" aria-haspopup="dialog" aria-controls="command-dialog" data-en="Find commands">查找命令</button>
+            <button type="button" class="button button--quiet" id="command-mode" aria-pressed="false" data-en="Command mode">命令模式</button>
+          </div>
+          <div class="row">
+            <button type="button" class="button" id="manage-handoff" aria-describedby="manage-handoff-note manage-handoff-status" data-en="Continue in CLI" disabled>转到 CLI</button>
+            <p id="manage-handoff-note" class="small muted" data-en="Continue in your terminal. The draft stays here.">在本机终端继续，草稿留在 Web。</p>
+          </div>
+          <p id="manage-handoff-status" class="small muted" role="status" tabindex="-1" hidden></p>
+          <p id="manage-handoff-error" class="notice error small" role="alert" tabindex="-1" hidden></p>
         </div>
       </details>
       <p id="manage-error" class="notice error small" role="alert" hidden></p>

@@ -209,6 +209,7 @@ for (const width of [1440, 390]) {
       await p.visible('#attachments img[alt="draft.png"]');
       await p.click("#manage-button");
       await p.check("manage");
+      await p.click("#command-compatibility summary");
       f.gates.busy = true;
       await p.click("#manage-handoff");
       await p.visible("#manage-handoff-error", busy.error);
@@ -284,6 +285,7 @@ test.skipIf(!chromium)("an older host leaves history readable and handoff unavai
     await p.click("#cli-history-dialog [data-close]");
     await p.select(otherId);
     await p.click("#manage-button");
+    await p.click("#command-compatibility summary");
     await p.visible("#manage-handoff:disabled", "转到 CLI");
     await p.visible("#manage-handoff-status", "切换到 CLI 需要私有本机连接。");
     expect(f.posted).toEqual([]);

@@ -16,7 +16,8 @@ export type ContextControlsContext = OverviewContext & {
 type Input = Extract<WebExtraRequest, { surface: "auto-compact" }>["input"];
 type Settings = { readonly model: string; readonly window: number; readonly baseline: number;
   readonly trigger: number; readonly override: number | null };
-const MIN_PERCENT = 40;
+const MIN_PERCENT = 20;
+const MAX_PERCENT = 80;
 const notReported = tr("未报告", "Not reported");
 const number = new Intl.NumberFormat(uiLocale, { maximumFractionDigits: 2 });
 const count = (value: number | undefined) => value === undefined ? "—" : number.format(value);
@@ -43,7 +44,8 @@ function readSettings(value: unknown): Settings | undefined {
 function savedPercent(settings: Settings): number {
   return settings.override === null ? settings.baseline : Math.max(0, (1 - settings.override / settings.window) * 100);
 }
-const thresholdInput = (settings: Settings) => String(Math.round(savedPercent(settings)));
+const thresholdMax = (settings: Settings) => Math.min(settings.baseline, MAX_PERCENT);
+const thresholdInput = (settings: Settings) => String(Math.min(thresholdMax(settings), Math.round(savedPercent(settings))));
 const setsSameThreshold = (settings: Settings, candidate: number) =>
   settings.override === settings.window - Math.floor(settings.window * candidate / 100);
 
@@ -227,13 +229,14 @@ export function mountContextControls(host: HTMLElement, { request }: {
       `${settings.override === null ? "Default" : "Override"} ${percent(savedPercent(settings))} · Trigger at ${tokens(settings.trigger)}`) : "—";
     const ready = availability === "ready" && !pending;
     input.readOnly = !ready || !settings || retryRead;
-    input.max = settings ? String(settings.baseline) : "";
+    const maximum = settings ? thresholdMax(settings) : MAX_PERCENT;
+    input.max = String(maximum);
     const candidate = input.valueAsNumber;
     const valid = Boolean(settings && Number.isInteger(candidate) && input.validity.valid);
-    slider.disabled = input.readOnly || !settings || settings.baseline === MIN_PERCENT;
-    slider.max = String(settings?.baseline ?? 100);
+    slider.disabled = input.readOnly || maximum === MIN_PERCENT;
+    slider.max = input.max;
     slider.value = String(valid ? candidate : settings ? Math.round(savedPercent(settings)) : MIN_PERCENT);
-    upperLimit.textContent = settings ? percent(settings.baseline) : "";
+    upperLimit.textContent = settings ? percent(maximum) : "";
     scale.hidden = !settings;
     preview.disabled = input.readOnly || !valid;
     save.disabled = input.readOnly || !valid || Boolean(settings && setsSameThreshold(settings, candidate));
